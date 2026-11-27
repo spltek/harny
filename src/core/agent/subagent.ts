@@ -63,7 +63,10 @@ export interface SubAgentRunnerDeps {
   sessionId?: string;
   /** The pixels of an image file, for a sub-agent's `Read` too: delegated work must see what the
    * work that delegated it sees (see tool-images.ts). Absent = the note stays the only trace. */
-  toolImagePixels?: (path: string) => string | undefined;
+  toolImages?: {
+    type: (path: string) => string | undefined;
+    pixels: (path: string) => string | undefined;
+  };
   /** This SESSION's resolved Loop Guard options (preset + response + ephemeral
    * overrides). A sub-agent is part of the session's work, so a guard tuned for a
    * flaky model must protect it too — otherwise the README's "sub-agents share the
@@ -206,7 +209,7 @@ export class SubAgentRunner {
       // Same session, same folder: the bytes a sub-agent fetched are the SESSION's work, so they
       // live in the session's cache (and go away with it).
       ...(this.deps.sessionId ? { sessionId: this.deps.sessionId } : {}),
-      ...(this.deps.toolImagePixels ? { toolImagePixels: this.deps.toolImagePixels } : {}),
+      ...(this.deps.toolImages ? { toolImages: this.deps.toolImages } : {}),
       // …and this session's guard, not a default one (see deps.loopGuard).
       ...(this.deps.loopGuard ? { loopGuard: this.deps.loopGuard() } : {}),
       // …and the SAME recovery as its session, applied to ITS OWN history: the host

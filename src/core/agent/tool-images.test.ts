@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChatMessage } from "../history/types";
 import { conversationFaults } from "../history/conversation-validity";
-import { imageFilePixels, withToolImagePixels } from "./tool-images";
+import { imageFilePixels, imageFileType, withToolImagePixels } from "./tool-images";
 
 /** The smallest possible PNG signature, enough for `classifyContent` to say "image/png". */
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
@@ -21,10 +21,11 @@ function result(id: string, content = "ok"): ChatMessage {
   return { role: "tool", content, toolCallId: id, timestamp: 3 };
 }
 
-/** Every Read of a path under `/img/` resolves to itself: the resolver is not under test. */
+/** Every Read of a path under `/img/` is an image: the resolver and the sniffer are not under test. */
 const opts = {
   capability: "yes" as const,
   resolve: (p: string) => p,
+  type: (p: string) => (p.startsWith("/img/") ? "image/png" : undefined),
   pixels: (p: string) => (p.startsWith("/img/") ? `data:image/png;base64,${p}` : undefined),
 };
 
@@ -101,10 +102,36 @@ describe("withToolImagePixels (the picture behind the address)", () => {
     expect(carried[0].images).toEqual(["data:image/png;base64,/img/new.png"]);
   });
 
-  it("sends NOTHING to a model declared text-only: the 400 is not attempted", () => {
+  it("sends NOTHING to a model declared text-only, and the result says WHY instead of going quiet", () => {
     const messages = [user("look"), call("c1", "Read", { path: "/img/a.png" }), result("c1")];
 
-    expect(withToolImagePixels(messages, { ...opts, capability: "no" }).messages).toBe(messages);
+    const {
+      messages: out,
+      injected,
+      withheld,
+    } = withToolImagePixels(messages, {
+      ...opts,
+      capability: "no",
+      model: "gpt-4o-mini",
+    });
+
+    expect(injected).toBe(0);
+    expect(withheld).toBe(1);
+    expect(out.some((m) => (m.images?.length ?? 0) > 0)).toBe(false);
+    // The model is told it will never see the picture, and which file it was: without this it
+    // reasons around a hole it cannot name.
+    expect(out[2].content).toContain("NOT sent");
+    expect(out[2].content).toContain("gpt-4o-mini");
+    expect(out[2].content).toContain("/img/a.png");
+  });
+
+  it("does not explain a file that was never an image: nothing was promised", () => {
+    const messages = [user("look"), call("c1", "Read", { path: "/docs/notes.md" }), result("c1")];
+
+    const { messages: out } = withToolImagePixels(messages, { ...opts, capability: "no" });
+
+    expect(out).toBe(messages);
+    expect(out[2].content).toBe("ok");
   });
 
   it("sends them to a model that DECLARED nothing: silence is not blindness", () => {
@@ -188,5 +215,16 @@ describe("imageFilePixels (the bytes decide, not the name)", () => {
     writeFileSync(join(dir, "empty.png"), "");
     expect(imageFilePixels(join(dir, "empty.png"))).toBeUndefined();
     expect(imageFilePixels(dir)).toBeUndefined();
+  });
+
+  it("imageFileType answers the cheap question without loading the file", () => {
+    const png = join(dir, "shot.png");
+    writeFileSync(png, PNG);
+    const text = join(dir, "notes.png");
+    writeFileSync(text, "plain text, mislabelled");
+
+    expect(imageFileType(png)).toBe("image/png");
+    expect(imageFileType(text)).toBeUndefined();
+    expect(imageFileType(join(dir, "missing.png"))).toBeUndefined();
   });
 });

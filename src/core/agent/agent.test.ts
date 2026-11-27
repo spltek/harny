@@ -116,7 +116,7 @@ function buildHarness(
     workspaceReady?: () => boolean;
     workspaceTrusted?: () => boolean;
     cwd?: () => string;
-    toolImagePixels?: (path: string) => string | undefined;
+    toolImages?: { type: (path: string) => string | undefined; pixels: (path: string) => string | undefined };
     loopGuard?: LoopGuardOptions;
     streamIdleTimeoutMs?: number;
     onFileChanged?: (change: { path: string; tool: string }) => void;
@@ -152,7 +152,7 @@ function buildHarness(
     workspaceReady: opts.workspaceReady,
     workspaceTrusted: opts.workspaceTrusted,
     cwd: opts.cwd,
-    toolImagePixels: opts.toolImagePixels,
+    toolImages: opts.toolImages,
     loopGuard: opts.loopGuard,
     streamIdleTimeoutMs: opts.streamIdleTimeoutMs,
     onFileChanged: opts.onFileChanged,
@@ -391,7 +391,10 @@ describe("Agent", () => {
       cwd: () => "/workspace",
       // The composition root owns the bytes; the resolver is the AGENT's, and it must resolve the
       // relative path the tool was called with the same way the tool did.
-      toolImagePixels: (p) => (p === "/workspace/shot.png" ? "data:image/png;base64,AAAA" : undefined),
+      toolImages: {
+        type: () => "image/png",
+        pixels: (p) => (p === "/workspace/shot.png" ? "data:image/png;base64,AAAA" : undefined),
+      },
     });
 
     await agent.send("what is in this screenshot?");
@@ -406,6 +409,47 @@ describe("Agent", () => {
     // NOTHING is stored: the transcript keeps the note, and no session grows a base64 copy.
     expect(history.all().some((m) => (m.images?.length ?? 0) > 0)).toBe(false);
     expect(history.all().some((m) => /base64/.test(m.content))).toBe(false);
+  });
+
+  it("tells a text-only model WHY it cannot see the image a tool read, instead of leaving it guessing", async () => {
+    const received: any[][] = [];
+    const factory: LLMProviderFactory = {
+      create() {
+        return {
+          protocol: "chat" as const,
+          async *stream(messages) {
+            received.push(messages);
+            if (received.length === 1) {
+              yield { type: "tool_call_start", index: 0, id: "c1", name: "Read" };
+              yield { type: "tool_call_delta", index: 0, delta: '{"path":"shot.png"}' };
+              yield { type: "tool_call_end", index: 0 };
+              return;
+            }
+            yield { type: "text", content: "I cannot see images" };
+          },
+        };
+      },
+    };
+    const { agent, history } = buildHarness({
+      llmFactory: factory,
+      config: { ...VALID_CONFIG, model: "text-only-model", modelModalities: { "text-only-model": ["text"] } },
+      tools: [makeTool("Read", { content: "[Image file at: /workspace/shot.png] (3B)", isError: false })],
+      cwd: () => "/workspace",
+      // `type` still answers "it IS an image" — that is the whole point: the model is told what it
+      // is missing, and `pixels` is never even asked for.
+      toolImages: { type: () => "image/png", pixels: () => expect.unreachable("no pixels for text-only") },
+    });
+
+    await agent.send("what is in this screenshot?");
+
+    const second = received[1];
+    expect(second.some((m: any) => (m.images?.length ?? 0) > 0)).toBe(false);
+    const toolMessage = second.find((m: any) => m.role === "tool");
+    expect(toolMessage.content).toContain("NOT sent");
+    expect(toolMessage.content).toContain("text-only-model");
+    expect(toolMessage.content).toContain("/workspace/shot.png");
+    // …and the STORED result stays what the tool said: the note is a per-request projection.
+    expect(history.all().find((m) => m.role === "tool")?.content).toBe("[Image file at: /workspace/shot.png] (3B)");
   });
 
   it("sends no pixels to a model DECLARED text-only, and says why", async () => {

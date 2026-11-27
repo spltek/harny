@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { classifyContent } from "../tools/binary";
 import type { ChatMessage } from "../history/types";
 import { turnStartIndex, type VisionCapability } from "./image-eligibility";
@@ -41,25 +41,35 @@ export interface ToolImageOptions {
   capability: VisionCapability;
   /** A tool's path argument → the absolute path the TOOL itself resolved (same cwd, same rules). */
   resolve: (path: string) => string;
-  /** The pixels of that file, or undefined when there is nothing sendable there. */
+  /** The MIME of an image file, from its BYTES; undefined when there is nothing sendable there.
+   * Cheap on purpose: it answers "is this an image at all", which the note below needs even when
+   * the pixels will not be sent. */
+  type: (path: string) => string | undefined;
+  /** The pixels of that file, as a data URI. Only asked for when they will actually be sent. */
   pixels: (path: string) => string | undefined;
+  /** The model the request goes to, quoted when the pixels are withheld. */
+  model?: string;
 }
 
 /**
- * The conversation with a `user` message of pixels after each current-turn `Read` of an image.
+ * The conversation with a `user` message of pixels after each current-turn `Read` of an image — and,
+ * for a model that cannot take them, a note that says so in place of the silence.
  *
  * Returns the SAME array when there is nothing to add (the common case: called on every request).
  */
 export function withToolImagePixels(
   messages: ChatMessage[],
   opts: ToolImageOptions,
-): { messages: ChatMessage[]; injected: number } {
-  if (opts.capability === "no") return { messages, injected: 0 };
+): { messages: ChatMessage[]; injected: number; withheld: number } {
+  const textOnly = opts.capability === "no";
   const start = turnStartIndex(messages);
   /** Insertions keyed by the index of the LAST result they follow. */
   const inserts = new Map<number, ChatMessage>();
+  /** Results that gain a note instead: keyed by their own index. */
+  const replaces = new Map<number, ChatMessage>();
   const seen = new Set<string>();
   let injected = 0;
+  let withheld = 0;
 
   for (let i = Math.max(0, start); i < messages.length; i++) {
     const m = messages[i];
@@ -82,8 +92,22 @@ export function withToolImagePixels(
       const path = opts.resolve(arg);
       // The same image read twice in one turn is one image on the wire.
       if (seen.has(path)) continue;
+      // The bytes say whether this is a picture at all: a `.png` of HTML is neither sent nor
+      // explained, because nothing was promised to begin with.
+      if (!opts.type(path)) continue;
+      if (textOnly) {
+        // It IS an image, and this model will never see it: the result says WHY and names the
+        // file, so the model stops guessing instead of reasoning about a picture it lacks.
+        seen.add(path);
+        withheld++;
+        replaces.set(j, {
+          ...messages[j],
+          content: `${messages[j].content}\n\n${withheldNote(path, opts.model)}`,
+        });
+        continue;
+      }
       const uri = opts.pixels(path);
-      if (!uri) continue; // not an image after all, too big, or gone: the note stays the only trace
+      if (!uri) continue; // unreadable or past the size cap: the note stays the only trace
       seen.add(path);
       paths.push(path);
       images.push(uri);
@@ -104,14 +128,23 @@ export function withToolImagePixels(
     });
   }
 
-  if (inserts.size === 0) return { messages, injected: 0 };
+  if (inserts.size === 0 && replaces.size === 0) return { messages, injected: 0, withheld: 0 };
   const out: ChatMessage[] = [];
   for (const [i, m] of messages.entries()) {
-    out.push(m);
+    out.push(replaces.get(i) ?? m);
     const insert = inserts.get(i);
     if (insert) out.push(insert);
   }
-  return { messages: out, injected };
+  return { messages: out, injected, withheld };
+}
+
+/** What a withheld picture leaves behind: the reason, the model's name, and where the file is. */
+function withheldNote(path: string, model: string | undefined): string {
+  return (
+    `[This image was NOT sent: model "${model ?? "unknown"}" declares no image input (text-only). ` +
+    `The file is at \`${path}\` — read it as text if it is a document, or tell the user you cannot ` +
+    `see it instead of guessing at its content]`
+  );
 }
 
 /**
@@ -131,5 +164,29 @@ export function imageFilePixels(path: string): string | undefined {
     return `data:${type.mime};base64,${bytes.toString("base64")}`;
   } catch {
     return undefined; // gone, unreadable, a directory: none of these are a reason to fail a turn
+  }
+}
+
+/**
+ * The MIME of an image file, from its BYTES, or undefined when it is not one.
+ *
+ * The cheap half of the pair: only the head is read, because the question "is this a picture at
+ * all" is asked even when the answer is "and this model will never see it".
+ */
+export function imageFileType(path: string): string | undefined {
+  try {
+    const size = statSync(path).size;
+    if (size === 0 || size > MAX_TOOL_IMAGE_BYTES) return undefined;
+    const head = Buffer.alloc(Math.min(size, SNIFF_BYTES));
+    const fd = openSync(path, "r");
+    try {
+      const read = readSync(fd, head, 0, head.length, 0);
+      const type = classifyContent(head.subarray(0, read));
+      return type.kind === "image" ? type.mime : undefined;
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return undefined;
   }
 }

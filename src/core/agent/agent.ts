@@ -183,12 +183,15 @@ export interface AgentDeps {
    * parallelism decision (relative vs absolute paths must MATCH). */
   cwd?: () => string;
   /**
-   * The pixels of an image FILE, for a model that can see them: `Read` can only hand the model an
-   * address (a tool result carries no picture), and this turns that address back into the picture
-   * for the CURRENT turn (see tool-images.ts). Absent = the note stays the only trace, which is
-   * what tests and headless runs want.
+   * What a FILE the model should SEE looks like from the host's side (see tool-images.ts): `Read`
+   * can only hand the model an address, and these turn it back into a picture for the CURRENT turn.
+   * `type` is the cheap question ("is this an image at all", head only); `pixels` is the expensive
+   * one, asked only when the bytes will actually be sent. Absent = the note stays the only trace.
    */
-  toolImagePixels?: (path: string) => string | undefined;
+  toolImages?: {
+    type: (path: string) => string | undefined;
+    pixels: (path: string) => string | undefined;
+  };
   /**
    * Is the session's workspace root still usable (configured AND on disk)? The ONE
    * precondition of using it: when it says `false`, no tool call runs — every tool would
@@ -968,14 +971,22 @@ export class Agent implements ChatController {
     // carries only the address, and a model that can see needs the picture itself. Injecting on the
     // finished view keeps the synthetic message out of everything above — masking, eligibility and
     // the wire checks never see it as stored history.
-    const pixels = this.deps.toolImagePixels
+    const pixels = this.deps.toolImages
       ? withToolImagePixels(view, {
           capability: visionCapability(cfg.modelModalities, cfg.model),
+          model: cfg.model,
           resolve: (p) => (this.deps.cwd ? resolvePath(p, this.deps.cwd()) : p),
-          pixels: this.deps.toolImagePixels,
+          type: this.deps.toolImages.type,
+          pixels: this.deps.toolImages.pixels,
         })
-      : { messages: view, injected: 0 };
+      : { messages: view, injected: 0, withheld: 0 };
     if (pixels.injected > 0) this.log(`sent ${pixels.injected} image(s) read by the Read tool`);
+    if (pixels.withheld > 0) {
+      this.log(
+        `${pixels.withheld} image(s) read by the Read tool NOT sent — model "${cfg.model ?? "unknown"}"` +
+          " declares no image input; the result says so instead of leaving the model guessing",
+      );
+    }
     return pixels.messages;
   }
 
