@@ -725,6 +725,29 @@ describe("the allowlist: one entry, one read", () => {
     expect(isSafeReadCommand("tree src")).toBe(true);
   });
 
+  it("allows the RE PROJECTIONS (dump, symbols, base64) but not their write flags", () => {
+    // Without these, Analyze mode can read a text file but has no way to LOOK at a binary: the
+    // tool generated the file, then refused every command that would have shown its contents.
+    for (const cmd of [
+      "xxd firmware.bin",
+      "xxd -l 256 firmware.bin",
+      "od -A x -t x1z firmware.bin",
+      "hexdump -C firmware.bin",
+      "strings -a -n 6 app.exe",
+      "nm -C libfoo.so",
+      "readelf -h libfoo.so",
+      "objdump -d app.exe",
+      "otool -l app",
+      "base64 firmware.bin",
+    ]) {
+      expect(isSafeReadCommand(cmd), cmd).toBe(true);
+    }
+    // …and the only spellings that WRITE a file (an offset dump is read-only).
+    expect(isSafeReadCommand("xxd -r dump.hex out.bin")).toBe(false);
+    expect(isSafeReadCommand("base64 -o out.bin in.bin")).toBe(false);
+    expect(isSafeReadCommand("base64 --output out.bin in.bin")).toBe(false);
+  });
+
   it("`rg --pre` refuses the preprocessor in both spellings", () => {
     expect(isSafeReadCommand("rg --pre 'sh -c x' foo")).toBe(false);
     expect(isSafeReadCommand("rg --pre='sh -c x' foo")).toBe(false);

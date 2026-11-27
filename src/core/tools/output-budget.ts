@@ -36,6 +36,16 @@ export function toolOutputCapChars(absoluteCap: number, contextBudget?: number):
   return Math.max(floor, Math.min(cap, share));
 }
 
+/** `slice(0, n)` that never cuts a surrogate pair: half a pair is a lone surrogate, which reads as
+ * a broken character, and some providers refuse the request outright. */
+export function safeSlice(text: string, n: number): string {
+  if (n <= 0) return "";
+  if (text.length <= n) return text;
+  const last = text.charCodeAt(n - 1);
+  const isHighSurrogate = last >= 0xd800 && last <= 0xdbff;
+  return text.slice(0, isHighSurrogate ? n - 1 : n);
+}
+
 /**
  * What the model is told when output was cut — and what to DO about it. A bare
  * "truncated at 50KB" leaves it guessing; naming the move turns a dead end into a

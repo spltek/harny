@@ -1,13 +1,28 @@
 import type { CommandRunner } from "./command-runner";
 import { ANALYZE_BLOCKED_SHELL_MESSAGE, SHELL_READ_ONLY_NOTE, isSafeReadCommand } from "./mode-policy";
-import { toolOutputCapChars, truncationNote } from "./output-budget";
-import { resolvePath } from "./path-utils";
+import { safeSlice, toolOutputCapChars, truncationNote } from "./output-budget";
+import { formatSize, resolvePath } from "./path-utils";
+import type { ContentType } from "./binary";
 import type { Tool, ToolContext, ToolDefinition, ToolResult } from "./tool";
 
 const MAX_OUTPUT = 50000;
+/** Memory the runner is allowed to buffer for one command. Declared HERE because the note that
+ * reports a truncated output must quote the same number the cap used (they must not drift). */
+const MAX_CAPTURE = 50 * 1024 * 1024;
 /** Hard ceiling for a single command: the model can ask for less, never more
  * (an unbounded wait would keep a tool call pending for hours). */
 const MAX_SHELL_TIMEOUT_MS = 300000;
+
+/** The offset column of a hex dump (`xxd`, `od -A x`, `hexdump -C`). */
+const DUMP_LINE = /^[0-9a-f]{4,16}[: ]/i;
+
+/** A dump is recognisable from its first lines. Collapsing identical lines INSIDE one destroys
+ * the offsets — and a zero-filled region is legitimately thousands of identical lines, exactly
+ * where an RE job reads an address off the left column. */
+function looksLikeHexDump(text: string): boolean {
+  for (const line of text.split("\n", 32)) if (DUMP_LINE.test(line)) return true;
+  return false;
+}
 
 /**
  * Collapse runs of consecutive identical lines (e.g. `yes … | head` floods)
@@ -28,6 +43,38 @@ function collapseIdenticalRuns(text: string): string {
     i = j;
   }
   return out.join("\n");
+}
+
+/** A stream that is not text is DECLARED, never pasted: the model cannot read bytes, and a few
+ * MB of pseudo-text would cost a whole context for zero information. The note names the format
+ * and the size, and hands over the lossless way to look — the model keeps the decision of HOW to
+ * look, the code keeps the decision of what travels. */
+function binaryNote(kind: ContentType, bytes: number): string {
+  return (
+    `⚠️ Binary output (${kind.format ?? "unrecognised format"}), ${formatSize(bytes)} — not displayed.\n` +
+    "Look at it as text with a projection: `xxd -l 256 <file>`, `strings -a <file>`, " +
+    "`od -A x -t x1z <file>`, `file <file>`, or `base64 <file>` for a lossless copy."
+  );
+}
+
+/** Bytes the runner threw away past the cap: a truncated dump must never be silent (an offset
+ * computed from a cut hexdump is a wrong answer nobody can notice). */
+function droppedNote(droppedBytes: number | undefined): string {
+  if (!droppedBytes) return "";
+  return (
+    `⚠️ ${formatSize(droppedBytes)} of output were discarded past the ${formatSize(MAX_CAPTURE)} capture cap ` +
+    "and never read. Narrow the command: `head`/`tail`/`grep`, or a projection such as `xxd -l …`."
+  );
+}
+
+/** One stream as the model sees it: a text body (dump-safe, capped, cut between characters) or a
+ * declaration of what the bytes ARE. */
+function streamText(text: string, kind: ContentType | undefined, bytes: number | undefined, cap: number): string {
+  if (kind) return binaryNote(kind, bytes ?? 0);
+  // Identical lines are collapsed only when the output is NOT a dump: in a dump the left column
+  // is an offset, and "259 identical lines" is information the reader has to reconstruct.
+  const body = looksLikeHexDump(text) ? text : collapseIdenticalRuns(text);
+  return body.length > cap ? safeSlice(body, cap) + truncationNote(cap) : body;
 }
 
 export class ShellTool implements Tool {
@@ -101,7 +148,12 @@ export class ShellTool implements Tool {
     // freeze the host (or leave the call pending) with an extreme value.
     const requested = typeof args.block_until_ms === "number" ? args.block_until_ms : 30000;
     const timeout = Math.min(Math.max(requested, 1000), MAX_SHELL_TIMEOUT_MS);
-    const result = await this.runner.run(command, { cwd: wd, timeoutMs: timeout, signal: ctx?.signal });
+    const result = await this.runner.run(command, {
+      cwd: wd,
+      timeoutMs: timeout,
+      maxBuffer: MAX_CAPTURE,
+      signal: ctx?.signal,
+    });
 
     if (result.aborted) {
       return { content: `Command aborted by the user (Stop): ${command}`, isError: true };
@@ -110,22 +162,28 @@ export class ShellTool implements Tool {
       return { content: `Command timed out after ${timeout}ms: ${command}`, isError: true };
     }
     if (result.code !== 0) {
-      return {
-        content: `Command exited with code ${result.code}\nSTDOUT:\n${result.stdout}\nSTDERR:\n${result.stderr}`.slice(
-          0,
-          cap,
-        ),
-        isError: true,
-      };
+      // On failure the budget is SPLIT: the diagnosis and the payload each get half, so the
+      // message cannot grow to twice the cap. Both halves say when they were cut.
+      const half = Math.max(1_000, Math.floor(cap / 2));
+      const body = [`Command exited with code ${result.code}`];
+      const out = streamText(result.stdout, result.stdoutKind, result.stdoutBytes, half);
+      const err = streamText(result.stderr.trim(), result.stderrKind, result.stderrBytes, half);
+      if (out) body.push(`STDOUT:\n${out}`);
+      if (err) body.push(`STDERR:\n${err}`);
+      const dropped = droppedNote(result.droppedBytes);
+      if (dropped) body.push(dropped);
+      return { content: body.join("\n"), isError: true };
     }
     // Success path: stderr is NOT dropped — CLI tools emit warnings there
     // with exit code 0 (npm deprecations, git behind, compiler warnings) and
     // the model must see them. stdout runs of identical lines are collapsed
     // BEFORE the cap so a flood cannot eat the whole budget.
-    const collapsedStdout = collapseIdenticalRuns(result.stdout);
-    const out = collapsedStdout.length > cap ? collapsedStdout.slice(0, cap) + truncationNote(cap) : collapsedStdout;
-    const err = result.stderr.trim();
-    const content = err ? (out ? `${out}\n\nSTDERR:\n${err.slice(0, cap)}` : err) : out;
-    return { content, isError: false };
+    const parts = [
+      streamText(result.stdout, result.stdoutKind, result.stdoutBytes, cap),
+      streamText(result.stderr.trim(), result.stderrKind, result.stderrBytes, cap),
+    ].filter(Boolean);
+    const dropped = droppedNote(result.droppedBytes);
+    if (dropped) parts.push(dropped);
+    return { content: parts.join("\n\n"), isError: false };
   }
 }

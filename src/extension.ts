@@ -118,6 +118,9 @@ export async function activate(context: ExtensionContext) {
       diagnostics: new VscodeDiagnosticsProvider(),
       cwd,
       skills,
+      // A WebFetch of an image/PDF/archive lands here, so the model can look at it with
+      // xxd/strings/file. Extension-owned storage: never the user's workspace.
+      mediaDir: () => join(resolved.home, "downloads"),
     }),
   );
   const llmFactory = limitLlmFactory(

@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { defaultShell, isWindows } from "../platform";
 import { killTree } from "../process/kill-tree";
+import { BINARY_SAMPLE_BYTES, classifyContent, decodeText, type ContentType } from "./binary";
 
 export interface CommandResult {
   stdout: string;
@@ -9,6 +10,15 @@ export interface CommandResult {
   timedOut: boolean;
   /** True when the run was cancelled through the abort signal (Stop). */
   aborted?: boolean;
+  /** What a stream IS, when it is NOT text. Absent = text. A binary stream is never decoded:
+   * `stdout` stays empty and the caller DECLARES it instead of pasting 4MB of pseudo-text. */
+  stdoutKind?: ContentType;
+  stderrKind?: ContentType;
+  /** Total bytes the stream produced, BEFORE the memory cap (see `droppedBytes`). */
+  stdoutBytes?: number;
+  stderrBytes?: number;
+  /** Bytes thrown away past the cap. Reported so a truncated dump is never silent. */
+  droppedBytes?: number;
 }
 
 interface CommandRunOptions {
@@ -49,9 +59,13 @@ export class NodeCommandRunner implements CommandRunner {
         detached: !isWindows,
       });
 
-      let stdout = "";
-      let stderr = "";
+      // BYTES, not strings, until the very end. `chunk.toString("utf8")` per chunk invents a
+      // U+FFFD whenever a multibyte sequence straddles two chunks, and destroys CP1252 /
+      // Shift-JIS output (a `strings` dump of legacy code) that an RE job is looking for.
+      const out = new StreamBuffer();
+      const err = new StreamBuffer();
       let captured = 0;
+      let dropped = 0;
       let timedOut = false;
       let aborted = false;
       let settled = false;
@@ -61,22 +75,40 @@ export class NodeCommandRunner implements CommandRunner {
         settled = true;
         clearTimeout(timer);
         options.signal?.removeEventListener("abort", onAbort);
-        resolve({ stdout, stderr, code, timedOut, ...(aborted ? { aborted: true } : {}) });
+        const stdout = renderStream(out);
+        const stderr = renderStream(err);
+        resolve({
+          stdout: stdout.text,
+          stderr: stderr.text,
+          code,
+          timedOut,
+          ...(stdout.kind ? { stdoutKind: stdout.kind } : {}),
+          ...(stderr.kind ? { stderrKind: stderr.kind } : {}),
+          ...(out.total > 0 ? { stdoutBytes: out.total } : {}),
+          ...(err.total > 0 ? { stderrBytes: err.total } : {}),
+          ...(dropped > 0 ? { droppedBytes: dropped } : {}),
+          ...(aborted ? { aborted: true } : {}),
+        });
       };
 
       const capture = (chunk: Buffer, isErr: boolean): void => {
+        const stream = isErr ? err : out;
         captured += chunk.length;
-        // Bound memory: past the cap the rest of the output is dropped (the
-        // command still runs until it exits or the timeout fires).
-        if (captured > maxBuffer) return;
-        if (isErr) stderr += chunk.toString("utf8");
-        else stdout += chunk.toString("utf8");
+        // Bound memory: past the cap the rest of the output is dropped — and COUNTED, so the
+        // result can say so instead of handing back a silently truncated dump (an offset read
+        // from a cut hexdump is a wrong answer with no way to notice).
+        if (captured > maxBuffer) {
+          stream.drop(chunk.length);
+          dropped += chunk.length;
+          return;
+        }
+        stream.push(chunk);
       };
 
       child.stdout?.on("data", (chunk: Buffer) => capture(chunk, false));
       child.stderr?.on("data", (chunk: Buffer) => capture(chunk, true));
-      child.on("error", (err: Error) => {
-        stderr += (stderr ? "\n" : "") + err.message;
+      child.on("error", (e: Error) => {
+        err.push(Buffer.from((err.total ? "\n" : "") + e.message, "utf8"));
         finish(-1);
       });
       child.on("close", (code: number | null, signal: NodeJS.Signals | null) => {
@@ -96,4 +128,36 @@ export class NodeCommandRunner implements CommandRunner {
       else options.signal?.addEventListener("abort", onAbort, { once: true });
     });
   }
+}
+
+/** Raw bytes of one stream, kept as the original chunks: a short output costs no copy at all. */
+class StreamBuffer {
+  private chunks: Buffer[] = [];
+  /** Bytes the stream produced, INCLUDING the ones dropped past the cap. */
+  total = 0;
+  push(chunk: Buffer): void {
+    this.total += chunk.length;
+    this.chunks.push(chunk);
+  }
+  /** Bytes seen and thrown away (the cap): counted, never kept. */
+  drop(bytes: number): void {
+    this.total += bytes;
+  }
+  bytes(): Buffer {
+    if (this.chunks.length === 0) return Buffer.alloc(0);
+    if (this.chunks.length === 1) return this.chunks[0];
+    return Buffer.concat(this.chunks);
+  }
+}
+
+/** Decode one stream for the caller: never a binary one, and never lossily. */
+function renderStream(buffer: StreamBuffer): { text: string; kind?: ContentType } {
+  const bytes = buffer.bytes();
+  if (bytes.length === 0) return { text: "" };
+  const head = bytes.length > BINARY_SAMPLE_BYTES ? bytes.subarray(0, BINARY_SAMPLE_BYTES) : bytes;
+  const kind = classifyContent(head);
+  // A binary stream is NOT decoded: the caller declares WHAT it is and how to read it. Pasting
+  // it as text would spend the context on characters the model cannot interpret anyway.
+  if (kind.kind !== "text") return { text: "", kind };
+  return { text: decodeText(bytes) };
 }

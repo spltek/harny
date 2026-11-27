@@ -66,4 +66,60 @@ describe("NodeCommandRunner", () => {
     expect(res.aborted).toBe(true);
     expect(res.timedOut).toBe(false);
   });
+
+  it("declares a binary stream instead of decoding it as text", async () => {
+    // The full PNG signature: a stream nobody can read as text, so it is NOT decoded at all.
+    const res = await runner.run(node("process.stdout.write(Buffer.from([137,80,78,71,13,10,26,10]))"), {
+      cwd,
+      timeoutMs: 5000,
+    });
+
+    expect(res.stdout).toBe("");
+    expect(res.stdoutKind).toEqual({ kind: "image", format: "PNG", mime: "image/png" });
+    expect(res.stdoutBytes).toBe(8);
+  });
+
+  it("keeps a NUL-bearing stream out of the text channel", async () => {
+    const res = await runner.run(node("process.stdout.write('a\\u0000b')"), { cwd, timeoutMs: 5000 });
+
+    expect(res.stdout).toBe("");
+    expect(res.stdoutKind?.kind).toBe("binary");
+    expect(res.stdoutBytes).toBe(3);
+  });
+
+  it("decodes non-UTF-8 text LOSSLESSLY (Latin-1), not as U+FFFD soup", async () => {
+    // "café" in CP1252: 0xE9 is not valid UTF-8. What an RE job reads out of a legacy binary.
+    const res = await runner.run(node("process.stdout.write(Buffer.from([99,97,102,233]))"), {
+      cwd,
+      timeoutMs: 5000,
+    });
+
+    expect(res.stdoutKind).toBeUndefined(); // text, not binary
+    expect(res.stdout).toBe("café");
+    expect(Buffer.from(res.stdout, "latin1")).toEqual(Buffer.from([99, 97, 102, 233])); // reversible
+  });
+
+  it("does not invent U+FFFD when a multibyte char straddles two chunks", async () => {
+    // 'è' is 0xC3 0xA8: writing one byte per chunk splits the sequence, and the old per-chunk
+    // `toString("utf8")` turned it into two replacement characters that were never there.
+    const res = await runner.run(
+      node("process.stdout.write(Buffer.from([0xc3]));setTimeout(() => process.stdout.write(Buffer.from([0xa8])), 60)"),
+      { cwd, timeoutMs: 5000 },
+    );
+
+    expect(res.stdout).toBe("è");
+    expect(res.stdout).not.toContain("\uFFFD");
+  });
+
+  it("counts the bytes discarded past the cap instead of dropping them silently", async () => {
+    const res = await runner.run(node("process.stdout.write('x'.repeat(10000))"), {
+      cwd,
+      timeoutMs: 5000,
+      maxBuffer: 100,
+    });
+
+    expect(res.stdout).toBe("");
+    expect(res.droppedBytes).toBe(10_000);
+    expect(res.stdoutBytes).toBe(10_000);
+  });
 });

@@ -317,6 +317,19 @@ const SAFE_COMMANDS = new Set([
   "jq",
   "bat",
   "eza",
+  // Reverse-engineering PROJECTIONS: they read a file (or stdin) and print TEXT, so the bytes
+  // never reach the model raw — `xxd` / `od` / `hexdump` for a bounded window, `strings` for
+  // embedded text, `nm` / `readelf` / `objdump` / `otool` for symbols and layout, `base64` for a
+  // lossless copy. Blocking them in Analyze would block the only way to look at a binary at all.
+  "xxd",
+  "od",
+  "hexdump",
+  "strings",
+  "nm",
+  "readelf",
+  "objdump",
+  "otool",
+  "base64",
   // Windows cmd.exe
   "dir",
   "where",
@@ -537,6 +550,12 @@ function isSafeReadSegment(segment: string): boolean {
     case "tree":
       // `-o/--output` writes the result to a FILE.
       return !args.some((a) => /^(-o|--output)/.test(a));
+    case "base64":
+      // BSD/macOS `base64 -o <file>` writes the decoded bytes to a file (GNU uses redirection).
+      return !args.some((a) => /^(-o|--output)/.test(a));
+    case "xxd":
+      // `xxd <file>` dumps to stdout; `xxd -r <in> <out>` RE-ENCODES into a real file.
+      return !args.some((a) => /^-r/.test(a));
     case "rg":
       // `--pre <cmd>` runs a preprocessor command.
       return !args.some((a) => a === "--pre" || a.startsWith("--pre="));

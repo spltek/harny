@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CommandResult, CommandRunner } from "./command-runner";
 import { ShellTool } from "./shell-tool";
+import { safeSlice } from "./output-budget";
 import { GrepTool } from "./grep-tool";
 import { GlobTool, globstarToRegex } from "./glob-tool";
 import { nodeFileSystem, type FileSystem } from "./file-system";
@@ -181,7 +182,113 @@ describe("ShellTool", () => {
 
     await tool.execute({ command: "ls", working_directory: "/tmp", block_until_ms: 5000 });
 
-    expect(runner.calls[0].options).toEqual({ cwd: "/tmp", timeoutMs: 5000 });
+    expect(runner.calls[0].options).toEqual({ cwd: "/tmp", timeoutMs: 5000, maxBuffer: 50 * 1024 * 1024 });
+  });
+});
+
+describe("ShellTool — binary streams and byte fidelity", () => {
+  it("DECLARES a binary stream instead of pasting it", async () => {
+    // What `cat screenshot.png` returns: 4.2MB that the model could only read as garbage.
+    const runner = fakeRunner([
+      {
+        stdout: "",
+        stderr: "",
+        code: 0,
+        timedOut: false,
+        stdoutKind: { kind: "binary", format: "PNG" },
+        stdoutBytes: 4_400_000,
+      },
+    ]);
+    const tool = new ShellTool(runner, cwd);
+
+    const result = await tool.execute({ command: "cat screenshot.png" });
+
+    expect(result.isError).toBe(false);
+    expect(result.content).toContain("Binary output (PNG)");
+    expect(result.content).toContain("4.2MB");
+    expect(result.content).toContain("not displayed");
+    // The next step is a PROJECTION the model chooses, not a guess by the code.
+    expect(result.content).toContain("xxd -l");
+    expect(result.content).toContain("strings -a");
+    expect(result.content).toContain("base64");
+    expect(result.content.length).toBeLessThan(400); // a note, not a payload
+  });
+
+  it("declares a binary STDERR too, and keeps the exit code and the text stream", async () => {
+    const runner = fakeRunner([
+      {
+        stdout: "collected 12 items",
+        stderr: "",
+        code: 1,
+        timedOut: false,
+        stderrKind: { kind: "binary", format: "ZIP" },
+        stderrBytes: 900,
+      },
+    ]);
+    const tool = new ShellTool(runner, cwd);
+
+    const result = await tool.execute({ command: "probe" });
+
+    expect(result.isError).toBe(true);
+    expect(result.content).toContain("exited with code 1");
+    expect(result.content).toContain("collected 12 items");
+    expect(result.content).toContain("Binary output (ZIP)");
+  });
+
+  it("says when the output of a FAILING command was cut (it used to be a silent slice)", async () => {
+    const stdout = Array.from({ length: 4000 }, (_, i) => `line ${i} of a long listing`).join("\n");
+    const runner = fakeRunner([{ stdout, stderr: "boom", code: 1, timedOut: false }]);
+    const tool = new ShellTool(runner, cwd);
+
+    const result = await tool.execute({ command: "false" });
+
+    expect(result.content).toContain("boom");
+    expect(result.content).toContain("truncated at");
+    expect(result.content).toMatch(/narrower|head\/tail\/grep/);
+  });
+
+  it("reports the bytes discarded past the capture cap", async () => {
+    const runner = fakeRunner([
+      { stdout: "dati", stderr: "", code: 0, timedOut: false, stdoutBytes: 60_000_000, droppedBytes: 10_000_000 },
+    ]);
+    const tool = new ShellTool(runner, cwd);
+
+    const result = await tool.execute({ command: "cat huge.log" });
+
+    expect(result.content).toContain("discarded");
+    expect(result.content).toContain("9.5MB");
+    expect(result.content).toContain("50.0MB");
+  });
+
+  it("does NOT collapse identical lines inside a hex dump (the offsets ARE the output)", async () => {
+    const zero = "00000010: 0000 0000 0000 0000 0000 0000 0000 0000  ................";
+    const tail = "00000020: 8950 4e47 0d0a 1a0a 0000 000d 4948 4452  .PNG........IHDR";
+    const runner = fakeRunner([{ stdout: `${zero}\n`.repeat(50) + tail, stderr: "", code: 0, timedOut: false }]);
+    const tool = new ShellTool(runner, cwd);
+
+    const result = await tool.execute({ command: "xxd firmware.bin" });
+
+    expect(result.content).not.toContain("identical lines collapsed");
+    expect(result.content.match(/00000010:/g)).toHaveLength(50); // every line survives
+    expect(result.content).toContain("00000020:");
+  });
+
+  it("still collapses a flood of identical NON-dump lines", async () => {
+    const runner = fakeRunner([{ stdout: "riga\n".repeat(10), stderr: "", code: 0, timedOut: false }]);
+    const tool = new ShellTool(runner, cwd);
+
+    const result = await tool.execute({ command: "yes riga | head" });
+
+    expect(result.content).toContain("… [9 identical lines collapsed]");
+  });
+
+  describe("safeSlice", () => {
+    it("never leaves half a surrogate pair", () => {
+      expect(safeSlice("ab😀cd", 3)).toBe("ab"); // index 2 is the HIGH surrogate
+      expect(safeSlice("ab😀cd", 4)).toBe("ab😀"); // boundary after the full pair
+      expect(safeSlice("abc", 10)).toBe("abc");
+      expect(safeSlice("abc", 0)).toBe("");
+    });
   });
 });
 

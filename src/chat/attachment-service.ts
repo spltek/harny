@@ -1,21 +1,12 @@
-import { basename, extname } from "node:path";
+import { basename } from "node:path";
 import { readFileSync } from "node:fs";
 import type { FileSystem } from "../core/tools/file-system";
 import { formatSize, isImagePath } from "../core/tools/path-utils";
-import { detectBinary, describeBinary, isBinaryText, type BinaryInfo } from "../core/tools/binary";
+import { classifyContent, describeBinary, isBinaryText, type BinaryInfo, type ContentType } from "../core/tools/binary";
 import type { AttachmentInfo, AttachmentPart } from "./attachment-types";
 
 const MAX_ATTACHMENT_CHARS = 30000;
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
-
-const MIME_BY_EXT: Record<string, string> = {
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".gif": "image/gif",
-  ".webp": "image/webp",
-  ".bmp": "image/bmp",
-};
 
 export interface AttachmentContext {
   /** Text context (file contents / image notes) prepended to the user message. */
@@ -61,10 +52,14 @@ export class AttachmentService {
       } catch {
         continue; // exists but cannot be stat'ed (permissions): same as missing, and said out loud
       }
-      const isImage = isImagePath(path);
+      // WHAT the file is comes from its BYTES; the extension is only the last-resort hint
+      // for a file that cannot be sniffed at all (unreadable). Trusting the name first is
+      // how a `.png` that is really an HTML error page was offered as a thumbnail.
+      const type = this.classify(path);
+      const isImage = type ? type.kind === "image" : isImagePath(path);
       // Images carry an inline data URI so the webview can preview them
       // (thumbnail + lightbox) without any host round-trip.
-      const dataUri = isImage ? this.imageDataUri(path, size) : undefined;
+      const dataUri = isImage ? this.imageDataUri(path, size, type?.mime) : undefined;
       out.push({ name: basename(path), path, size, isImage, ...(dataUri ? { dataUri } : {}) });
     }
     return out;
@@ -83,13 +78,26 @@ export class AttachmentService {
     const images: string[] = [];
     const parts: AttachmentPart[] = [];
 
-    for (const f of files) {
-      if (f.isImage) {
+    // Per-attachment kind for the numbered header, indexed like `files`.
+    const kinds: string[] = [];
+
+    for (const [i, f] of files.entries()) {
+      // ONE decision, taken from the BYTES. `f.isImage` is a hint only: it comes from the
+      // picker (which now sniffs too) or from a clipboard image, which has no file at all.
+      const type = f.path && f.content === undefined ? this.classify(f.path) : undefined;
+      const isImage = type ? type.kind === "image" : f.isImage;
+      // Header label, from the SAME decision. A pasted file whose content never arrived over
+      // the protocol is labelled "binary" so it matches its own note: the orchestrator must
+      // not offer as "text" something whose text is not in the prompt.
+      const contentMissing = f.content === undefined && !f.path;
+      const binary = type?.kind === "binary" || contentMissing;
+      kinds[i] = isImage ? "image" : binary ? "binary" : "text";
+      if (isImage) {
         const where = f.path ? ` at ${f.path}` : " (pasted from clipboard)";
         const note = `[Image attached: ${f.name} (${formatSize(f.size)})${where}]`;
         // Clipboard images arrive as a data URI (no file on disk); file images
         // are read from their path.
-        const dataUri = f.dataUri ?? this.imageDataUri(f.path, f.size);
+        const dataUri = f.dataUri ?? this.imageDataUri(f.path, f.size, type?.mime);
         parts.push({ name: f.name, isImage: true, ...(dataUri ? { dataUri } : {}) });
         if (dataUri) {
           images.push(dataUri);
@@ -101,15 +109,14 @@ export class AttachmentService {
       }
       // Inline text (a pasted text file) OR a real file read from disk.
       let content: string | undefined = f.content;
-      // Content-based detection BEFORE decoding: never inline binary garbage.
+      // The classification already decoded the head: never inline binary garbage.
       // The model is told WHAT the file is so it can plan (read it in Build).
-      if (content === undefined && f.path) {
-        const info = this.detect(f.path);
-        if (info.binary) {
-          parts.push({ name: f.name, isImage: false });
-          textParts.push(this.binaryNote(f.name, f.size, info));
-          continue;
-        }
+      if (content === undefined && type?.kind === "binary") {
+        parts.push({ name: f.name, isImage: false });
+        textParts.push(
+          this.binaryNote(f.name, f.size, { binary: true, ...(type.format ? { format: type.format } : {}) }),
+        );
+        continue;
       }
       if (content === undefined) {
         if (!f.path) {
@@ -130,6 +137,7 @@ export class AttachmentService {
       }
       // Fallback for a binary whose signature is beyond the sampled head.
       if (isBinaryText(content)) {
+        kinds[i] = "binary";
         parts.push({ name: f.name, isImage: false });
         textParts.push(this.binaryNote(f.name, f.size, { binary: true }));
         continue;
@@ -146,17 +154,19 @@ export class AttachmentService {
     const header =
       files.length > 0
         ? `[User attachments — reference them by number in Delegate "attachments"]\n` +
-          files.map((f, i) => `${i + 1}. "${f.name}" (${f.isImage ? "image" : "text"})`).join("\n") +
+          files.map((f, i) => `${i + 1}. "${f.name}" (${kinds[i] ?? "text"})`).join("\n") +
           "\n\n"
         : "";
 
     return { text: header + textParts.join("\n\n"), images, parts };
   }
 
-  private imageDataUri(path: string, size: number): string | undefined {
-    if (size <= 0 || size > MAX_IMAGE_BYTES) return undefined;
+  /** `data:` URI for an image, with the MIME taken from the BYTES. A missing `mime` means
+   * "not an image we can send": we never guess one, because `image/png` declared over an
+   * HTML body is rejected by the provider as an invalid image and reads like a model bug. */
+  private imageDataUri(path: string, size: number, mime: string | undefined): string | undefined {
+    if (size <= 0 || size > MAX_IMAGE_BYTES || !mime) return undefined;
     try {
-      const mime = MIME_BY_EXT[extname(path).toLowerCase()] ?? "image/png";
       const base64 = readFileSync(path).toString("base64");
       return `data:${mime};base64,${base64}`;
     } catch {
@@ -164,12 +174,13 @@ export class AttachmentService {
     }
   }
 
-  /** Sniff a file's content TYPE from its first bytes (best-effort). */
-  private detect(path: string): BinaryInfo {
+  /** First bytes → what the file is. `undefined` when it cannot be read at all, which is
+   * NOT the same as "text": the caller falls back to the hint instead of guessing. */
+  private classify(path: string): ContentType | undefined {
     try {
-      return detectBinary(this.fs.readBytes(path, 8192));
+      return classifyContent(this.fs.readBytes(path, 8192));
     } catch {
-      return { binary: false };
+      return undefined;
     }
   }
 
