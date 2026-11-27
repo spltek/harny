@@ -15,7 +15,7 @@ import {
 } from "../llm/context-overflow";
 import { estimateTokens } from "../sessions/compactor";
 import { visionCapability, withImageEligibility } from "./image-eligibility";
-import { withToolImagePixels } from "./tool-images";
+import { IMAGE_TOKENS, withToolImagePixels, type ImageFacts } from "./tool-images";
 import { resolvePath } from "../tools/path-utils";
 import type { LLMProviderFactory, LLMMessage, Usage } from "../llm/types";
 import type { Tool, ToolCall, ToolRegistry, ToolResult } from "../tools";
@@ -63,23 +63,6 @@ const TOOL_SUMMARY_RE = /^🔧 (?:Tool|Tools):/;
 /** Marker of the host-added "nothing applied" footer (used to trigger the
  * highlighted "Switch to Build" call to action in the UI). */
 const PREVIEW_FOOTER_MARKER = "Nothing has been applied";
-
-/**
- * What ONE attached image is charged in the request estimate.
- *
- * The obvious rule — the data URI's length — is off by ~2,500×: attachments are
- * never downscaled (`MAX_IMAGE_BYTES` is 15 MB, so ~20 MB of base64), while vision
- * costs roughly 1,000–2,800 tokens per image at ANY size, because providers resize
- * before tiling. Charging the characters would make every rejection look like a
- * size problem, so a 4xx that is really a bad key or a malformed body would pay a
- * whole compaction for it.
- *
- * A flat ceiling is not a compromise here, it is the right SHAPE for the one thing
- * this estimate decides (see Agent.estimatedRequestTokens): over-counting costs one
- * compaction, under-counting is what lets a session die. So it sits at the top of
- * the real range on purpose.
- */
-const IMAGE_TOKENS = 2_000;
 
 /** Default cap on concurrently-running sub-agents when neither the session nor
  * the config sets one (the "Parallel sub-agents" control defaults to ON/4). */
@@ -185,11 +168,12 @@ export interface AgentDeps {
   /**
    * What a FILE the model should SEE looks like from the host's side (see tool-images.ts): `Read`
    * can only hand the model an address, and these turn it back into a picture for the CURRENT turn.
-   * `type` is the cheap question ("is this an image at all", head only); `pixels` is the expensive
-   * one, asked only when the bytes will actually be sent. Absent = the note stays the only trace.
+   * `facts` is the cheap question ("is this an image at all, and how big", head only); `pixels` is
+   * the expensive one, asked only when the bytes will actually be sent. Absent = the note stays the
+   * only trace.
    */
   toolImages?: {
-    type: (path: string) => string | undefined;
+    facts: (path: string) => ImageFacts | undefined;
     pixels: (path: string) => string | undefined;
   };
   /**
@@ -976,15 +960,18 @@ export class Agent implements ChatController {
           capability: visionCapability(cfg.modelModalities, cfg.model),
           model: cfg.model,
           resolve: (p) => (this.deps.cwd ? resolvePath(p, this.deps.cwd()) : p),
-          type: this.deps.toolImages.type,
+          facts: this.deps.toolImages.facts,
           pixels: this.deps.toolImages.pixels,
+          // How many pictures THIS request can afford: a flat cap is timid on a 200k window and
+          // fatal on an 8k one (see imagesAllowed).
+          budget: this.deps.contextBudget?.() ?? 0,
         })
       : { messages: view, injected: 0, withheld: 0 };
     if (pixels.injected > 0) this.log(`sent ${pixels.injected} image(s) read by the Read tool`);
     if (pixels.withheld > 0) {
       this.log(
-        `${pixels.withheld} image(s) read by the Read tool NOT sent — model "${cfg.model ?? "unknown"}"` +
-          " declares no image input; the result says so instead of leaving the model guessing",
+        `${pixels.withheld} image(s) read by the Read tool NOT sent — the result says which reason ` +
+          `(text-only model, window, request size) instead of leaving the model guessing`,
       );
     }
     return pixels.messages;

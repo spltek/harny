@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChatMessage } from "../history/types";
 import { conversationFaults } from "../history/conversation-validity";
-import { imageFilePixels, imageFileType, withToolImagePixels } from "./tool-images";
+import { imageFileFacts, imageFilePixels, imagesAllowed, withToolImagePixels } from "./tool-images";
 
 /** The smallest possible PNG signature, enough for `classifyContent` to say "image/png". */
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
@@ -21,11 +21,21 @@ function result(id: string, content = "ok"): ChatMessage {
   return { role: "tool", content, toolCallId: id, timestamp: 3 };
 }
 
+/** `n` images read in ONE run of tool calls, all answered contiguously. */
+function batch(n: number, from = 0): ChatMessage[] {
+  const calls = Array.from({ length: n }, (_, i) => ({
+    id: `c${from + i}`,
+    name: "Read",
+    arguments: { path: `/img/${from + i}.png` },
+  }));
+  return [{ role: "assistant", content: "", timestamp: 2, toolCalls: calls }, ...calls.map((c) => result(c.id))];
+}
+
 /** Every Read of a path under `/img/` is an image: the resolver and the sniffer are not under test. */
 const opts = {
   capability: "yes" as const,
   resolve: (p: string) => p,
-  type: (p: string) => (p.startsWith("/img/") ? "image/png" : undefined),
+  facts: (p: string) => (p.startsWith("/img/") ? { mime: "image/png", bytes: 1024 } : undefined),
   pixels: (p: string) => (p.startsWith("/img/") ? `data:image/png;base64,${p}` : undefined),
 };
 
@@ -140,7 +150,7 @@ describe("withToolImagePixels (the picture behind the address)", () => {
     expect(withToolImagePixels(messages, { ...opts, capability: "unknown" }).injected).toBe(1);
   });
 
-  it("stays out of the way when the pixels cannot be had (not an image, gone, too big)", () => {
+  it("stays out of the way when there is no image at all (not a picture, gone)", () => {
     const messages = [user("look"), call("c1", "Read", { path: "/docs/notes.md" }), result("c1")];
 
     expect(withToolImagePixels(messages, opts).messages).toBe(messages);
@@ -160,21 +170,100 @@ describe("withToolImagePixels (the picture behind the address)", () => {
     expect(out[3].harness).toBe(true);
   });
 
-  it("caps a batch: a gallery is not worth the window", () => {
-    const calls = Array.from({ length: 6 }, (_, i) => ({
-      id: `c${i}`,
-      name: "Read",
-      arguments: { path: `/img/${i}.png` },
-    }));
-    const messages = [
-      user("look"),
-      { role: "assistant", content: "", timestamp: 2, toolCalls: calls },
-      ...calls.map((c) => result(c.id)),
-    ];
+  it("caps the DEFAULT when nobody knows the window: four, and the rest are told why", () => {
+    const messages = [user("look"), ...batch(6)];
 
-    const { messages: out } = withToolImagePixels(messages, opts);
+    const { messages: out, injected, withheld } = withToolImagePixels(messages, opts);
 
+    expect(injected).toBe(4);
+    expect(withheld).toBe(2);
     expect(out[out.length - 1].images).toHaveLength(4);
+    expect(out.filter((m) => m.role === "tool" && m.content.includes("NOT sent"))).toHaveLength(2);
+  });
+
+  it("caps ONE REQUEST, not one batch: two runs of four are not eight pictures", () => {
+    // The counter used to live inside the walk of a single run, so a turn with two tool loops
+    // shipped 4 + 4. The request is the unit that has a budget.
+    const messages = [user("look"), ...batch(4), ...batch(4, 10)];
+
+    const { messages: out, injected, withheld } = withToolImagePixels(messages, opts);
+
+    expect(injected).toBe(4);
+    expect(withheld).toBe(4);
+    expect(out.filter((m) => (m.images?.length ?? 0) > 0)).toHaveLength(1);
+    expect(out.filter((m) => m.role === "tool" && m.content.includes("NOT sent"))).toHaveLength(4);
+    // Still a conversation the wire accepts: two runs, each answered before the next call.
+    expect(conversationFaults(out)).toEqual([]);
+  });
+
+  it("lets the WINDOW decide the number: 100k tokens afford five, and the sixth is told why", () => {
+    const messages = [user("look"), ...batch(6)];
+
+    const { messages: out, injected, withheld } = withToolImagePixels(messages, { ...opts, budget: 100_000 });
+
+    expect(injected).toBe(5);
+    expect(withheld).toBe(1);
+    expect(out.filter((m) => m.role === "tool" && m.content.includes("NOT sent"))[0].content).toContain(
+      "limit for this model's window",
+    );
+  });
+
+  it("keeps three 12MB screenshots from leaving together: the byte limit is the REQUEST's", () => {
+    const messages = [user("look"), ...batch(3)];
+    const heavy = {
+      ...opts,
+      facts: (p: string) => (p.startsWith("/img/") ? { mime: "image/png", bytes: 12 * 1024 * 1024 } : undefined),
+    };
+
+    const { messages: out, injected, withheld } = withToolImagePixels(messages, heavy);
+
+    expect(injected).toBe(1); // 12MB goes; a second would cross the 20MB one request may hold
+    expect(withheld).toBe(2);
+    expect(out.filter((m) => m.role === "tool" && m.content.includes("NOT sent"))[0].content).toContain("20.0MB");
+  });
+
+  it("explains a picture too big for a whole request, and never asks for its bytes", () => {
+    const messages = [user("look"), call("c1", "Read", { path: "/img/huge.png" }), result("c1")];
+
+    const {
+      messages: out,
+      injected,
+      withheld,
+    } = withToolImagePixels(messages, {
+      ...opts,
+      facts: () => ({ mime: "image/png", bytes: 40 * 1024 * 1024 }),
+      pixels: () => expect.unreachable("no bytes for a picture that cannot fit in any request"),
+    });
+
+    expect(injected).toBe(0);
+    expect(withheld).toBe(1);
+    expect(out[2].content).toContain("40.0MB");
+    expect(out[2].content).toContain("/img/huge.png");
+    expect(out[2].content).toContain("downscale");
+  });
+
+  it("says so when a real image can no longer be read: it WAS promised", () => {
+    const messages = [user("look"), call("c1", "Read", { path: "/img/a.png" }), result("c1")];
+
+    const { messages: out, injected, withheld } = withToolImagePixels(messages, { ...opts, pixels: () => undefined });
+
+    expect(injected).toBe(0);
+    expect(withheld).toBe(1);
+    expect(out[2].content).toContain("could not be read");
+    expect(out[2].content).toContain("/img/a.png");
+  });
+});
+
+describe("imagesAllowed (the window decides, not a constant)", () => {
+  it("scales with the window, never below one and never above the ceiling", () => {
+    expect(imagesAllowed(undefined)).toBe(4); // unknown window: the old flat cap, not infinity
+    expect(imagesAllowed(0)).toBe(4);
+    expect(imagesAllowed(8_000)).toBe(1); // 400 tokens of window: one picture, floored
+    expect(imagesAllowed(32_000)).toBe(1);
+    expect(imagesAllowed(64_000)).toBe(3);
+    expect(imagesAllowed(100_000)).toBe(5);
+    expect(imagesAllowed(200_000)).toBe(10);
+    expect(imagesAllowed(2_000_000)).toBe(10); // the ceiling is about practicality, not budget
   });
 });
 
@@ -217,14 +306,14 @@ describe("imageFilePixels (the bytes decide, not the name)", () => {
     expect(imageFilePixels(dir)).toBeUndefined();
   });
 
-  it("imageFileType answers the cheap question without loading the file", () => {
+  it("imageFileFacts answers type AND size, without loading the file", () => {
     const png = join(dir, "shot.png");
     writeFileSync(png, PNG);
     const text = join(dir, "notes.png");
     writeFileSync(text, "plain text, mislabelled");
 
-    expect(imageFileType(png)).toBe("image/png");
-    expect(imageFileType(text)).toBeUndefined();
-    expect(imageFileType(join(dir, "missing.png"))).toBeUndefined();
+    expect(imageFileFacts(png)).toEqual({ mime: "image/png", bytes: PNG.length });
+    expect(imageFileFacts(text)).toBeUndefined();
+    expect(imageFileFacts(join(dir, "missing.png"))).toBeUndefined();
   });
 });

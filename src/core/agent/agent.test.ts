@@ -116,7 +116,10 @@ function buildHarness(
     workspaceReady?: () => boolean;
     workspaceTrusted?: () => boolean;
     cwd?: () => string;
-    toolImages?: { type: (path: string) => string | undefined; pixels: (path: string) => string | undefined };
+    toolImages?: {
+      facts: (path: string) => { mime: string; bytes: number } | undefined;
+      pixels: (path: string) => string | undefined;
+    };
     loopGuard?: LoopGuardOptions;
     streamIdleTimeoutMs?: number;
     onFileChanged?: (change: { path: string; tool: string }) => void;
@@ -392,7 +395,7 @@ describe("Agent", () => {
       // The composition root owns the bytes; the resolver is the AGENT's, and it must resolve the
       // relative path the tool was called with the same way the tool did.
       toolImages: {
-        type: () => "image/png",
+        facts: () => ({ mime: "image/png", bytes: 3 }),
         pixels: (p) => (p === "/workspace/shot.png" ? "data:image/png;base64,AAAA" : undefined),
       },
     });
@@ -435,9 +438,12 @@ describe("Agent", () => {
       config: { ...VALID_CONFIG, model: "text-only-model", modelModalities: { "text-only-model": ["text"] } },
       tools: [makeTool("Read", { content: "[Image file at: /workspace/shot.png] (3B)", isError: false })],
       cwd: () => "/workspace",
-      // `type` still answers "it IS an image" — that is the whole point: the model is told what it
+      // `facts` still answers "it IS an image" — that is the whole point: the model is told what it
       // is missing, and `pixels` is never even asked for.
-      toolImages: { type: () => "image/png", pixels: () => expect.unreachable("no pixels for text-only") },
+      toolImages: {
+        facts: () => ({ mime: "image/png", bytes: 3 }),
+        pixels: () => expect.unreachable("no pixels for text-only"),
+      },
     });
 
     await agent.send("what is in this screenshot?");

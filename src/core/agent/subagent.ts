@@ -4,6 +4,7 @@ import type { ChatHistory } from "../history/chat-history";
 import { InMemoryChatHistory } from "../history/in-memory-chat-history";
 import { InMemoryEventBus } from "../events/in-memory-event-bus";
 import type { LLMProviderFactory } from "../llm/types";
+import type { ImageFacts } from "./tool-images";
 import type { ToolRegistry, ToolResult } from "../tools";
 import { toolDefinitionsForMode, type ChatMode } from "../tools/mode-policy";
 import type { ToolScope } from "../tools/tool-scope";
@@ -64,7 +65,7 @@ export interface SubAgentRunnerDeps {
   /** The pixels of an image file, for a sub-agent's `Read` too: delegated work must see what the
    * work that delegated it sees (see tool-images.ts). Absent = the note stays the only trace. */
   toolImages?: {
-    type: (path: string) => string | undefined;
+    facts: (path: string) => ImageFacts | undefined;
     pixels: (path: string) => string | undefined;
   };
   /** This SESSION's resolved Loop Guard options (preset + response + ephemeral

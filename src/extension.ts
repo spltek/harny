@@ -4,7 +4,7 @@ import { mkdirSync, watch, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { Agent } from "./core/agent/agent";
-import { imageFilePixels, imageFileType } from "./core/agent/tool-images";
+import { imageFileFacts, imageFilePixels } from "./core/agent/tool-images";
 import { resolveLoopGuardOptions } from "./core/agent/loop-guard";
 import type { LoopGuardOptions } from "./core/agent/loop-guard";
 import type { ContextOverflowEvidence } from "./core/agent/agent";
@@ -306,7 +306,7 @@ export async function activate(context: ExtensionContext) {
       sessionId,
       // A sub-agent that Reads an image hands its model the pixels too: the same rule as the
       // session's, or delegated work would see less than the work that delegated it.
-      toolImages: { type: imageFileType, pixels: imageFilePixels },
+      toolImages: { facts: imageFileFacts, pixels: imageFilePixels },
       // …and this session's Loop Guard, resolved in ONE place for the agent and the
       // sub-agents alike (a guard tuned for a flaky model must protect both).
       loopGuard: () => subAgentGuard?.(sessionId) ?? resolveLoopGuardOptions(undefined, undefined),
@@ -342,7 +342,7 @@ export async function activate(context: ExtensionContext) {
       cwd,
       // `Read` can only hand an image's ADDRESS to the model (a tool result carries no picture):
       // this is what turns the file back into pixels for the turn that read it.
-      toolImages: { type: imageFileType, pixels: imageFilePixels },
+      toolImages: { facts: imageFileFacts, pixels: imageFilePixels },
       // The root is the ground every tool stands on: when it is gone the agent runs NO tool
       // (see runOne) and the watcher below STOPS the run, sub-agents included.
       workspaceReady,
