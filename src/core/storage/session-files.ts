@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, join } from "node:path";
+import type { ChatMessage } from "../history/types";
 import { safePathSegment } from "./home";
 
 /**
@@ -187,6 +188,70 @@ export function removeSessionFiles(home: string | undefined, sessionId: string |
       // A file in use on Windows must not fail the deletion of the session itself.
     }
   }
+}
+
+/**
+ * Remove the PRIMARY files of a session that no SURVIVING message can reach any more, and return how
+ * many went.
+ *
+ * {@link removeSessionFiles} is the gesture for a session that no longer exists; this is the one for
+ * a transcript that lost PART of itself ("empty" and "rewind" on the 🗑 button). The distinction is
+ * the whole point: an attachment is primary — nothing else holds those bytes — so the moment the
+ * message that carried it is dropped, the file is unreachable garbage that no sweep will ever look
+ * at, because this folder is never swept on age. Leaving it there is a leak with no way back.
+ *
+ * A file is KEPT when a surviving message refers to it: by the path it recorded for its attachments,
+ * or by merely mentioning its name in its text. The second rule is deliberately over-inclusive — a
+ * name that appears in prose rescues a file nobody needs, while a stricter matcher (exact recorded
+ * path only) would delete a file that a `Read` tool result still points at. Over-keeping costs a few
+ * bytes; under-keeping is data loss.
+ *
+ * The folder itself goes when it empties: a session the user emptied must not keep the shadow of a
+ * directory it no longer has files for.
+ */
+export function pruneSessionAttachments(
+  home: string | undefined,
+  sessionId: string | undefined,
+  kept: readonly ChatMessage[],
+): number {
+  const dir = sessionAttachmentsDir(home, sessionId);
+  if (!dir) return 0;
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return 0; // nothing was ever written here: the common case, and not an error
+  }
+  const recorded = recordedAttachmentNames(kept);
+  const text = kept.map((m) => m.content ?? "").join("\n");
+  let removed = 0;
+  for (const name of names) {
+    if (recorded.has(name) || text.includes(name)) continue;
+    try {
+      rmSync(join(dir, name), { recursive: true, force: true });
+      removed++;
+    } catch {
+      // Locked (Windows) or already gone: a stranded file must not fail the empty itself.
+    }
+  }
+  try {
+    if (readdirSync(dir).length === 0) rmSync(dir, { recursive: true, force: true });
+  } catch {
+    // already gone: the folder is exactly as empty as we wanted it
+  }
+  return removed;
+}
+
+/** The file names a surviving transcript points at, taken from the path each message RECORDED —
+ * the authoritative link between a bubble and its bytes. */
+function recordedAttachmentNames(messages: readonly ChatMessage[]): Set<string> {
+  const names = new Set<string>();
+  for (const m of messages) {
+    for (const a of m.attachments ?? []) {
+      if (typeof a.path === "string" && a.path !== "") names.add(basename(a.path));
+    }
+  }
+  return names;
 }
 
 /**

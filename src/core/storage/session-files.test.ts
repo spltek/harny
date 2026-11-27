@@ -11,11 +11,13 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { ChatMessage } from "../history/types";
 import {
   ATTACHMENTS_DIR,
   DOWNLOADS_DIR,
   MAX_ATTACHMENTS_BYTES,
   MAX_ATTACHMENTS_FILES,
+  pruneSessionAttachments,
   removeSessionFiles,
   sessionAttachmentsDir,
   sessionDownloadsDir,
@@ -183,6 +185,55 @@ describe("removeSessionFiles (a deleted session leaves nothing behind)", () => {
     removeSessionFiles(home, "..");
 
     expect(existsSync(join(home, ATTACHMENTS_DIR, SESSION))).toBe(true);
+  });
+});
+
+describe("pruneSessionAttachments (a transcript that lost part of itself)", () => {
+  const folder = () => join(home, ATTACHMENTS_DIR, SESSION);
+
+  /** A message that points at a stored file the way a send records it: the full path. */
+  function withFile(path: string, content = "see this"): ChatMessage {
+    return { role: "user", content, timestamp: 1, attachments: [{ name: "x", path }] };
+  }
+
+  it("keeps what a surviving message recorded and drops the rest", () => {
+    const [keptPath, gonePath] = storeSessionAttachments(home, SESSION, [
+      pasted("keep.png", "keep"),
+      pasted("gone.png", "gone"),
+    ]);
+
+    const removed = pruneSessionAttachments(home, SESSION, [withFile(keptPath)]);
+
+    expect(removed).toBe(1);
+    expect(existsSync(keptPath)).toBe(true);
+    expect(existsSync(gonePath)).toBe(false);
+    // The folder still has a file in it, so it stays: it is somebody's address.
+    expect(existsSync(folder())).toBe(true);
+  });
+
+  it("removes the folder too when it empties: no shadow of a directory with nothing in it", () => {
+    const [path] = storeSessionAttachments(home, SESSION, [pasted("shot.png", "x")]);
+
+    expect(pruneSessionAttachments(home, SESSION, [])).toBe(1);
+
+    expect(existsSync(path)).toBe(false);
+    expect(existsSync(folder())).toBe(false);
+  });
+
+  it("keeps a file its name is still MENTIONED for: over-keeping costs bytes, under-keeping data", () => {
+    // A `Read` result points at the file by its path inside the text, with no attachment metadata.
+    const [path] = storeSessionAttachments(home, SESSION, [pasted("chart.png", "x")]);
+    const toolResult: ChatMessage = { role: "user", content: `read ${path} — 640x480`, timestamp: 1 };
+
+    expect(pruneSessionAttachments(home, SESSION, [toolResult])).toBe(0);
+    expect(existsSync(path)).toBe(true);
+  });
+
+  it("is a no-op where there is nothing to prune, and for an id that is not one", () => {
+    expect(pruneSessionAttachments(home, SESSION, [])).toBe(0); // folder never written
+    storeSessionAttachments(home, SESSION, [pasted("shot.png", "x")]);
+    expect(pruneSessionAttachments(home, "..", [])).toBe(0);
+    expect(existsSync(folder())).toBe(true);
   });
 });
 

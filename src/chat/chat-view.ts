@@ -39,7 +39,7 @@ import { StreamTee } from "./stream-tee";
 import { Telemetry } from "./telemetry";
 import type { PreparedPrompt, SendIntent, SessionAbortPort, SessionSendPort } from "./session-engine";
 import type { AttachmentService } from "./attachment-service";
-import { removeSessionFiles, storeSessionAttachments } from "../core/storage/session-files";
+import { pruneSessionAttachments, removeSessionFiles, storeSessionAttachments } from "../core/storage/session-files";
 import type { AttachmentPart } from "./attachment-types";
 import { WorkspaceActions } from "./workspace-actions";
 import { ModalStallGuard } from "./modal-stall-guard";
@@ -3145,6 +3145,11 @@ export class ChatViewProvider implements WebviewViewProvider {
     const current = this.transcriptOf(id);
     if (answer === "empty") {
       this.rewriteTranscript(id, []);
+      // The transcript is gone, so nothing it owned is reachable: the attachments are PRIMARY (those
+      // bytes exist nowhere else) and the download cache is regenerable — both belonged to messages
+      // that no longer exist. "Empty" keeps the session, not its payloads: a folder left behind here
+      // is a leak the UI can never show and no sweep will ever collect.
+      removeSessionFiles(this.options.configHome, id);
       return;
     }
     if (answer === "rewind") {
@@ -3153,7 +3158,15 @@ export class ChatViewProvider implements WebviewViewProvider {
       // A rewind that landed at 0 would be an EMPTY wearing another name, so it
       // is refused when there is no checkpoint (the answer is sent disabled).
       const end = firstCheckpointEnd(current);
-      if (end > 0) this.rewriteTranscript(id, current.slice(0, end));
+      if (end > 0) {
+        const kept = current.slice(0, end);
+        this.rewriteTranscript(id, kept);
+        // A rewind drops the TAIL only, so the files of the kept prefix must survive — and the ones
+        // only the dropped messages pointed at must not (same reason as "empty": primary bytes with
+        // no message to attribute them are unreachable forever). The download cache is left alone:
+        // it is regenerable and the age sweep already covers it.
+        pruneSessionAttachments(this.options.configHome, id, kept);
+      }
       return;
     }
     // DELETE, in the ONE order that cannot resurrect the row — the same order `closeTab`

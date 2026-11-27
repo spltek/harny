@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { MODAL_STALL_MS } from "./modal-stall-guard";
 import { memoryStore } from "../../tests/helpers/webview-bridge.test-utils";
 import type { ConfigProvider, HarnyConfig, ProviderCatalog } from "../core/config/types";
@@ -1747,6 +1747,92 @@ describe("ChatViewProvider", () => {
     expect(rt.contextTokens).toBe(0);
     expect(rt.cachedTokens).toBe(0);
     expect(store.saveSettings).toHaveBeenCalledWith("s1", { contextTokens: 0 });
+  });
+
+  it("EMPTYING takes the session's folders with it: the settings stay, the payloads do not", async () => {
+    // A real id: the folder name is validated, so "s1" would only exercise the refusal.
+    const sessionId = "3f0a1c62-5d4b-4f27-9d3e-0b1a2c3d4e5f";
+    const home = mkdtempSync(join(tmpdir(), "harny-empty-"));
+    const store = makeStore();
+    (store.create as any).mockImplementation((name?: string) => ({
+      id: sessionId,
+      name: name?.trim() || "New Session",
+      createdAt: 1,
+      updatedAt: 1,
+      messageCount: 0,
+    }));
+    const { provider, registry } = buildHarness({ store, configHome: home });
+    const { handler, view } = resolveWith(provider);
+    await provider.createNew();
+    // The bytes a send would have left behind: a PRIMARY attachment and a regenerable download.
+    const shot = join(home, "data", "attachments", sessionId, "shot.png");
+    const downloads = join(home, "cache", "downloads", sessionId);
+    mkdirSync(dirname(shot), { recursive: true });
+    writeFileSync(shot, "hi");
+    mkdirSync(downloads, { recursive: true });
+    writeFileSync(join(downloads, "body.pdf"), "pdf");
+    const rt = registry.get(sessionId)!;
+    rt.history.replace([
+      { role: "user", content: "look", timestamp: 1, attachments: [{ name: "shot.png", path: shot }] },
+    ]);
+    state.noAutoAlert = true;
+    try {
+      const p = handler({ type: "deleteSession", id: sessionId });
+      const modal = cleanupModal(view);
+      await handler({ type: "modalResponse", id: modal.modalId, value: "empty" });
+      await p;
+      // Same session, same settings — and nothing on disk it can no longer attribute.
+      expect(store.remove).not.toHaveBeenCalled();
+      expect(registry.isOpen(sessionId)).toBe(true);
+      expect(rt.history.all()).toEqual([]);
+      expect(existsSync(shot)).toBe(false);
+      expect(existsSync(join(home, "data", "attachments", sessionId))).toBe(false);
+      expect(existsSync(downloads)).toBe(false);
+    } finally {
+      state.noAutoAlert = false;
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("REWINDING drops only the files of the tail it drops: the kept prefix keeps its own", async () => {
+    const sessionId = "3f0a1c62-5d4b-4f27-9d3e-0b1a2c3d4e5f";
+    const home = mkdtempSync(join(tmpdir(), "harny-rewind-"));
+    const store = makeStore();
+    (store.create as any).mockImplementation((name?: string) => ({
+      id: sessionId,
+      name: name?.trim() || "New Session",
+      createdAt: 1,
+      updatedAt: 1,
+      messageCount: 0,
+    }));
+    const { provider, registry } = buildHarness({ store, configHome: home });
+    const { handler, view } = resolveWith(provider);
+    await provider.createNew();
+    const dir = join(home, "data", "attachments", sessionId);
+    mkdirSync(dir, { recursive: true });
+    const keep = join(dir, "keep.png");
+    const gone = join(dir, "tail.png");
+    writeFileSync(keep, "keep");
+    writeFileSync(gone, "gone");
+    const rt = registry.get(sessionId)!;
+    rt.history.replace([
+      { role: "user", content: "old", timestamp: 1, attachments: [{ name: "keep.png", path: keep }] },
+      { role: "user", content: "Summary of past interactions", timestamp: 2, synthetic: true },
+      { role: "assistant", content: "## Goal\nship", timestamp: 3, synthetic: true },
+      { role: "user", content: "after", timestamp: 4, attachments: [{ name: "tail.png", path: gone }] },
+    ]);
+    state.noAutoAlert = true;
+    try {
+      const p = handler({ type: "deleteSession", id: sessionId });
+      const modal = cleanupModal(view);
+      await handler({ type: "modalResponse", id: modal.modalId, value: "rewind" });
+      await p;
+      expect(existsSync(keep)).toBe(true);
+      expect(existsSync(gone)).toBe(false);
+    } finally {
+      state.noAutoAlert = false;
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it("the trash can REWIND to the first summary: the summary stays, everything after it goes", async () => {
