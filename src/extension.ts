@@ -4,6 +4,7 @@ import { mkdirSync, watch, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { Agent } from "./core/agent/agent";
+import { imageFilePixels } from "./core/agent/tool-images";
 import { resolveLoopGuardOptions } from "./core/agent/loop-guard";
 import type { LoopGuardOptions } from "./core/agent/loop-guard";
 import type { ContextOverflowEvidence } from "./core/agent/agent";
@@ -44,6 +45,7 @@ import { workspaceGoneSendNote } from "./core/agent/workspace-gone";
 import { routeNotice } from "./chat/notice-policy";
 import { AttachmentService } from "./chat/attachment-service";
 import { resolveHome } from "./core/storage/home";
+import { sweepDownloadCache } from "./core/storage/session-files";
 import { debugLog, infoLog } from "./logger";
 
 /**
@@ -78,6 +80,15 @@ export async function activate(context: ExtensionContext) {
     debugLog("could not create storage home", e);
   }
   infoLog("storage home=", resolved.home);
+  // Downloads are REGENERABLE (the URL is still in the transcript), so what nothing has touched for
+  // a month can go: a session that disappeared without a delete would otherwise leave bytes behind
+  // forever. Attachments are NOT swept — those are primary, and only a session delete removes them.
+  try {
+    const swept = sweepDownloadCache(resolved.home, Date.now());
+    if (swept > 0) infoLog("swept stale download folder(s):", swept);
+  } catch (e) {
+    debugLog("could not sweep the download cache", e);
+  }
 
   const fileConfig = new HarnyFileConfigProvider(() => resolved.home, nodeFileSystem);
   // The host chain, and NOTHING per session: settings → config file. Session-scoped
@@ -119,8 +130,11 @@ export async function activate(context: ExtensionContext) {
       cwd,
       skills,
       // A WebFetch of an image/PDF/archive lands here, so the model can look at it with
-      // xxd/strings/file. Extension-owned storage: never the user's workspace.
-      mediaDir: () => join(resolved.home, "downloads"),
+      // xxd/strings/file. Extension-owned storage: never the user's workspace. This is the
+      // CACHE root and the tool appends the session id: downloaded bytes are REGENERABLE (the
+      // URL is still in the transcript), so the folder can be swept, while a file that no
+      // session owns would never be attributable to anything.
+      downloadsRoot: () => join(resolved.home, "cache", "downloads"),
     }),
   );
   const llmFactory = limitLlmFactory(
@@ -287,6 +301,12 @@ export async function activate(context: ExtensionContext) {
       // Sub-agents run on THIS session's model, so they size their own masking and
       // tool-output caps on the same window (see SubAgentRunnerDeps.contextBudget).
       contextBudget: () => sessionBudget?.(sessionId) ?? 0,
+      // …and on THIS session's folder: a sub-agent's WebFetch lands under the session's cache, so
+      // the bytes it fetched are removed with the session that owns them.
+      sessionId,
+      // A sub-agent that Reads an image hands its model the pixels too: the same rule as the
+      // session's, or delegated work would see less than the work that delegated it.
+      toolImagePixels: imageFilePixels,
       // …and this session's Loop Guard, resolved in ONE place for the agent and the
       // sub-agents alike (a guard tuned for a flaky model must protect both).
       loopGuard: () => subAgentGuard?.(sessionId) ?? resolveLoopGuardOptions(undefined, undefined),
@@ -316,7 +336,13 @@ export async function activate(context: ExtensionContext) {
       // The USABLE context of this session: the agent sizes its masking and its
       // own overflow check against it, without knowing which model it serves.
       contextBudget: () => sessionBudget?.(sessionId) ?? 0,
+      // WHOSE run this is: tools that persist an artefact scope it to this session (see
+      // ToolContext.sessionId), which is what makes the file removable with its owner.
+      sessionId,
       cwd,
+      // `Read` can only hand an image's ADDRESS to the model (a tool result carries no picture):
+      // this is what turns the file back into pixels for the turn that read it.
+      toolImagePixels: imageFilePixels,
       // The root is the ground every tool stands on: when it is gone the agent runs NO tool
       // (see runOne) and the watcher below STOPS the run, sub-agents included.
       workspaceReady,

@@ -39,6 +39,7 @@ import { StreamTee } from "./stream-tee";
 import { Telemetry } from "./telemetry";
 import type { PreparedPrompt, SendIntent, SessionAbortPort, SessionSendPort } from "./session-engine";
 import type { AttachmentService } from "./attachment-service";
+import { removeSessionFiles, storeSessionAttachments } from "../core/storage/session-files";
 import type { AttachmentPart } from "./attachment-types";
 import { WorkspaceActions } from "./workspace-actions";
 import { ModalStallGuard } from "./modal-stall-guard";
@@ -2934,13 +2935,19 @@ export class ChatViewProvider implements WebviewViewProvider {
    */
   private async preparePrompt(rt: SessionRuntime, intent: SendIntent): Promise<PreparedPrompt | undefined> {
     const rawText = typeof intent.text === "string" ? intent.text : "";
-    const attached = intent.attachments ?? [];
+    let attached = intent.attachments ?? [];
     let text = rawText;
     let images: string[] | undefined;
     let displayText: string | undefined;
     let attachmentMeta: { name: string; path: string; size: number; isImage: boolean }[] | undefined;
     let attachmentParts: AttachmentPart[] | undefined;
     if (attached.length > 0) {
+      // A clipboard paste exists ONLY in memory: write it into the session's own folder first, so the
+      // address recorded in the transcript still resolves after this turn (that is what the image
+      // note points at, and what a later `Read` can open). A file that already had a path keeps it:
+      // a copy would only be a second version, free to go stale.
+      const stored = storeSessionAttachments(this.options.configHome, rt.sessionId, attached);
+      attached = attached.map((a, i) => (stored[i] && stored[i] !== a.path ? { ...a, path: stored[i] } : a));
       const ctx = await this.attachments.buildContext(attached);
       text = ctx.text ? `${ctx.text}\n\n${rawText}` : rawText;
       images = ctx.images.length > 0 ? ctx.images : undefined;
@@ -2950,18 +2957,12 @@ export class ChatViewProvider implements WebviewViewProvider {
       attachmentParts = ctx.parts;
       displayText = rawText;
     }
-    if (images && images.length > 0) {
-      const cfg = this.effectiveConfig();
-      const modalities = (cfg.modelModalities ?? {})[cfg.model];
-      if (modalities && !modalities.includes("image")) {
-        this.view?.webview.postMessage({
-          type: "error",
-          error: `Model \"${cfg.model}\" is text-only and does not support images.`,
-          sessionId: rt.sessionId,
-        });
-        return;
-      }
-    }
+    // NO refusal for a text-only model. Refusing here threw away the prompt the user typed and
+    // made a property of the CURRENT MODEL look like a property of the message — while the image
+    // itself was already attached and stored. The decision travels with the REQUEST instead: the
+    // agent withholds the pixels and leaves a note naming the model and the file (see
+    // core/agent/image-eligibility.ts), so the text still arrives and the reason is in the
+    // transcript the model reads. Switching model later needs nothing re-sent.
     // MANUAL SKILL ACTIVATION (bypasses the model's own activation decision):
     //   /skill <name> [task] → inject that skill's instructions into the request
     //   /skills              → list the installed skills
@@ -3169,6 +3170,9 @@ export class ChatViewProvider implements WebviewViewProvider {
       }
     }
     this.sessions.remove(id);
+    // …and the bytes it owned: its attachments (primary — nothing else holds them) and its download
+    // cache. A session the user deleted must not leave files behind that no row can attribute.
+    removeSessionFiles(this.options.configHome, id);
     void this.maybeSuggestVacuum();
     this.resubscribe();
     await this.postSwitchView();

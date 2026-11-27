@@ -57,6 +57,13 @@ export interface SubAgentRunnerDeps {
    * overflow from the provider's wording (see core/agent/agent.ts). Absent = the
    * pre-budget behaviour. */
   contextBudget?: () => number;
+  /** WHOSE work this is. Inherited so a sub-agent's WebFetch lands in the SESSION's folder, not in
+   * an ownerless one: the artefact the sub-agent produced is the session's, even when the tool call
+   * was not the orchestrator's. Absent = no session scope (a tool then persists nothing). */
+  sessionId?: string;
+  /** The pixels of an image file, for a sub-agent's `Read` too: delegated work must see what the
+   * work that delegated it sees (see tool-images.ts). Absent = the note stays the only trace. */
+  toolImagePixels?: (path: string) => string | undefined;
   /** This SESSION's resolved Loop Guard options (preset + response + ephemeral
    * overrides). A sub-agent is part of the session's work, so a guard tuned for a
    * flaky model must protect it too — otherwise the README's "sub-agents share the
@@ -196,6 +203,10 @@ export class SubAgentRunner {
       // Same session, same window: the sub-agent sizes its masking and its tool
       // caps on the budget the host knows (see SubAgentRunnerDeps.contextBudget).
       contextBudget: this.deps.contextBudget,
+      // Same session, same folder: the bytes a sub-agent fetched are the SESSION's work, so they
+      // live in the session's cache (and go away with it).
+      ...(this.deps.sessionId ? { sessionId: this.deps.sessionId } : {}),
+      ...(this.deps.toolImagePixels ? { toolImagePixels: this.deps.toolImagePixels } : {}),
       // …and this session's guard, not a default one (see deps.loopGuard).
       ...(this.deps.loopGuard ? { loopGuard: this.deps.loopGuard() } : {}),
       // …and the SAME recovery as its session, applied to ITS OWN history: the host

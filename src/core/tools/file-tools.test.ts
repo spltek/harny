@@ -9,6 +9,9 @@ import { StrReplaceTool } from "./str-replace-tool";
 import { DeleteTool } from "./delete-tool";
 
 describe("file tools", () => {
+  /** A real PNG signature: enough for `classifyContent` to say "image/png". */
+  const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+
   let dir: string;
   const cwd = () => dir;
 
@@ -103,6 +106,38 @@ describe("file tools", () => {
       expect(result.isError).toBe(false);
       expect(result.content).toContain("PDF file");
       expect(result.content).toContain("content not displayed");
+    });
+
+    it("answers an image with its ADDRESS, since a tool result cannot carry a picture", () => {
+      const p = join(dir, "shot.png");
+      writeFileSync(p, PNG);
+      const tool = new ReadTool(nodeFileSystem, cwd);
+
+      const result = tool.execute({ path: p });
+
+      expect(result.isError).toBe(false);
+      expect(result.content).toBe(`[Image file at: ${p}] (12B)`);
+    });
+
+    it("does not call it an image when the BYTES say it is not: a `.png` full of HTML is text", () => {
+      // The name lies in both directions, and promising a picture the providers will reject breaks
+      // a whole turn (the same reason `classifyContent` exists).
+      const p = join(dir, "failed-download.png");
+      writeFileSync(p, "<!doctype html><title>Just a moment…</title>");
+      const tool = new ReadTool(nodeFileSystem, cwd);
+
+      const result = tool.execute({ path: p });
+
+      expect(result.content).not.toContain("Image file at");
+      expect(result.content).toContain("Just a moment");
+    });
+
+    it("finds an image with NO extension: the content names the type", () => {
+      const p = join(dir, "Screenshot 2024-03-01 at 10.12.44");
+      writeFileSync(p, PNG);
+      const tool = new ReadTool(nodeFileSystem, cwd);
+
+      expect(tool.execute({ path: p }).content).toContain("Image file at");
     });
 
     it("resolves relative paths against the workspace root", () => {

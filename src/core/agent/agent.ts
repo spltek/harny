@@ -14,6 +14,9 @@ import {
   overflowLimitFromError,
 } from "../llm/context-overflow";
 import { estimateTokens } from "../sessions/compactor";
+import { visionCapability, withImageEligibility } from "./image-eligibility";
+import { withToolImagePixels } from "./tool-images";
+import { resolvePath } from "../tools/path-utils";
 import type { LLMProviderFactory, LLMMessage, Usage } from "../llm/types";
 import type { Tool, ToolCall, ToolRegistry, ToolResult } from "../tools";
 import { DEFAULT_ANALYZE_POLICY, type AnalyzePolicy } from "../tools/tool";
@@ -169,9 +172,23 @@ export interface AgentDeps {
    * decide whether a rejection we cannot read was about size, and to size the
    * masking of old tool results. Absent = those two features stay off. */
   contextBudget?: () => number;
+  /** WHOSE run this is. A tool that persists an artefact scopes it here (see
+   * ToolContext.sessionId), so the file can be found and removed with the session it
+   * belongs to. The agent is already per-session (the host builds one per tab), so this
+   * is a value, not a lookup: nothing to race, nothing to keep in sync.
+   *
+   * Absent = no session scope (tests, a headless run): a tool then persists nothing. */
+  sessionId?: string;
   /** Working directory, used to resolve delegate `resources` for the safe
    * parallelism decision (relative vs absolute paths must MATCH). */
   cwd?: () => string;
+  /**
+   * The pixels of an image FILE, for a model that can see them: `Read` can only hand the model an
+   * address (a tool result carries no picture), and this turns that address back into the picture
+   * for the CURRENT turn (see tool-images.ts). Absent = the note stays the only trace, which is
+   * what tests and headless runs want.
+   */
+  toolImagePixels?: (path: string) => string | undefined;
   /**
    * Is the session's workspace root still usable (configured AND on disk)? The ONE
    * precondition of using it: when it says `false`, no tool call runs — every tool would
@@ -893,6 +910,11 @@ export class Agent implements ChatController {
    * enabled) any past Delegate turn and its results are DROPPED, so the model
    * has no trace of sub-agents to imitate: delegation is not even a visible
    * possibility. The stored history is untouched (only this view is filtered).
+   *
+   * This view is also where IMAGES are narrowed: a text-only model gets none, and only the
+   * CURRENT turn's pixels travel (see image-eligibility.ts). Both rules live here on purpose —
+   * this is the one function that builds the request AND the token estimate, so the two can
+   * never disagree about what is being sent.
    */
   private llmConversation(): ChatMessage[] {
     const all = this.deps.history.conversation();
@@ -911,15 +933,50 @@ export class Agent implements ChatController {
           }
           return out;
         })();
+    // Pixels are the CURRENT TURN's, not the session's, and a model DECLARED text-only gets
+    // none of them (see image-eligibility.ts): the filter is applied per REQUEST, so switching
+    // model degrades this turn only, and nothing is written back — the transcript keeps every
+    // image and its bubble.
+    const cfg = this.deps.config.get();
+    const eligible = withImageEligibility(kept, {
+      capability: visionCapability(cfg.modelModalities, cfg.model),
+      model: cfg.model,
+    });
+    const { earlierTurn, textOnly } = eligible.withheld;
+    if (earlierTurn + textOnly > 0) {
+      this.log(
+        `images withheld (earlier turn: ${earlierTurn}, text-only model: ${textOnly})` +
+          " — the reason travels in the message itself",
+      );
+    }
     // Old tool results become one-line stubs IN THIS VIEW (see
     // observation-masking.ts): the newest output stays verbatim, the rest stops
     // consuming the window without touching the stored history. It changes
     // `content` only, so it cannot affect the wire rules checked just below.
     const usable = this.deps.contextBudget?.() ?? 0;
-    if (usable <= 0) return kept;
-    const { messages, masked, savedTokens } = maskOldToolResults(kept, maskKeepTokens(usable), estimateTokens);
-    if (masked > 0) this.log(`masked ${masked} old tool result(s), ~${savedTokens} tokens saved`);
-    return messages;
+    let view = eligible.messages;
+    if (usable > 0) {
+      const { messages, masked, savedTokens } = maskOldToolResults(
+        eligible.messages,
+        maskKeepTokens(usable),
+        estimateTokens,
+      );
+      if (masked > 0) this.log(`masked ${masked} old tool result(s), ~${savedTokens} tokens saved`);
+      view = messages;
+    }
+    // …and LAST, the pixels a CURRENT-turn `Read` brought in (see tool-images.ts): the tool result
+    // carries only the address, and a model that can see needs the picture itself. Injecting on the
+    // finished view keeps the synthetic message out of everything above — masking, eligibility and
+    // the wire checks never see it as stored history.
+    const pixels = this.deps.toolImagePixels
+      ? withToolImagePixels(view, {
+          capability: visionCapability(cfg.modelModalities, cfg.model),
+          resolve: (p) => (this.deps.cwd ? resolvePath(p, this.deps.cwd()) : p),
+          pixels: this.deps.toolImagePixels,
+        })
+      : { messages: view, injected: 0 };
+    if (pixels.injected > 0) this.log(`sent ${pixels.injected} image(s) read by the Read tool`);
+    return pixels.messages;
   }
 
   /**
@@ -1419,6 +1476,9 @@ export class Agent implements ChatController {
         // The session's usable window, so a tool that emits large output sizes its
         // cap against THIS model instead of a constant (see output-budget.ts).
         ...(this.deps.contextBudget ? { contextBudget: this.deps.contextBudget() } : {}),
+        // WHOSE run this is: a tool that persists an artefact (the bytes behind a WebFetch)
+        // scopes it to this session, so the file can be removed with it.
+        ...(this.deps.sessionId ? { sessionId: this.deps.sessionId } : {}),
       };
       let result = await tool.execute(tc.arguments, ctx);
       // A tool result is NEVER blank: `grep` with no match, `mkdir -p`, a silent

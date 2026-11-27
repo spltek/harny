@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from "vitest";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSearchTool } from "./web-search-tool";
@@ -45,6 +45,10 @@ function streamResponse(
     body,
   };
 }
+
+/** A real session id shape (`randomUUID()`): the only thing a persisting tool accepts as a folder
+ * name, and the thing that ties an artefact to the session that must remove it. */
+const SESSION_ID = "3f0a1c62-5d4b-4f27-9d3e-0b1a2c3d4e5f";
 
 describe("WebSearchTool", () => {
   it("extracts snippets from DuckDuckGo HTML", async () => {
@@ -178,7 +182,7 @@ describe("WebFetchTool — bodies that are not text", () => {
     const dir = tempDir();
     const tool = new WebFetchTool(http(streamResponse([pdf], { "content-type": "text/html" })), () => dir);
 
-    const result = await tool.execute({ url: "https://example.com/paper.pdf" });
+    const result = await tool.execute({ url: "https://example.com/paper.pdf" }, { sessionId: SESSION_ID });
 
     expect(result.isError).toBe(false);
     expect(result.content).toContain("Binary body (PDF)");
@@ -203,6 +207,47 @@ describe("WebFetchTool — bodies that are not text", () => {
     expect(result.content).toContain("Binary body (PNG)");
     expect(result.content).toContain("could not be saved");
     expect(result.isError).toBe(false);
+  });
+
+  it("saves the bytes under the SESSION's own folder", async () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
+    const dir = tempDir();
+    const tool = new WebFetchTool(http(streamResponse([png], { "content-type": "image/png" })), () => dir);
+
+    const result = await tool.execute({ url: "https://example.com/x.png" }, { sessionId: SESSION_ID });
+
+    // The OWNER is part of the path: that is what makes the file removable with its session, and
+    // what a cleanup can attribute. One folder per session, nothing loose in the root.
+    expect(result.content).toContain(`Saved to: ${join(dir, SESSION_ID)}`);
+    expect(readdirSync(dir)).toEqual([SESSION_ID]);
+    const saved = result.content.split("Saved to: ")[1].split("\n")[0];
+    expect(readFileSync(saved)).toEqual(png);
+  });
+
+  it("writes NOTHING when no session owns the call", async () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
+    const dir = tempDir();
+    const tool = new WebFetchTool(http(streamResponse([png], { "content-type": "image/png" })), () => dir);
+
+    const result = await tool.execute({ url: "https://example.com/x.png" }); // no ctx at all
+
+    // Fail CLOSED: an unowned file could never be attributed to a session, so it would either
+    // live forever or be deleted by mistake. It is declared and dropped instead.
+    expect(result.content).toContain("Binary body (PNG)");
+    expect(result.content).toContain("could not be saved");
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it("refuses a session id that is not one, instead of writing outside the cache root", async () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
+    const dir = tempDir();
+    const tool = new WebFetchTool(http(streamResponse([png], { "content-type": "image/png" })), () => dir);
+
+    const result = await tool.execute({ url: "https://example.com/x.png" }, { sessionId: "../../escape" });
+
+    expect(result.content).toContain("could not be saved");
+    expect(existsSync(join(dir, "..", "escape"))).toBe(false);
+    expect(readdirSync(dir)).toEqual([]);
   });
 
   it("trusts the bytes over a `text/plain` header that lies", async () => {
@@ -268,12 +313,12 @@ describe("WebFetchTool — bodies that are not text", () => {
     expect(downloadName("https://x.test/path", { kind: "binary" }, at)).toBe("20260301-101244-x.test-path.bin");
   });
 
-  it("writes nowhere outside the media dir", async () => {
+  it("writes nowhere outside the session's folder", async () => {
     const dir = tempDir();
     const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
     const tool = new WebFetchTool(http(streamResponse([png], { "content-type": "image/png" })), () => dir);
 
-    const result = await tool.execute({ url: "https://example.com/a.png" });
+    const result = await tool.execute({ url: "https://example.com/a.png" }, { sessionId: SESSION_ID });
 
     const saved = result.content.split("Saved to: ")[1].split("\n")[0];
     expect(saved.startsWith(dir)).toBe(true);

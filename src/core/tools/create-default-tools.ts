@@ -26,9 +26,10 @@ export interface DefaultToolsDeps {
   cwd: () => string;
   /** Agent Skills registry (discovery + activation via the Skill tool). */
   skills: SkillRegistry;
-  /** Where a tool materialises a NON-TEXT body it fetched (Harny's own media dir, never the
-   * workspace). Absent → such a body is declared and dropped. */
-  mediaDir?: () => string | undefined;
+  /** ROOT under which a tool materialises a NON-TEXT body it fetched (`<home>/cache/downloads`,
+   * Harny's own storage, never the workspace). The tool appends the SESSION id itself. Absent → such
+   * a body is declared and dropped. */
+  downloadsRoot?: () => string | undefined;
 }
 
 /** Builds the standard set of tools with injected dependencies. */
@@ -45,7 +46,7 @@ export function createDefaultTools(deps: DefaultToolsDeps): Tool[] {
     new GlobTool(deps.fs, deps.cwd),
     new SkillTool(deps.skills),
     new WebSearchTool(deps.http),
-    new WebFetchTool(deps.http, deps.mediaDir),
+    new WebFetchTool(deps.http, deps.downloadsRoot),
     new ReadLintsTool(deps.diagnostics, deps.cwd),
   ];
 }

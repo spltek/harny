@@ -53,6 +53,14 @@ export interface ToolContext {
    * whole window of a small local model (see output-budget.ts). Absent = the tool's
    * own fixed ceiling, i.e. the behaviour outside a session. */
   contextBudget?: number;
+  /** The session whose run is calling. A tool that PERSISTS an artefact (the bytes a
+   * WebFetch could not paste, the files an attachment materialises) scopes it here, so
+   * the file can be found again — and removed — when that session goes away.
+   *
+   * Absent = no session (a bare tool, a test). Then nothing is persisted: an unowned
+   * file belongs to nobody, so it can never be attributed to a session and would live
+   * forever or be deleted by mistake. Fail closed, like every other lifetime rule here. */
+  sessionId?: string;
 }
 
 /**

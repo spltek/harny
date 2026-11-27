@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { HttpClient, HttpResponse } from "../llm/http-client";
+import { safePathSegment } from "../storage/home";
 import { BINARY_SAMPLE_BYTES, classifyContent, decodeText, type ContentType } from "./binary";
 import { safeSlice, toolOutputCapChars, truncationNote } from "./output-budget";
 import { formatSize } from "./path-utils";
@@ -64,9 +65,11 @@ export class WebFetchTool implements Tool {
 
   constructor(
     private http: HttpClient,
-    /** Where a non-text body is materialised. Absent (or unwritable) → the body is DECLARED and
-     * dropped: never pasted, never silently ignored. */
-    private mediaDir: () => string | undefined = () => undefined,
+    /** ROOT of the per-session download cache (`<home>/cache/downloads`). The tool appends the
+     * session id ITSELF, so the validation below cannot be skipped by a caller that forgets it.
+     * Absent (or unwritable) → the body is DECLARED and dropped: never pasted, never silently
+     * ignored. */
+    private downloadsRoot: () => string | undefined = () => undefined,
   ) {}
 
   async execute(args: Record<string, unknown>, ctx?: ToolContext): Promise<ToolResult> {
@@ -105,7 +108,7 @@ export class WebFetchTool implements Tool {
         : "";
 
       if (kind.kind !== "text") {
-        const declared = this.declareBinary(kind, bytes, truncated, finalUrl);
+        const declared = this.declareBinary(kind, bytes, truncated, finalUrl, ctx);
         return { content: [where, "", declared].filter((line) => line !== "").join("\n"), isError: false };
       }
 
@@ -123,10 +126,10 @@ export class WebFetchTool implements Tool {
   /** A body nobody can read as text is DECLARED, and materialised so the model can look at it with
    * a projection (`xxd`, `strings`, `file`) — the same contract the Shell tool holds. Pasted as
    * text it would be megabytes of U+FFFD in the context and nothing to act on. */
-  private declareBinary(kind: ContentType, bytes: Buffer, truncated: boolean, url: string): string {
+  private declareBinary(kind: ContentType, bytes: Buffer, truncated: boolean, url: string, ctx?: ToolContext): string {
     const what = kind.format ?? "unrecognised format";
     const size = truncated ? `first ${formatSize(bytes.length)} of a larger download` : formatSize(bytes.length);
-    const saved = this.saveBinary(bytes, kind, url);
+    const saved = this.saveBinary(bytes, kind, url, ctx);
     const lines = [`⚠️ Binary body (${what}), ${size} — not displayed.`];
     if (saved) {
       lines.push(`Saved to: ${saved}`);
@@ -142,11 +145,16 @@ export class WebFetchTool implements Tool {
     return lines.join("\n");
   }
 
-  /** Write the body to the media directory. Returns the path, or undefined when there is nowhere to
-   * write or the write fails: a full disk must not turn a fetch into a crash. */
-  private saveBinary(bytes: Buffer, kind: ContentType, url: string): string | undefined {
-    const dir = this.mediaDir();
-    if (!dir) return undefined;
+  /** Write the body under THIS session's cache folder (`<root>/<sessionId>/`). Returns the path, or
+   * undefined when there is nowhere to write or the write fails: a full disk must not turn a fetch
+   * into a crash, and a file no session owns is worse than no file (nothing could attribute it, so a
+   * cleanup would either never remove it or remove it by mistake). */
+  private saveBinary(bytes: Buffer, kind: ContentType, url: string, ctx?: ToolContext): string | undefined {
+    const root = this.downloadsRoot();
+    // The id becomes a path SEGMENT: it is verified, never sanitised (see safePathSegment).
+    const scope = safePathSegment(ctx?.sessionId);
+    if (!root || !scope) return undefined;
+    const dir = join(root, scope);
     try {
       mkdirSync(dir, { recursive: true });
       const path = join(dir, downloadName(url, kind));

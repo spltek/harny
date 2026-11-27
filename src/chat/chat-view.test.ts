@@ -1,4 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { MODAL_STALL_MS } from "./modal-stall-guard";
 import { memoryStore } from "../../tests/helpers/webview-bridge.test-utils";
 import type { ConfigProvider, HarnyConfig, ProviderCatalog } from "../core/config/types";
@@ -1457,6 +1460,44 @@ describe("ChatViewProvider", () => {
     await first;
     // Only the first run started; the queued one did not overlap it.
     expect(agent.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("writes a PASTED image into the session's own folder, so the note has an address", async () => {
+    // A real session id shape: the folder name is validated, so a stand-in like "s1" would only
+    // exercise the refusal.
+    const sessionId = "3f0a1c62-5d4b-4f27-9d3e-0b1a2c3d4e5f";
+    const home = mkdtempSync(join(tmpdir(), "harny-attach-"));
+    const store = makeStore();
+    (store.create as any).mockImplementation((name?: string) => ({
+      id: sessionId,
+      name: name?.trim() || "New Session",
+      createdAt: 1,
+      updatedAt: 1,
+      messageCount: 0,
+    }));
+    const buildContext = vi.fn(async () => ({ text: "", images: [] as string[], parts: [] }));
+    const attachments = { pick: vi.fn(async () => []), buildContext } as unknown as AttachmentService;
+    const { provider } = buildHarness({ store, configHome: home, attachments });
+    const { handler } = resolveWith(provider);
+    await provider.createNew();
+    await handler({ type: "setModel", model: "m", provider: "p" });
+
+    try {
+      await handler({
+        type: "send",
+        text: "look",
+        // A clipboard paste: no path, and the bytes live in the data URI — nowhere else.
+        attachments: [{ name: "shot.png", path: "", size: 3, isImage: true, dataUri: "data:image/png;base64,aGk=" }],
+      });
+
+      const stored = join(home, "data", "attachments", sessionId, "shot.png");
+      expect(readFileSync(stored, "utf8")).toBe("hi");
+      // The address the transcript records is that file: after this turn it is the only copy left,
+      // and it is what the image note points at when the pixels are withheld.
+      expect(buildContext).toHaveBeenCalledWith([expect.objectContaining({ name: "shot.png", path: stored })]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it("runVacuum SKIPS (never freezes a live turn) when the chat is still busy", async () => {

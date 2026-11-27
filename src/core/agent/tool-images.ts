@@ -1,0 +1,135 @@
+import { readFileSync, statSync } from "node:fs";
+import { classifyContent } from "../tools/binary";
+import type { ChatMessage } from "../history/types";
+import { turnStartIndex, type VisionCapability } from "./image-eligibility";
+
+/**
+ * THE PIXELS A TOOL READ, on their way to the model.
+ *
+ * `Read` already answers an image with an ADDRESS — "[Image file at: /…/shot.png] (12KB)" — because a
+ * tool result cannot carry a picture (the wire accepts image parts on USER messages only). For a
+ * model that can see, that note alone is a dead end: the agent has the file in hand and the model
+ * gets a string. So the request gains one more message, right after those results, carrying the
+ * bytes: a `user` message, because that is the only role the wire turns into a multimodal payload.
+ *
+ * Three rules, and each of them is a bug avoided:
+ *
+ *   · AFTER the whole run of tool results, never between them — the wire rules refuse a
+ *     conversation whose tool calls are not answered contiguously (conversation-validity.ts).
+ *   · The CURRENT turn only, by the same boundary the attachments use: pixels read ten turns ago
+ *     are context the model already reasoned about, and re-sending them costs the window on every
+ *     request forever.
+ *   · Never for a model DECLARED text-only: the 400 is not attempted.
+ *
+ * Nothing here is STORED. The message exists for one request; the stored history, the transcript
+ * and the token estimate all see the same thing (`llmConversation` builds both), and no session
+ * grows a base64 copy of every file it ever looked at.
+ */
+const READ_TOOL = "Read";
+
+/** Images one injected message may carry. A batch of Reads is not a gallery, and every image is
+ * ~2k tokens of window (see IMAGE_TOKENS): past a handful the pixels stop paying for themselves. */
+const MAX_TOOL_IMAGES = 4;
+
+/** Nothing bigger than this is sent as an image (providers refuse the request, not the file). */
+export const MAX_TOOL_IMAGE_BYTES = 15 * 1024 * 1024;
+
+/** How many bytes are enough to recognise a format: the same head `classifyContent` wants. */
+const SNIFF_BYTES = 8192;
+
+export interface ToolImageOptions {
+  capability: VisionCapability;
+  /** A tool's path argument → the absolute path the TOOL itself resolved (same cwd, same rules). */
+  resolve: (path: string) => string;
+  /** The pixels of that file, or undefined when there is nothing sendable there. */
+  pixels: (path: string) => string | undefined;
+}
+
+/**
+ * The conversation with a `user` message of pixels after each current-turn `Read` of an image.
+ *
+ * Returns the SAME array when there is nothing to add (the common case: called on every request).
+ */
+export function withToolImagePixels(
+  messages: ChatMessage[],
+  opts: ToolImageOptions,
+): { messages: ChatMessage[]; injected: number } {
+  if (opts.capability === "no") return { messages, injected: 0 };
+  const start = turnStartIndex(messages);
+  /** Insertions keyed by the index of the LAST result they follow. */
+  const inserts = new Map<number, ChatMessage>();
+  const seen = new Set<string>();
+  let injected = 0;
+
+  for (let i = Math.max(0, start); i < messages.length; i++) {
+    const m = messages[i];
+    if (m.role !== "assistant") continue;
+    const reads = (m.toolCalls ?? []).filter((tc) => tc.name === READ_TOOL);
+    if (reads.length === 0) continue;
+    // The contiguous run of results that answers this turn. Empty = the call is still running:
+    // there is nothing to annotate yet.
+    let end = i + 1;
+    while (end < messages.length && messages[end].role === "tool") end++;
+    if (end === i + 1) continue;
+    const byId = new Map(reads.filter((tc) => tc.id).map((tc) => [tc.id as string, tc]));
+    const paths: string[] = [];
+    const images: string[] = [];
+    for (let j = i + 1; j < end && images.length < MAX_TOOL_IMAGES; j++) {
+      const call = byId.get(messages[j].toolCallId ?? "");
+      if (!call) continue;
+      const arg = typeof call.arguments?.path === "string" ? call.arguments.path : "";
+      if (!arg) continue;
+      const path = opts.resolve(arg);
+      // The same image read twice in one turn is one image on the wire.
+      if (seen.has(path)) continue;
+      const uri = opts.pixels(path);
+      if (!uri) continue; // not an image after all, too big, or gone: the note stays the only trace
+      seen.add(path);
+      paths.push(path);
+      images.push(uri);
+    }
+    if (images.length === 0) continue;
+    injected += images.length;
+    inserts.set(end - 1, {
+      role: "user",
+      content:
+        images.length === 1
+          ? `[Image read by the Read tool: ${paths[0]}]`
+          : `[Images read by the Read tool: ${paths.join(", ")}]`,
+      images,
+      timestamp: Date.now(),
+      // Injected by the SYSTEM, not typed by the user: the same marker a loop-guard nudge wears, so
+      // this can never be mistaken for a new turn by anything reading the view.
+      harness: true,
+    });
+  }
+
+  if (inserts.size === 0) return { messages, injected: 0 };
+  const out: ChatMessage[] = [];
+  for (const [i, m] of messages.entries()) {
+    out.push(m);
+    const insert = inserts.get(i);
+    if (insert) out.push(insert);
+  }
+  return { messages: out, injected };
+}
+
+/**
+ * The pixels of an image file as a data URI, or undefined when there is nothing sendable there.
+ *
+ * The type comes from the BYTES, never from the extension (`classifyContent`): a `.png` that is
+ * really the HTML of a failed download would otherwise be shipped to the provider as an image and
+ * rejected as a malformed request — breaking a whole turn over a file that was never a picture.
+ */
+export function imageFilePixels(path: string): string | undefined {
+  try {
+    const size = statSync(path).size;
+    if (size === 0 || size > MAX_TOOL_IMAGE_BYTES) return undefined;
+    const bytes = readFileSync(path);
+    const type = classifyContent(bytes.subarray(0, SNIFF_BYTES));
+    if (type.kind !== "image" || !type.mime) return undefined;
+    return `data:${type.mime};base64,${bytes.toString("base64")}`;
+  } catch {
+    return undefined; // gone, unreadable, a directory: none of these are a reason to fail a turn
+  }
+}

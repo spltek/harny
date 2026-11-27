@@ -116,6 +116,7 @@ function buildHarness(
     workspaceReady?: () => boolean;
     workspaceTrusted?: () => boolean;
     cwd?: () => string;
+    toolImagePixels?: (path: string) => string | undefined;
     loopGuard?: LoopGuardOptions;
     streamIdleTimeoutMs?: number;
     onFileChanged?: (change: { path: string; tool: string }) => void;
@@ -151,6 +152,7 @@ function buildHarness(
     workspaceReady: opts.workspaceReady,
     workspaceTrusted: opts.workspaceTrusted,
     cwd: opts.cwd,
+    toolImagePixels: opts.toolImagePixels,
     loopGuard: opts.loopGuard,
     streamIdleTimeoutMs: opts.streamIdleTimeoutMs,
     onFileChanged: opts.onFileChanged,
@@ -316,7 +318,7 @@ describe("Agent", () => {
     expect(factory.calls).toBe(1);
   });
 
-  it("forwards attached images to the LLM provider", async () => {
+  it("sends the image ONCE: the current turn carries the pixels, the next one only the address", async () => {
     let received: StreamChunk[][] = [];
     const factory: LLMProviderFactory = {
       create() {
@@ -339,11 +341,111 @@ describe("Agent", () => {
     );
     const agent = new Agent({ config, llmFactory: factory, tools, history, events, systemPrompt });
 
-    await agent.send("what do you see?", { images: ["data:image/png;base64,AAAA"] });
+    await agent.send("what do you see?", {
+      images: ["data:image/png;base64,AAAA"],
+      attachments: [{ name: "shot.png", path: "/tmp/shot.png", size: 3, isImage: true }],
+    });
 
     const userMessage = received[0][1]; // [0] is the system message
     expect(userMessage.images).toEqual(["data:image/png;base64,AAAA"]);
     // and it is persisted in history too
+    expect(history.all()[0].images).toEqual(["data:image/png;base64,AAAA"]);
+
+    // A SECOND turn. The pixels belonged to the turn they were attached to: re-sending them on
+    // every request would make a long session pay for every screenshot it ever saw, for an image
+    // the model has already looked at.
+    await agent.send("and now?");
+
+    const second = received[1];
+    expect(second[1].images).toBeUndefined();
+    // The ADDRESS survives, so the image stays reachable instead of merely forgotten.
+    expect(second[1].content).toContain("EARLIER turn");
+    expect(second[1].content).toContain("/tmp/shot.png");
+    // …and only the VIEW is filtered: the transcript keeps the image and its bubble.
+    expect(history.all()[0].images).toEqual(["data:image/png;base64,AAAA"]);
+  });
+
+  it("gives a Read IMAGE a second life as pixels: the tool can only hand over the address", async () => {
+    const received: any[][] = [];
+    const factory: LLMProviderFactory = {
+      create() {
+        return {
+          protocol: "chat" as const,
+          async *stream(messages) {
+            received.push(messages);
+            if (received.length === 1) {
+              // The model asks for the image; the tool answers with the note the real Read produces.
+              yield { type: "tool_call_start", index: 0, id: "c1", name: "Read" };
+              yield { type: "tool_call_delta", index: 0, delta: '{"path":"shot.png"}' };
+              yield { type: "tool_call_end", index: 0 };
+              return;
+            }
+            yield { type: "text", content: "a red square" };
+          },
+        };
+      },
+    };
+    const { agent, history } = buildHarness({
+      llmFactory: factory,
+      tools: [makeTool("Read", { content: "[Image file at: /workspace/shot.png] (3B)", isError: false })],
+      cwd: () => "/workspace",
+      // The composition root owns the bytes; the resolver is the AGENT's, and it must resolve the
+      // relative path the tool was called with the same way the tool did.
+      toolImagePixels: (p) => (p === "/workspace/shot.png" ? "data:image/png;base64,AAAA" : undefined),
+    });
+
+    await agent.send("what is in this screenshot?");
+
+    const second = received[1];
+    const injected = second.filter((m: any) => m.role === "user" && (m.images?.length ?? 0) > 0).pop() as any;
+    expect(injected.images).toEqual(["data:image/png;base64,AAAA"]);
+    // …named, so the model can tell WHICH file the picture came from.
+    expect(injected.content).toContain("/workspace/shot.png");
+    // It follows the tool result it annotates, never sits between a call and its answer.
+    expect(second[second.length - 2].role).toBe("tool");
+    // NOTHING is stored: the transcript keeps the note, and no session grows a base64 copy.
+    expect(history.all().some((m) => (m.images?.length ?? 0) > 0)).toBe(false);
+    expect(history.all().some((m) => /base64/.test(m.content))).toBe(false);
+  });
+
+  it("sends no pixels to a model DECLARED text-only, and says why", async () => {
+    const received: StreamChunk[][] = [];
+    const factory: LLMProviderFactory = {
+      create() {
+        return {
+          protocol: "chat" as const,
+          async *stream(messages) {
+            received.push(messages);
+            yield { type: "text", content: "ok" };
+          },
+        };
+      },
+    };
+    // The declaration has to be EXPLICIT: silence means "unknown", and an unknown model still gets
+    // the pixels (many OpenAI-compatible endpoints never fill `input`).
+    const config = new StaticConfigProvider({
+      ...VALID_CONFIG,
+      model: "text-only-model",
+      modelModalities: { "text-only-model": ["text"] },
+    });
+    const history = new InMemoryChatHistory();
+    const events = new InMemoryEventBus<AgentEvent>();
+    const tools = new ToolRegistry([]);
+    const systemPrompt = new DefaultSystemPromptBuilder(
+      () => [],
+      () => "/workspace",
+    );
+    const agent = new Agent({ config, llmFactory: factory, tools, history, events, systemPrompt });
+
+    await agent.send("what do you see?", { images: ["data:image/png;base64,AAAA"] });
+
+    const userMessage = received[0][1];
+    expect(userMessage.images).toBeUndefined();
+    // The text the user typed is NOT thrown away: only the pixels are withheld, and the reason
+    // travels inside the message — the 400 the provider is never given the chance to return.
+    expect(userMessage.content).toContain("what do you see?");
+    expect(userMessage.content).toContain("text-only-model");
+    // Stored as sent by the user: switching model later needs nothing re-attached.
     expect(history.all()[0].images).toEqual(["data:image/png;base64,AAAA"]);
   });
 
