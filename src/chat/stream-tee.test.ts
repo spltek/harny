@@ -284,6 +284,39 @@ describe("StreamTee — turn_meta", () => {
   });
 });
 
+describe("StreamTee — run_policy", () => {
+  it("forwards the run's policies to the ACTIVE session only — the pill is painted from them", () => {
+    // The panel must not infer what the run is doing from the choice on screen: the host says it,
+    // at the start of the run and at every turn boundary where a switch lands (see Agent.turnMode).
+    // A background session's policy describes a run nobody is looking at, and posting it would
+    // repaint the pill of the tab on screen with somebody else's answer.
+    const active: string[] = ["a"];
+    const { tee, deps } = makeTee();
+    deps.isActive.mockImplementation((id: string) => id === active[0]);
+    const a = fakeRuntime("a");
+    const b = fakeRuntime("b");
+    tee.attachAll([a.rt, b.rt]);
+
+    a.emit({ type: "run_policy", mode: "analyze", parallel: true });
+    a.emit({ type: "run_policy", mode: "agent", parallel: true });
+    b.emit({ type: "run_policy", mode: "agent", parallel: false });
+
+    expect(deps.onPost).toHaveBeenCalledTimes(2);
+    expect(deps.onPost).toHaveBeenNthCalledWith(1, {
+      type: "runPolicy",
+      mode: "analyze",
+      parallel: true,
+      sessionId: "a",
+    });
+    expect(deps.onPost).toHaveBeenNthCalledWith(2, {
+      type: "runPolicy",
+      mode: "agent",
+      parallel: true,
+      sessionId: "a",
+    });
+  });
+});
+
 describe("StreamTee — raw_chunk", () => {
   it("ignores raw_chunk (informational, never routed to the view)", () => {
     const { tee, deps } = makeTee();

@@ -645,17 +645,67 @@ describe("view webview client", () => {
     expect(posted.slice(before)).toContainEqual({ type: "setParallel", parallel: false });
   });
 
-  it("locks the mode button while working — with a tooltip, not a silent lock", async () => {
-    // The reported bug was a lock with NO feedback: the click died in silence and the panel
-    // went on showing what the user had picked. The lock stays — a run keeps the mode it was
-    // born with — but it now explains itself and names the way out (Stop).
+  it("leaves the mode usable while working with Parallel OFF — and the tooltip says where the click lands", async () => {
+    // With no sub-agent in flight there is nothing a switch could break: the run re-reads the mode
+    // at every turn boundary (see Agent.turnMode), so the click is ACCEPTED and lands on the next
+    // turn. The pill still explains itself — a user who just clicked deserves to know the running
+    // turn is not the one that changes — and it names the one way to stop now (Stop).
     await loadView();
     const btn = document.getElementById("mode-btn") as HTMLButtonElement;
     const menu = document.getElementById("mode-menu") as HTMLDivElement;
     const postedAt = posted.length;
 
-    // A dropdown left OPEN when the run starts is closed by the lock: the label on screen
-    // must never be the one that was already sent.
+    // A dropdown left OPEN when the run starts is closed: it was opened to choose, and the run
+    // began under the user's hand.
+    btn.click();
+    expect(menu.classList.contains("hidden")).toBe(false);
+    hostMessage({ type: "status", active: true });
+    expect(menu.classList.contains("hidden")).toBe(true);
+
+    expect(btn.disabled).toBe(false);
+    expect(tipTextOf(btn)).toContain("lands on the NEXT turn");
+    expect(tipTextOf(btn)).toContain("Analyze");
+    expect(tipTextOf(btn)).toContain("Stop");
+
+    // The click goes through, and the pill says BOTH halves from now on: what was asked and what
+    // the turn in flight is still reading.
+    btn.click();
+    expect(menu.classList.contains("hidden")).toBe(false);
+    (menu.querySelector('.mode-item[data-mode="agent"]') as HTMLButtonElement).click();
+    expect(posted.slice(postedAt)).toContainEqual({ type: "setMode", mode: "agent" });
+    expect(btn.textContent).toContain("Build");
+    expect(btn.classList.contains("is-pending")).toBe(true);
+    expect(tipTextOf(btn)).toContain("Build");
+    expect(tipTextOf(btn)).toContain("still Analyze");
+
+    hostMessage({ type: "status", active: false });
+    expect(btn.classList.contains("is-pending")).toBe(false); // nothing pending off the clock
+    expect(tipTextOf(btn)).not.toContain("NEXT turn");
+  });
+
+  it("locks the mode button while a run ORCHESTRATES — with a tooltip, not a silent lock", async () => {
+    // The reported bug was a lock with NO feedback: the click died in silence and the panel went on
+    // showing what the user had picked. The lock belongs to a run with sub-agents (a switch would
+    // not reach it), and it explains itself, naming the policy in force and the way out (Stop).
+    await loadView();
+    const btn = document.getElementById("mode-btn") as HTMLButtonElement;
+    const menu = document.getElementById("mode-menu") as HTMLDivElement;
+    const postedAt = posted.length;
+    hostMessage({
+      type: "config",
+      config: {
+        provider: "openai",
+        model: "gpt-4o",
+        hasKey: true,
+        parallel: true,
+        models: [],
+        providerModels: [],
+        contextWindow: 128000,
+      },
+    });
+
+    // A dropdown left OPEN when the run starts is closed by the lock: the label on screen must
+    // never be the one that was already sent.
     btn.click();
     expect(menu.classList.contains("hidden")).toBe(false);
     hostMessage({ type: "status", active: true });
@@ -666,6 +716,8 @@ describe("view webview client", () => {
     expect(tipTextOf(btn)).toContain("Analyze");
     btn.dispatchEvent(new MouseEvent("click", { bubbles: true })); // the guard refuses it
     expect(menu.classList.contains("hidden")).toBe(true); // and the dropdown never opens
+    // Nor can an item be clicked through a surface that only LOOKS free (a keys-only path).
+    (menu.querySelector('.mode-item[data-mode="agent"]') as HTMLButtonElement).click();
     expect(posted.slice(postedAt).some((m) => (m as { type?: string }).type === "setMode")).toBe(false);
 
     hostMessage({ type: "status", active: false });
@@ -679,12 +731,26 @@ describe("view webview client", () => {
   });
 
   it("a policy changed UNDER the panel while it works is marked as PENDING", async () => {
-    // The pills are disabled, so this cannot come from a click here — but the host can push a
-    // config (another window, a restored session). The choice is real and pending: the run
-    // keeps what it was born with, and the pill says both.
+    // The host can push a config (another window, a restored session) even though the pills are not
+    // clickable for this run. The choice is real and pending: the run keeps what it was born with,
+    // and the pill says both — `runPolicy` is the host telling us what the run IS (see
+    // Agent.runMode), so the pending mark cannot be built from a guess.
     await loadView();
     const btn = document.getElementById("mode-btn") as HTMLButtonElement;
-    hostMessage({ type: "status", active: true }); // the run's mode: Analyze
+    hostMessage({
+      type: "config",
+      config: {
+        provider: "openai",
+        model: "gpt-4o",
+        hasKey: true,
+        parallel: true,
+        models: [],
+        providerModels: [],
+        contextWindow: 128000,
+      },
+    });
+    hostMessage({ type: "status", active: true });
+    hostMessage({ type: "runPolicy", mode: "analyze", parallel: true }); // the run in flight, verbatim
     hostMessage({
       type: "config",
       config: {
@@ -692,6 +758,8 @@ describe("view webview client", () => {
         model: "gpt-4o",
         hasKey: true,
         mode: "agent",
+        runMode: "analyze",
+        parallel: true,
         models: [],
         providerModels: [],
         contextWindow: 128000,
@@ -4244,7 +4312,7 @@ describe("view webview client", () => {
     (document.getElementById("user-input") as HTMLTextAreaElement).value = "go";
     (document.getElementById("send-btn") as HTMLButtonElement).click();
     expect(auto().getAttribute("aria-pressed")).toBe("true");
-    expect(mode().disabled).toBe(true); // the mode is the run's, so it is locked
+    expect(mode().disabled).toBe(false); // Parallel is OFF: a switch here still lands on the NEXT turn
     // 3. The host's ack, then four chunks: the light stays where it is, and every pass is a
     //    re-derivation of the same two facts, so nothing drifts.
     hostMessage({ type: "status", active: true, workingIds: ["a"] });
@@ -4255,7 +4323,7 @@ describe("view webview client", () => {
     hostMessage({ type: "done" });
     expect(auto().getAttribute("aria-pressed")).toBe("false");
     expect(auto().disabled).toBe(true);
-    expect(mode().disabled).toBe(false);
+    expect(mode().disabled).toBe(false); // …and the mode was never taken away from the reader
     // 5. The trailing status says the same thing again. Idempotent: the same answer, not a flip.
     hostMessage({ type: "status", active: false, workingIds: [] });
     expect(auto().getAttribute("aria-pressed")).toBe("false");
@@ -8393,48 +8461,48 @@ describe("view webview client", () => {
     }
   });
 
-  it("locks Mode and Parallel while the session works — like the request parameters, but it says why", async () => {
-    // Reported: a click on Analyze → Build (and Parallel → OFF) during a run did nothing at
-    // all, so the UI showed one thing and the run did another. Two ways out of that lie: let
-    // the click land, or lock it AND say so. The lock wins — the policies are decided once per
-    // run (Agent.runMode), so nothing can be switched under a run — and the tooltip carries
-    // the reason, which is what the silent lock never did.
+  it("locks what a run cannot re-read while the session works — Parallel, model, envelope — and says why", async () => {
+    // Reported: a click on Parallel → OFF (and on the model, the envelope) during a run did nothing
+    // at all, so the UI showed one thing and the run did another. Two ways out of that lie: let the
+    // click land, or lock it AND say so. These are decided once per run, so the lock wins — and the
+    // tooltip carries the reason, which is what the silent lock never did. The MODE is the one pill
+    // that CAN land mid-run, and it stays free (see the next test and the lock table).
     await loadView();
     hostMessage({ type: "status", active: true });
 
     const modeBtn = document.getElementById("mode-btn") as HTMLButtonElement;
     const parallelBtn = document.getElementById("parallel-btn") as HTMLButtonElement;
     const modelBtn = document.getElementById("model-btn") as HTMLButtonElement;
-    // The two behaviour pills are locked exactly like the request parameters…
-    expect(modeBtn.disabled).toBe(true);
+    // The pill that cannot be honoured is locked exactly like the request parameters…
+    expect(modeBtn.disabled).toBe(false); // …while the one that CAN is not
     expect(parallelBtn.disabled).toBe(true);
     expect(modelBtn.disabled).toBe(true);
     expect((document.getElementById("ctx-range") as HTMLInputElement).disabled).toBe(true);
     expect((document.getElementById("compact-btn") as HTMLButtonElement).disabled).toBe(true);
     // …but they are NOT locked in silence: each names the policy the run is using and the way
     // out, so the row can never disagree with the run behind the user's back.
-    expect(tipTextOf(modeBtn)).toContain("locked to this run");
+    expect(tipTextOf(modeBtn)).toContain("lands on the NEXT turn");
     expect(tipTextOf(modeBtn)).toContain("Stop");
     expect(tipTextOf(parallelBtn)).toContain("locked to this run");
     expect(tipTextOf(parallelBtn)).toContain("Stop");
 
-    // And no click reaches the host while the run is going.
+    // And no click reaches the host for what the run will not take.
     posted.length = 0;
     parallelBtn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    modeBtn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    modeBtn.dispatchEvent(new MouseEvent("click", { bubbles: true })); // opens the dropdown only
     expect(posted.some((m) => /setParallel|setMode/.test((m as { type?: string }).type ?? ""))).toBe(false);
   });
 
   it("a session switch re-reads the run's policies (a marker for the OLD run would be a lie)", async () => {
     // The pending marker describes the run the panel is following. Switching to another
     // session that is working in Build must not carry the previous one's Analyze over: the
-    // pill would say "applies to the next run — this one is still Analyze" about a run that
+    // pill would say "lands on the NEXT turn — this one is still Analyze" about a run that
     // IS Build.
     await loadView();
     const btn = document.getElementById("mode-btn") as HTMLButtonElement;
     hostMessage({ type: "status", active: true }); // session A works, in Analyze
-    // A pending choice can only arrive from the HOST while it works (the pill is disabled),
-    // so that is what a stale marker would have been built from.
+    // A pending choice arrives from the HOST (another window, a restored session): the run stays
+    // Analyze, the choice is Build.
     hostMessage({
       type: "config",
       config: {
@@ -8460,6 +8528,7 @@ describe("view webview client", () => {
         model: "gpt-4o",
         hasKey: true,
         mode: "agent",
+        runMode: "agent",
         models: [],
         providerModels: [],
         contextWindow: 128000,
@@ -8471,7 +8540,7 @@ describe("view webview client", () => {
     expect(btn.textContent).toContain("Build"); // the new session's mode
     expect(btn.classList.contains("is-pending")).toBe(false);
     // Still working — but now on THIS run's policy, so the marker is gone on both counts.
-    expect(tipTextOf(btn)).toContain("locked to this run");
+    expect(tipTextOf(btn)).toContain("lands on the NEXT turn");
     expect(tipTextOf(btn)).toContain("Build");
   });
 
@@ -14040,7 +14109,8 @@ describe("the lock table (what is inert while a session works)", () => {
       otherBusy: "enabled",
       why: "a blanket lock would make the managers unreachable on a busy day",
     },
-    // ── per-run policy: a run is born with its mode and Parallel, so switching promises nothing ──
+    // ── per-run policy: Parallel is born with the run, so switching promises nothing; the MODE is
+    //    pinned only when the run can be BROKEN by a switch (it orchestrates), and free otherwise ──
     {
       what: "model dropdown",
       id: "model-btn",
@@ -14053,9 +14123,9 @@ describe("the lock table (what is inert while a session works)", () => {
       what: "mode pill",
       id: "mode-btn",
       idle: "enabled",
-      thisBusy: "disabled",
+      thisBusy: "enabled",
       otherBusy: "enabled",
-      why: "decided once per run (see Agent.runMode)",
+      why: "with Parallel OFF the run re-reads the mode at every turn boundary: the click lands on the NEXT turn (see Agent.turnMode), so it is not a promise it cannot keep",
     },
     {
       what: "parallel pill",
@@ -14193,6 +14263,37 @@ describe("the lock table (what is inert while a session works)", () => {
       (r) => `${r.what} (#${r.id}): expected ${r.thisBusy} while THIS session runs — ${r.why}`,
     );
     expect(wrong).toEqual([]);
+  });
+
+  it("one row bends with Parallel: the mode pill is pinned only while the run ORCHESTRATES", async () => {
+    // The mode row is the exception the table cannot express in three fixed cells, and it is the
+    // whole rule in one place: a switch to Build reaches the next TURN of a run that does not
+    // delegate — so with Parallel OFF the pill stays usable (the row above) — while a run WITH
+    // sub-agents keeps its mode to its last tool result, and offering the switch would promise
+    // something that does not happen (see Agent's pinned run delegation).
+    await loadView();
+    const modeBtn = document.getElementById("mode-btn") as HTMLButtonElement;
+    hostMessage({
+      type: "config",
+      config: {
+        provider: "openai",
+        model: "gpt-4o",
+        hasKey: true,
+        parallel: true,
+        models: [],
+        providerModels: [],
+        contextWindow: 128000,
+      },
+    });
+    expect(cellOf("mode-btn")).toBe("enabled"); // idle: the choice for the next run
+    hostMessage({ type: "status", active: true, workingIds: ["a"] });
+    expect(cellOf("mode-btn")).toBe("disabled");
+    // …and it is never locked in silence: the pill says it is this run's, and how to stop now.
+    expect(tipTextOf(modeBtn)).toContain("locked to this run");
+    // Stopping the Parallel switch hands the mode back at the NEXT turn: the lock is a consequence
+    // of orchestration, not a rule of its own.
+    hostMessage({ type: "status", active: false, workingIds: [] });
+    expect(cellOf("mode-btn")).toBe("enabled");
   });
 });
 

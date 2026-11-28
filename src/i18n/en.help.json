@@ -74,6 +74,8 @@
     "mode.build": "Build: full tool use — create, modify and run (files, shell, search).",
     "mode.locked": "{wanted} — applies to the NEXT run: this one is still {running}. Stop to stop now.",
     "mode.lockedRun": "{running} — locked to this run: a switch now applies to the NEXT one. Stop to stop now.",
+    "mode.nextTurn": "{wanted} — lands on the NEXT turn: this one is still {running}. Stop to stop now.",
+    "mode.nextTurnFree": "{running} — a switch now lands on the NEXT turn: this run has no sub-agent in flight to break. Stop to stop now.",
     "mode.summary": "Analyze is read-only: it inspects and plans. Build has full tool use: it creates, modifies and runs.",
     "mode.untrusted": "Restricted Mode: this folder is not trusted, so Harny does not write files or run commands here (Analyze only). Trust the folder to enable Build.",
     "model.current": "Switch model — this session is running on {model}.",

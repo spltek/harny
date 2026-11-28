@@ -43,7 +43,7 @@ import type { AttachmentPart } from "./attachment-types";
 import { WorkspaceActions } from "./workspace-actions";
 import { ModalStallGuard } from "./modal-stall-guard";
 import { workspaceGoneRunNote, workspaceGoneSendNote } from "../core/agent/workspace-gone";
-import { untrustedBuildNote } from "../core/agent/workspace-trust";
+import { noSessionNote, untrustedBuildNote } from "../core/agent/workspace-trust";
 import type { PendingOpenAction, PendingOpens } from "./pending-open";
 import { debugLog, infoLog } from "../logger";
 import { preprocessJsonc } from "../core/config/jsonc";
@@ -2100,10 +2100,14 @@ export class ChatViewProvider implements WebviewViewProvider {
       case "setMode": {
         const rt = this.activeRuntime();
         if (msg.mode !== "analyze" && msg.mode !== "agent") break;
+        // From here on the panel has ALREADY painted the new mode (it is optimistic on purpose:
+        // the click must feel immediate). So every path below has to ANSWER — accepting silently
+        // leaves the paint standing over a decision nobody made, which is the worst of both. The
+        // answer is either the config push (the mode it carries is the host's truth, and the
+        // panel repaints from it) or a reason the reader can see.
         if (!rt) {
-          // No active runtime (raced with a tab switch/close): re-push the host's
-          // truth so the UI cannot stay optimistically on a mode the host will
-          // not use on the next send.
+          // No active runtime (raced with a tab switch/close).
+          this.view?.webview.postMessage({ type: "denied", action: "setMode", reason: noSessionNote() });
           void this.pushConfig();
           break;
         }
@@ -3868,6 +3872,10 @@ export class ChatViewProvider implements WebviewViewProvider {
     thinkingLevel?: "off" | "low" | "medium" | "high";
     mode?: "analyze" | "agent";
     parallel?: boolean;
+    /** The policies the run IN FLIGHT is enforcing (see Agent.runMode): read by the panel to
+     * paint the mode pill truthfully while it streams. Absent when nothing is running. */
+    runMode?: "analyze" | "agent";
+    runParallel?: boolean;
     /** Which MCP servers and tools THIS session may use (see ToolScope). */
     toolScope?: ToolScope;
     maxParallelSubAgents: number;
@@ -3915,6 +3923,7 @@ export class ChatViewProvider implements WebviewViewProvider {
     // The ACTIVE session's effective config: the panel shows what the next send
     // will use, not the host defaults everything else falls back to.
     const cfg = this.effectiveConfig();
+    const active = this.activeRuntime();
     // EVERY provider gets a fetch (declared models or host-only alike): the
     // dropdown shows only the LIVE lists from each host. A provider whose
     // fetch fails shows up red with the error instead of its stale config list.
@@ -4036,6 +4045,9 @@ export class ChatViewProvider implements WebviewViewProvider {
       // a stored "agent" preference resolves to analyze and the panel must say so.
       mode: this.effectiveMode(this.activeRuntime()?.mode ?? "analyze"),
       parallel: this.activeRuntime()?.parallel === true,
+      // What the RUN is enforcing, as opposed to the choice above: a switch mid-run is accepted
+      // and lands at a turn boundary, and the pill has to show the boundary, not the click.
+      ...(active?.agent.streaming ? { runMode: active.agent.runMode, runParallel: active.agent.runParallel } : {}),
       // The SESSION's tool scope travels with the config it already receives: a separate message
       // would have to race the switch view (the webview drops one for a session it is not showing).
       toolScope: this.activeRuntime()?.toolScope,
@@ -4359,6 +4371,10 @@ export class ChatViewProvider implements WebviewViewProvider {
       // nothing left in it): pairing the two dropped the working bar AND the anchor the
       // answer bubble needs, so the rest of the run painted nowhere.
       streaming: rt.agent.streaming,
+      // The policies the RUN is enforcing, alongside the streaming fact they qualify: a panel
+      // rebuilt mid-run (a reopened tab, a switch back) paints the pill from these instead of
+      // assuming the choice on screen is what the run is doing.
+      ...(rt.agent.streaming ? { runMode: rt.agent.runMode, runParallel: rt.agent.runParallel } : {}),
       ...(rt.agent.streaming && live ? { liveThinking: live.thinking, liveAnswer: live.answer, liveTurn: live } : {}),
     });
   }

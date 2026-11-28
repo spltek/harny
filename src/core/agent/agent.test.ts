@@ -860,14 +860,13 @@ describe("Agent", () => {
     expect(history.all().some((m) => m.role === "assistant" && m.content === "did it myself")).toBe(true);
   });
 
-  it("a MODE switch mid-run does NOT reach this run: it lands on the NEXT one", async () => {
-    // Mode and Parallel are SAFETY policies, decided ONCE per run (see Agent.runMode): the
-    // run is born with them and keeps them to its last tool result, and a switch made while
-    // it works is the NEXT run's policy — which is why the panel marks it as pending.
-    // Before this rule the switch landed on the next TURN, and two things followed from it:
-    // a writer sub-agent delegated before the switch kept writing while the pill said
-    // Analyze, and a switch to Build erased the "nothing has been applied" footer while the
-    // files were still untouched.
+  it("a MODE switch mid-run lands on the NEXT TURN — the turn in flight is not torn", async () => {
+    // Mode and Parallel are SAFETY policies, and they move at the TURN BOUNDARY and nowhere else
+    // (see Agent.turnMode): every request of a turn reads one value, so a switch can never make a
+    // turn's system prompt, its tool list and its preview/write gate disagree with each other.
+    // A run that does NOT orchestrate adopts the switch at the next boundary — there is no
+    // sub-agent in flight whose contract it would break — so this is the free direction, and the
+    // turn ALREADY RUNNING stays Analyze (a live mode would have written b.ts).
     const seenDefs: Array<Array<{ name: string; description: string }>> = [];
     let agentRef: Agent | undefined;
     const modesSeen: Array<boolean | undefined> = [];
@@ -877,9 +876,9 @@ describe("Agent", () => {
       analyzePolicy: "preview", // the subject of this test IS the Analyze gate
       analyzeNote: FILE_PREVIEW_NOTE,
       execute: (args, ctx) => {
-        modesSeen.push(ctx?.dryRun); // what the RUN decided for THIS call
+        modesSeen.push(ctx?.dryRun); // what the TURN decided for THIS call
         agentRef?.setMode("agent"); // the user flips to Build while the run works
-        return { content: `preview ${String(args.path ?? "")}`, isError: false };
+        return { content: `write ${String(args.path ?? "")}`, isError: false };
       },
     };
     let call = 0;
@@ -900,42 +899,51 @@ describe("Agent", () => {
           call++;
           if (call === 1) {
             // TWO writes in the SAME turn: the first flips the mode while the turn runs, so
-            // the second proves the turn was frozen (a live mode would have written it).
+            // the second proves the turn itself was frozen (a live mode would have written it).
             for (const c of [...writeCall(0, "w1", "a.ts"), ...writeCall(1, "w2", "b.ts")]) yield c;
           } else if (call === 2) {
-            // A LATER turn of the SAME run: still Analyze. This is what moved from per-turn
-            // to per-run — under the old rule this write already went to disk.
-            for (const c of writeCall(0, "w3", "c.ts")) yield c;
-          } else if (call === 4) {
-            // The NEXT run: born in Build, so its write is real.
-            for (const c of writeCall(0, "w4", "d.ts")) yield c;
-          } else {
+            // The NEXT turn of the SAME run — the boundary the switch landed on: this write goes
+            // to disk, and it writes a.ts, which turn 1 had left as a PREVIEW. (Under the old
+            // rule it stayed a preview until the next RUN.)
+            for (const c of writeCall(0, "w3", "a.ts")) yield c;
+          } else if (call === 3) {
             yield { type: "text", content: "done" } as StreamChunk;
+          } else {
+            yield { type: "text", content: "done again" } as StreamChunk;
           }
         },
       }),
     };
     const { agent, history } = buildHarness({ tools: [write], llmFactory: recording });
     agentRef = agent;
+    const policyEvents: Array<boolean> = [];
+    agent.onEvent((e) => {
+      if (e.type === "run_policy") policyEvents.push(e.mode === "agent");
+    });
 
-    await agent.send("go"); // run 1 starts in Analyze (the default)
-    await agent.send("again"); // run 2 starts in Build (the switch was pending)
+    await agent.send("go"); // run 1 starts in Analyze; the flip lands on its turn 2
 
-    // EVERY write of run 1 was a preview, the one from its THIRD turn included; run 2's was
-    // a real write (Build does not set dryRun at all — see ToolContext — hence undefined).
-    expect(modesSeen.slice(0, 3)).toEqual([true, true, true]);
-    expect(modesSeen[3]).toBeUndefined();
-    // What the model was TOLD, turn by turn: run 1 announced the write as a preview in every
-    // turn, run 2 did not — the tool stays listed either way, so the note is the signal.
+    // Turn 1's BOTH writes were previews; turn 2's was a real write (Build does not set dryRun
+    // at all — see ToolContext — hence undefined).
+    expect(modesSeen).toEqual([true, true, undefined]);
+    // What the model was TOLD, turn by turn: turn 1 announced the write as a preview, turn 2 did
+    // not — the tool stays listed either way, so the note is the signal.
     const writeDesc = (i: number): string => seenDefs[i].find((t) => t.name === "Write")?.description ?? "";
     expect(writeDesc(0)).toContain("PREVIEW MODE (Analyze)");
-    expect(writeDesc(1)).toContain("PREVIEW MODE (Analyze)");
-    expect(writeDesc(3)).not.toContain("PREVIEW MODE");
-    // …and the run that prepared previews still SAYS they are not on disk: the footer reads
-    // the RUN's mode, so a pending switch to Build cannot erase it any more.
+    expect(writeDesc(1)).not.toContain("PREVIEW MODE");
+    // …and the run SAYS what is still not on disk: the footer is mode-free bookkeeping, so it
+    // lists b.ts — the preview of turn 1 that nothing wrote — and NOT a.ts, which turn 2 wrote for
+    // real (a write that LANDS clears its path; without that the answer would report a file it
+    // just wrote as a preview, which is exactly what a mid-run flip makes ordinary).
     const final = history.all().find((m) => m.role === "assistant" && m.content.includes("Nothing has been applied"));
     expect(final?.content).toContain("NOT on disk");
-    expect(final?.content).toContain("c.ts"); // the third turn's preview is listed too
+    expect(final?.content).toContain("b.ts");
+    expect(final?.content).not.toContain("a.ts");
+    // The run ended in Build, so the next step is not a switch this run already made.
+    expect(final?.content).not.toContain(BUILD_SWITCH_HINT);
+    // The UI is TOLD which policy each turn used, run start included: the pill paints this, not
+    // the choice on screen.
+    expect(policyEvents).toEqual([false, true]);
   });
 
   it("a PARALLEL switch mid-run does NOT reach this run either: it keeps the policy it was born with", async () => {
@@ -4414,10 +4422,10 @@ describe("Agent — per-turn meta (real usage + timings)", () => {
     expect(typeof assistant.meta!.durationMs).toBe("number");
   });
 
-  it("records the mode each RUN ran under — the switch is pending until the next one", async () => {
-    // Mode and Parallel are decided once per run (see runMode), so every turn of a run
-    // carries the same mode, and the NEXT run carries whatever was picked while the
-    // previous one was working. This meta is what the badge under each answer reads.
+  it("records the mode each TURN ran under — a switch lands on the next turn", async () => {
+    // The mode moves at the turn boundary (see Agent.turnMode), so each assistant message carries
+    // the mode of the turn that PRODUCED it, and a flip made during a turn is the next turn's.
+    // This meta is what the badge under each answer reads.
     let agentRef: Agent | undefined;
     const write: Tool = {
       name: "Write",
@@ -4443,10 +4451,13 @@ describe("Agent — per-turn meta (real usage + timings)", () => {
     agentRef = agent;
 
     await agent.send("go"); // run 1 starts in Analyze
-    await agent.send("again"); // run 2 starts in Build (the switch during run 1 was pending)
+    await agent.send("again"); // run 2 starts in Build (the switch stuck at run 1's turn boundary)
 
     const assistants = history.all().filter((m) => m.role === "assistant" && m.meta);
-    expect(assistants.map((m) => m.meta!.mode)).toEqual(["analyze", "analyze", "agent"]);
+    // Turn 1 of run 1 ran in Analyze and flipped during its tool call; the boundary the flip waits
+    // for is the NEXT TURN — not the next run — so run 1's closing answer already says agent, and
+    // so does everything after it.
+    expect(assistants.map((m) => m.meta!.mode)).toEqual(["analyze", "agent", "agent"]);
   });
 
   it("emits a turn_meta event with the REAL metrics as soon as a turn is committed", async () => {

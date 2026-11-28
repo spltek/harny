@@ -23,6 +23,15 @@ export interface SendOptions {
  */
 export interface ChatController {
   readonly streaming: boolean;
+  /** The mode the RUN in flight is actually enforcing — not the choice made for it (see
+   * Agent.runMode). The UI paints the mode pill from this: the choice can move ahead of the run
+   * (a switch is accepted at once and lands at the next turn boundary of a run that does not
+   * orchestrate), and painting the choice over the run is how the pill came to say "Build" over
+   * a turn that could only read. Idle: the next run's choice. */
+  readonly runMode: ChatMode;
+  /** Whether the run in flight orchestrates (see Agent.runDelegation): with Parallel ON a switch
+   * can only land on the next RUN, with it OFF on the next TURN. Idle: the pending choice. */
+  readonly runParallel: boolean;
   getMessages(): ChatMessage[];
   send(text: string, options?: SendOptions): Promise<void>;
   /**

@@ -233,18 +233,25 @@ export class Agent implements ChatController {
    * `runDelegation`).
    *
    * Mode and Parallel are behaviour policies, not request parameters — but they are
-   * SAFETY policies: "Analyze" is a promise that nothing is written. A promise that can
-   * change under a run cannot be trusted, and the cases where it did were real: a writer
-   * sub-agent launched before a switch kept writing while the pill said Analyze, and a
-   * switch to Build cancelled the "nothing has been applied" footer on files that were
-   * still untouched. So the policies are decided ONCE, when the run starts: a switch made
-   * while it works is accepted (the pill marks it as pending) and lands on the NEXT run.
-   * Want it sooner? Stop — that is what Stop is for. */
-  private runMode: ChatMode = DEFAULT_CHAT_MODE;
-  /** Parallel, frozen with the mode and for the same reason (see `runMode`): a run that
-   * starts without orchestration does not acquire sub-agents halfway, and one that starts
-   * with it does not lose them under a flip. `delegationEnabled` stays the PENDING choice
-   * (what the next run will use). */
+   * SAFETY policies: "Analyze" is a promise that nothing is written, and every request of a
+   * turn (system prompt, tool definitions, preview/write policy) reads THIS one value — so the
+   * policies of a turn are one decision and cannot tear. When they move, they move at the turn
+   * boundary and nowhere else: a switch made mid-run is accepted and lands on the whole next
+   * turn, never inside one.
+   *
+   * A run that ORCHESTRATES does not follow the switch at all, and the cases that proved why
+   * were real: a writer sub-agent launched before a switch kept writing while the pill said
+   * Analyze, and a switch to Build cancelled the "nothing has been applied" footer on files
+   * that were still untouched. A sub-agent in flight was given a contract (`spec.access`) and
+   * the report it will write is only true if that contract held for the whole run — so there
+   * the mode is frozen to the last tool result. Want it sooner? Stop — that is what Stop is
+   * for. */
+  private turnMode: ChatMode = DEFAULT_CHAT_MODE;
+  /** Parallel, frozen for the WHOLE run (a run that starts without orchestration does not
+   * acquire sub-agents halfway, and one that starts with it does not lose them under a flip)
+   * and, unlike `turnMode`, never re-read at a turn boundary. It is also what decides whether
+   * `turnMode` may follow a switch: the two are the same decision. `delegationEnabled` stays
+   * the PENDING choice (what the next run will use). */
   private runDelegation = false;
   /** The tool names the model was OFFERED this turn — what an `Unknown tool` reply must
    * list. Not the whole registry: a tool switched off for the session is not an option,
@@ -301,8 +308,9 @@ export class Agent implements ChatController {
     this.guard.setOptions(options);
   }
 
-  /** Switch chat mode: "analyze" (read-only) or "agent" (full tools). Takes effect on the
-   * NEXT run (see runMode): a run in flight keeps the mode it started with.
+  /** Switch chat mode: "analyze" (read-only) or "agent" (full tools). Always ACCEPTED, and it
+   * lands at the next boundary that is free to take it (see turnMode): the next TURN of a run
+   * that does not orchestrate, the next RUN of one that does.
    *
    * An UNTRUSTED folder (Restricted Mode) can only ever resolve to Analyze: Build is a promise to
    * write and to run, and that is exactly what Workspace Trust is asked about. The coercion lives
@@ -322,6 +330,24 @@ export class Agent implements ChatController {
    */
   get mode(): ChatMode {
     return this._mode;
+  }
+
+  /** The mode the run in flight is ACTUALLY using right now — not the choice made for it.
+   *
+   * Read by the UI to paint the mode pill, and the distinction is the whole point: `mode` is
+   * what the NEXT turn will use (a switch is accepted immediately), while this is what the
+   * CURRENT turn is enforcing. Painting `mode` over a live run is how the pill came to say
+   * "Build" over a turn that could only read. When the two differ the run is mid-switch, and
+   * the UI has a word for that (pending). Idle: the next run's choice, since that is all
+   * there is. */
+  get runMode(): ChatMode {
+    return this._streaming ? this.turnMode : this._mode;
+  }
+
+  /** Whether the run in flight orchestrates (see `runDelegation`); the UI needs it to know if
+   * a switch can land on the next TURN or only on the next RUN. Idle: the pending choice. */
+  get runParallel(): boolean {
+    return this._streaming ? this.runDelegation : this.delegationEnabled;
   }
 
   get streaming(): boolean {
@@ -438,11 +464,13 @@ export class Agent implements ChatController {
     this.abortController = new AbortController();
     this._streaming = true;
     this.log(`send: mode=${this._mode} parallel=${this.delegationEnabled ? "ON" : "OFF"}`);
-    // The run's policies are decided HERE, once for all of it (see runMode): from this
-    // point a switch is accepted by the UI — which marks it as pending — and lands on the
-    // NEXT run. Nothing already emitted keeps a meaning it was not given.
-    this.runMode = this._mode;
+    // The run's policies are decided HERE, once for all of it (see turnMode): from this
+    // point a switch is accepted by the UI — which marks it as pending — and lands at the
+    // next TURN BOUNDARY (the next turn, not the next run, unless this run orchestrates).
+    // Nothing already emitted keeps a meaning it was not given.
+    this.turnMode = this._mode;
     this.runDelegation = this.delegationEnabled;
+    this.emitRunPolicy();
     this.guard.reset();
     this.preparedChanges.clear();
     this.subAgentChanges.clear();
@@ -540,8 +568,12 @@ export class Agent implements ChatController {
     }
 
     this.guard.beginTurn();
-    // No freeze here: the RUN's policies were pinned in send() (see runMode). Every turn
-    // of this run reads the same mode, so a switch can never reach a tool call of this run.
+    // The TURN's policies, at the boundary and nowhere else (see turnMode): a run that does
+    // NOT orchestrate adopts the choice made since the last turn here — that is where the
+    // user's flip lands, as one whole turn. A run that DOES orchestrate keeps the policies it
+    // started with, because its sub-agents were handed a contract and their reports are only
+    // true if it held; `runDelegation` — frozen in send, not `delegationEnabled` — decides.
+    if (!this.runDelegation) this.setTurnMode(this._mode);
     const turnResult = await this.runLlmTurnWithOverflowRecovery();
     // An echoed synthetic label is NOT an answer: treat it as empty so the loop
     // guard nudges the model to actually act/answer instead of ending the run.
@@ -549,7 +581,7 @@ export class Agent implements ChatController {
     const content = echoedLabel ? "" : turnResult.content;
     const { toolCalls, thinking, reasoningDetails, finishReason, reasoningLoop, answerLoop } = turnResult;
     this.log(
-      `turn ${turn}: mode=${this.runMode} parallel=${this.runDelegation ? "ON" : "OFF"} ` +
+      `turn ${turn}: mode=${this.turnMode} parallel=${this.runDelegation ? "ON" : "OFF"} ` +
         `finish=${finishReason ?? "-"} content=${content.length}c thinking=${thinking.length}c ` +
         `tools=[${toolCalls.map((t) => t.name).join(",")}]` +
         (reasoningLoop ? " reasoningLoop" : "") +
@@ -605,9 +637,9 @@ export class Agent implements ChatController {
     const meta = this.turnMeta(turnResult);
     // Analyze prepared previews that are not applied: flag the FINAL answer so
     // the UI shows the highlighted "Switch to Build" CTA. Driven by the REAL
-    // condition (a preview was prepared), not by a marker in the text — the
+    // condition (a preview is still unapplied), not by a marker in the text — the
     // model's own "switch to Build" line is not a reliable signal.
-    const previewPrepared = toolCalls.length === 0 && this.hasUnappliedPreviews();
+    const previewPrepared = toolCalls.length === 0 && this.showsSwitchToBuild();
     const turnMessage: ChatMessage = {
       role: "assistant",
       content: finalContent,
@@ -870,6 +902,21 @@ export class Agent implements ChatController {
     }
   }
 
+  /** Adopt a mode for the turn about to run, and SAY SO when it changes: the UI paints the mode
+   * pill from the run's real policies (`runMode`), so a silent change would leave the pill
+   * showing the pending mark over a turn that has already adopted the switch. */
+  private setTurnMode(mode: ChatMode): void {
+    if (this.turnMode === mode) return;
+    this.turnMode = mode;
+    this.log(`turn mode: ${mode}`);
+    this.emitRunPolicy();
+  }
+
+  /** Publish the policies the run is using (mode + Parallel), for the panel's mode pill. */
+  private emitRunPolicy(): void {
+    this.deps.events.emit({ type: "run_policy", mode: this.turnMode, parallel: this.runDelegation });
+  }
+
   /** Stop a run whose turn was truncated by the output-token limit before it
    * could answer or call a tool (the reasoning usually ate the budget). */
   private stopWithTruncationMessage(reasoningAteBudget: boolean): void {
@@ -989,7 +1036,7 @@ export class Agent implements ChatController {
    * (a tool would require the model to call it — this does not).
    */
   private stateLine(): string {
-    const readOnly = isAnalyzeMode(this.runMode);
+    const readOnly = isAnalyzeMode(this.turnMode);
     const mode = readOnly
       ? "Analyze — READ-ONLY PREVIEW: you can PREPARE changes (Write/Edit/StrReplace/Delete run as " +
         "VALIDATED diff previews) but nothing is applied; finish by telling the user to switch to Build to apply"
@@ -1101,11 +1148,11 @@ export class Agent implements ChatController {
    * {@link Agent.isOverflowRejection} work for any backend.
    */
   private estimatedRequestTokens(): number {
-    // Built from the RUN's mode, like the request it estimates (see runMode): an
+    // Built from the TURN's mode, like the request it estimates (see turnMode): an
     // estimate that used a different mode than the request would be off by the whole
     // write-tool set, and this is the leg that decides whether a rejection was size.
     const definitions = this.deps.tools.definitions();
-    const system = this.deps.systemPrompt.build(this.runMode, definitions);
+    const system = this.deps.systemPrompt.build(this.turnMode, definitions);
     // Everything the request actually CARRIES (see toOpenAIMessages) — not just its
     // text: the tool ARGUMENTS, the images, the reasoning passed back, and the tool
     // SCHEMAS, which every request pays for and nothing counted. An estimate that
@@ -1138,8 +1185,9 @@ export class Agent implements ChatController {
     modelProvider?: string;
     contextWindow?: number;
     maxTokens?: number;
-    /** The mode this RUN ran under (frozen when the run started, see runMode): the caller
-     * stores it in the turn's meta, which is what the badge under the answer shows. */
+    /** The mode this TURN ran under (see turnMode): the caller stores it in the turn's meta,
+     * which is what the badge under the answer shows. Per turn, not per run, because a run
+     * that does not orchestrate adopts a switch at a turn boundary. */
     mode: ChatMode;
     /** True when the loop guard cut this turn short because the reasoning
      * repeated itself; the caller must nudge instead of executing tools. */
@@ -1163,7 +1211,7 @@ export class Agent implements ChatController {
     // side below runs them dry — the tool list is the first layer, never the only one.
     // `exclude` is how Parallel OFF keeps Delegate out of the model's sight entirely.
     // An explicit [] (forced final report) makes the turn tool-less.
-    const modeDefs = toolDefinitionsForMode(this.deps.tools.getAll(), this.runMode, {
+    const modeDefs = toolDefinitionsForMode(this.deps.tools.getAll(), this.turnMode, {
       exclude: this.runDelegation ? [] : [DELEGATE_TOOL_NAME],
       // Read at EVERY turn: switching a server (or a built-in) off takes effect on the next one,
       // with nothing to reconnect and nothing to invalidate.
@@ -1177,7 +1225,7 @@ export class Agent implements ChatController {
     const messages: LLMMessage[] = [
       {
         role: "system",
-        content: `${this.stateLine()}\n\n${this.deps.systemPrompt.build(this.runMode, toolDefinitions)}`,
+        content: `${this.stateLine()}\n\n${this.deps.systemPrompt.build(this.turnMode, toolDefinitions)}`,
       },
       ...this.llmConversation()
         // AN EMPTY assistant turn carries NO information, so it is DROPPED here instead of being
@@ -1400,9 +1448,10 @@ export class Agent implements ChatController {
       modelProvider: config.activeProvider,
       contextWindow: config.contextWindow,
       maxTokens: config.maxTokens,
-      // …and so may the MODE: a session can hold Analyze and Build runs side by side (a
-      // switch made mid-run lands on the next one), and this is what tells them apart.
-      mode: this.runMode,
+      // …and so may the MODE: a run that does not orchestrate adopts a switch at a turn
+      // boundary, so one run can hold Analyze and Build turns side by side, and this is what
+      // tells them apart.
+      mode: this.turnMode,
       startedAt: streamStart,
       firstTokenAt,
       endedAt: Date.now(),
@@ -1451,7 +1500,7 @@ export class Agent implements ChatController {
     // either: that is how an MCP `drop_table` used to run for real in Analyze.
     const policy = this.analyzePolicyFor(tc.name);
     let dryRun = false;
-    if (isAnalyzeMode(this.runMode)) {
+    if (isAnalyzeMode(this.turnMode)) {
       if (policy === "refuse") {
         return { content: analyzeRefusalMessage(tool), isError: true };
       }
@@ -1500,10 +1549,18 @@ export class Agent implements ChatController {
         // prepared, so the orchestrator surfaces the "Switch to Build" CTA.
         this.deps.onPreviewPrepared?.({ path, tool: tc.name });
       }
-      // A REAL file change (Build, not a preview): let the parent track it.
+      // A REAL file change (Build, not a preview): let the parent track it, and stop counting
+      // the path as pending. The two facts are one: the map exists to say what is still NOT on
+      // disk, so a write that LANDED clears its path — otherwise the final answer would keep
+      // telling the reader that a file this run already wrote is a preview (the path can be
+      // prepared in one turn and written in a later one, which a mid-run switch makes ordinary).
       if (!dryRun && !result.isError && this.analyzePolicyFor(tc.name) === "preview") {
         const changed = String(tc.arguments.path ?? "").trim();
-        if (changed) this.deps.onFileChanged?.({ path: changed, tool: tc.name });
+        if (changed) {
+          this.preparedChanges.delete(changed);
+          this.subAgentChanges.delete(changed);
+          this.deps.onFileChanged?.({ path: changed, tool: tc.name });
+        }
       }
       return result;
     } catch (err: any) {
@@ -1511,50 +1568,63 @@ export class Agent implements ChatController {
     }
   }
 
-  /** Analyze prepared changes (by this agent OR one of its sub-agents) that are
-   * NOT applied: the final answer gets the "Switch to Build" call to action. */
-  private hasUnappliedPreviews(): boolean {
-    // The RUN's mode, not the live one: a switch made while the run works is pending, so
-    // reading it here would drop the "nothing has been applied" footer (and the CTA) on
-    // files that are still untouched — the exact promise the footer exists to keep.
-    if (!this.mayDelegate || !isAnalyzeMode(this.runMode)) return false;
-    return this.preparedChanges.size > 0 || this.subAgentChanges.size > 0;
+  /** Analyze prepared changes (by this agent OR one of its sub-agents) that are still NOT on
+   * disk, keyed by path (first writer wins, so the list has no duplicates and a path written
+   * later keeps the name it was prepared under).
+   *
+   * Deliberately MODE-FREE, and that is the whole correction: a run that is NOT orchestrating
+   * adopts the switch at a turn boundary, so it can finish in Build holding previews an earlier
+   * Analyze turn prepared. Asking `turnMode` here dropped the notice on exactly the files still
+   * untouched — the one promise the notice exists to keep. What the mode decides is only how it
+   * is WORDED (see withPreviewFooter) and whether the UI offers the switch at all. */
+  private unappliedPreviews(): Map<string, string> {
+    const merged = new Map<string, string>(this.preparedChanges);
+    for (const [path, name] of this.subAgentChanges) if (!merged.has(path)) merged.set(path, name);
+    return merged;
+  }
+
+  /** Does the final answer get the "Switch to Build" call to action? It is a call to ACTION, so
+   * it needs a run that Analyze is still governing: a run that already flipped to Build is there,
+   * and offering the switch would be the panel sending the reader where they already are. The
+   * FILES still pending are reported either way, in prose (see withPreviewFooter). */
+  private showsSwitchToBuild(): boolean {
+    return this.mayDelegate && isAnalyzeMode(this.turnMode) && this.unappliedPreviews().size > 0;
   }
 
   /**
-   * In Analyze mode, if changes were prepared as previews, GUARANTEE that the
-   * final message says nothing was applied and how to apply it — independently
-   * of whether the model did (it regularly replies "fixed it" anyway).
+   * If changes were prepared as previews and are still NOT on disk, GUARANTEE that the final
+   * message says so — independently of whether the model did (it regularly replies "fixed it"
+   * anyway). The wording follows the mode the run finished in: in Analyze the next step is the
+   * switch, in Build it is re-issuing a write this run can already apply.
    */
   private withPreviewFooter(content: string): string {
     // Only the TOP-LEVEL orchestrator (which the user reads) gets the footer:
     // a sub-agent's report is consumed by the orchestrator, so the notice there
     // is noise.
     if (!this.mayDelegate) return content;
+    const analyze = isAnalyzeMode(this.turnMode);
     const hasSwitchLine = /switch to\s*\**build\**/i.test(content);
-    // No preview was prepared (or not in Analyze): a "switch to Build / apply"
-    // note is superfluous — the model often adds it on its own. DROP it so a
-    // pure question/analysis answer does not end with a bogus call to action.
-    if (!this.hasUnappliedPreviews()) {
-      if (!hasSwitchLine) return content;
-      return content
+    const stripSwitch = (text: string): string =>
+      text
         .split("\n")
         .filter((line) => !/switch to\s*\**build\**/i.test(line))
         .join("\n")
         .replace(/\n+(?:-{3,}\s*)$/, "")
         .trimEnd();
-    }
-    // Changes WERE prepared: guarantee the explicit "nothing applied" footer,
-    // without duplicating the hint if the model already included it. (The CTA
-    // in the UI is triggered by the message flag, NOT by this text.)
-    if (hasSwitchLine) return content;
-    const merged = new Map<string, string>(this.preparedChanges);
-    for (const [p, n] of this.subAgentChanges) if (!merged.has(p)) merged.set(p, n);
-    const list = [...merged.entries()].map(([path, name]) => `- ${name} \`${path}\``).join("\n");
-    const detail = list
+    const pending = this.unappliedPreviews();
+    // Nothing is left unapplied: a "switch to Build / apply" note is superfluous — the model
+    // often adds it on its own. DROP it so a pure question does not end with a bogus call to
+    // action. In Build the same line is worse than superfluous: it is stale.
+    if (pending.size === 0) return hasSwitchLine ? stripSwitch(content) : content;
+    // The model already said it, in the one mode where saying it is the point.
+    if (analyze && hasSwitchLine) return content;
+    const body = analyze || !hasSwitchLine ? content : stripSwitch(content);
+    const list = [...pending].map(([path, name]) => `- ${name} \`${path}\``).join("\n");
+    const detail = analyze
       ? `these changes were prepared as **previews** and are NOT on disk:\n${list}`
-      : "the changes prepared by the sub-agents are **previews** and are NOT on disk.";
-    return `${content}\n\n---\n⚠️ ${PREVIEW_FOOTER_MARKER}: ${detail}\n${BUILD_SWITCH_HINT}`;
+      : "these files were prepared as **previews** by an earlier Analyze turn and are still NOT on " +
+        `disk:\n${list}\nRe-issue the write to apply them — this run is in Build.`;
+    return `${body}\n\n---\n⚠️ ${PREVIEW_FOOTER_MARKER}: ${detail}${analyze ? `\n${BUILD_SWITCH_HINT}` : ""}`;
   }
 
   /**

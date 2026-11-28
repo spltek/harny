@@ -6146,12 +6146,13 @@ function setStreaming(active: boolean): void {
   // turn) and come back when it stops: the guard is now VISIBLE, not just enforced.
   mcpCardUi.refreshSwitches(active);
   if (rising) {
-    // The policies of THIS run are the ones on screen at this instant (see Agent.runMode).
-    // This snapshot is the safety net: the two pills are disabled below, so a change can only
-    // arrive from OUTSIDE the panel (a config push, another window) — and when it does, the
-    // run keeps these and the pill marks the new choice as pending (see refreshPolicyHints).
-    runModeAtStart = currentMode;
-    runParallelAtStart = parallelOn;
+    // The policies of THIS run are what the HOST says it is enforcing (see Agent.runMode), and
+    // they are the only source: `runModeAtStart = currentMode` was the lie itself — a switch
+    // accepted mid-run repainted the pill over a turn still reading only. The fallback below
+    // covers the one case where the host has not spoken yet (a run started from this panel, our
+    // own click): the choice on screen, which IS what the host will use on its first turn.
+    runModeAtStart = runModeAtStart ?? currentMode;
+    runParallelAtStart = runParallelAtStart ?? parallelOn;
     // The play button + Working bar start harny-pulse now: this becomes the
     // shared clock the area border pulses lock onto.
     pulseClockStart = performance.now();
@@ -6188,14 +6189,14 @@ function setStreaming(active: boolean): void {
   // depends on the LEVEL, not just on the run.
   applyLgEnabledState(normalizeLgLevel(currentLgLevel()), active);
   inputEl.disabled = false;
-  // Mode and Parallel are LOCKED while the session works, exactly like the request
-  // parameters: they are decided once per run (see Agent.runMode) — a run is born with its
-  // mode and its Parallel setting and keeps them to its last tool result — so a switch cannot
-  // reach it, and offering one would promise something that does not happen. They are never
-  // locked SILENTLY, though: their tooltip names the policy the run is using and says when a
-  // change would land (see refreshPolicyHints). The silent lock is what made this row lie
-  // before, and the answer to that is to say it, not to hide it. A dropdown left open is
-  // closed too, so the label on screen is never the one that was already sent.
+  // Mode and Parallel change policy, not request size: Parallel is decided once per run and a
+  // run that ORCHESTRATES keeps its mode to its last tool result, so with Parallel ON the mode
+  // is locked exactly like the request parameters — offering a switch would promise something
+  // that does not happen. With Parallel OFF the switch DOES happen, at the next turn boundary
+  // (see Agent.turnMode), so the mode stays free and the pill says where the click will land
+  // (see refreshPolicyHints). Neither is ever locked SILENTLY: the tooltip names the policy the
+  // run is using and says when a change would land. A dropdown left open is closed, so the
+  // label on screen is never the one that already went out.
   if (active && !modeMenu.classList.contains("hidden")) closeModeMenu();
   if (!active) {
     // The run is over: what the panel holds is this session's policy again.
@@ -6223,13 +6224,13 @@ let currentMode: ChatMode = DEFAULT_MODE;
  *  rule — the host's config already carries the effective mode — it only refuses to OFFER what the
  *  host will not run, and says why where the choice is made. Absent = trusted. */
 let workspaceTrusted = true;
-/** The policies the RUN IN FLIGHT was born with (null = no run running).
+/** The policies the RUN IN FLIGHT is actually enforcing (null = no run running), as the HOST
+ * reports them (`Agent.runMode` / `Agent.runParallel`) — never inferred from the pills.
  *
- * Mode and Parallel are decided ONCE per run (see `Agent.runMode`): they are safety
- * promises, not preferences — "Analyze" means nothing is written — so a click while a run
- * works cannot reach it. The click is still ACCEPTED (swallowing it is how the panel used
- * to lie: it showed one thing and the run did another) and becomes the NEXT run's policy,
- * which is what the dashed pill and its tooltip say. */
+ * The distinction is the point: a click is ACCEPTED immediately (swallowing it is how the panel
+ * used to lie) and lands at the next boundary free to take it — the next TURN of a run that does
+ * not orchestrate, the next RUN of one that does. So the pill shows this, and the gap between it
+ * and `currentMode` is the pending mark plus the tooltip that says when the click will land. */
 let runModeAtStart: ChatMode | null = null;
 let runParallelAtStart: boolean | null = null;
 /** Highest config sequence applied: older async config pushes are IGNORED, so a
@@ -6294,6 +6295,11 @@ modeBtn.addEventListener("click", () => {
 for (const item of modeItems) {
   item.addEventListener("click", () => {
     closeModeMenu();
+    // The dropdown is opened by the button and closed the moment the run starts (see
+    // setStreaming), but a click can still be in flight from a KEYS-only path: the lock lives on
+    // the BUTTON (see LOCKS), so the items have to ask it — otherwise a switch the host is not
+    // offering would be posted by a surface that merely LOOKS free.
+    if (modeBtn.disabled) return;
     const m = item.dataset.mode as ChatMode | undefined;
     if (!isChatMode(m)) return;
     if (m === currentMode) return;
@@ -6333,32 +6339,62 @@ function applyParallel(on: boolean, opts?: { notify?: boolean }): void {
   refreshPolicyHints();
 }
 
-/** The panel is now following a DIFFERENT run (a session switch): a snapshot taken for the
- * previous one cannot describe this one, so it is re-read from what is on screen — the mode
- * and Parallel the host has just pushed for the session switched TO. */
-function resetPolicySnapshot(): void {
-  runModeAtStart = streamingActive ? currentMode : null;
-  runParallelAtStart = streamingActive ? parallelOn : null;
+/** Take the policies the run in flight is ACTUALLY enforcing from what the host just said about
+ * it (`Agent.runMode` / `Agent.runParallel`), and repaint the pill from those.
+ *
+ * `reset` is for a panel that now follows a DIFFERENT run (a session switch, a rebuilt view): a
+ * snapshot taken for the previous one cannot describe this one, so it is dropped first. Without
+ * the reset the missing fields below would keep the previous session's answer alive — the very
+ * kind of stale-by-one-tab value this whole mechanism exists to delete.
+ *
+ * A host that says nothing about the run leaves the pill on the CHOICE on screen: that is what
+ * the host will use on its first turn, so it is the true thing to say until corrected. */
+function applyRunPolicy(
+  source?: { streaming?: boolean; runMode?: unknown; runParallel?: unknown },
+  opts?: { reset?: boolean },
+): void {
+  if (opts?.reset) {
+    runModeAtStart = null;
+    runParallelAtStart = null;
+  }
+  const live = source?.streaming ?? streamingActive;
+  if (!live) {
+    // No run to describe: the pills are choices again.
+    runModeAtStart = null;
+    runParallelAtStart = null;
+  } else {
+    if (isChatMode(source?.runMode)) runModeAtStart = source.runMode;
+    else if (runModeAtStart === null) runModeAtStart = currentMode;
+    if (typeof source?.runParallel === "boolean") runParallelAtStart = source.runParallel;
+    else if (runParallelAtStart === null) runParallelAtStart = parallelOn;
+  }
   refreshPolicyHints();
+  // The mode is only locked while the run can be BROKEN by a switch (see LOCKS): that decision is
+  // read from the same snapshot, so it is re-applied with it.
+  applyLocks();
 }
 
-/** What the two behaviour pills say while a run works — the ONLY feedback they can give,
- * since they are disabled (see setStreaming). A disabled control is not a SILENT one only if
- * it explains itself, so the tooltip names the policy the run is locked to and the one way to
- * stop now (Stop). The pending branch is the safety net for a policy changed UNDER the panel
- * while it works (a config push, another window): the choice is then real and pending, the
- * run keeps what it was born with, and the pill says both. Colours carry none of this. */
+/** What the two behaviour pills say while a run works — the ONLY feedback they can give, since
+ * they are otherwise inert (see setStreaming). A disabled control is not a SILENT one only if it
+ * explains itself, so the tooltip names the policy the run is locked to and the one way to stop
+ * now (Stop). The wording follows what the RUN can actually do with a click, which is not the same
+ * with Parallel ON and OFF: with Parallel ON the run keeps its policy to its last tool result and
+ * the click lands on the NEXT RUN; with Parallel OFF a run that does not orchestrate re-reads the
+ * mode at every turn boundary and the click lands on the NEXT TURN. Colours carry none of this. */
 function refreshPolicyHints(): void {
   const runMode = runModeAtStart;
   const modePending = runMode !== null && currentMode !== runMode;
   modeBtn.classList.toggle("is-pending", modePending);
+  // A switch can only reach the NEXT turn when the run is free to take it (no sub-agent in flight
+  // to break); `parallelOn` when idle, because there is no run to be pinned.
+  const modePinned = runParallelAtStart ?? parallelOn;
   if (modePending) {
     const wanted = currentMode === "agent" ? "Build" : "Analyze";
     const running = runMode === "agent" ? "Build" : "Analyze";
-    setTip(modeBtn, "mode.locked", { wanted, running });
+    setTip(modeBtn, modePinned ? "mode.locked" : "mode.nextTurn", { wanted, running });
   } else if (runMode !== null) {
     const running = runMode === "agent" ? "Build" : "Analyze";
-    setTip(modeBtn, "mode.lockedRun", { running });
+    setTip(modeBtn, modePinned ? "mode.lockedRun" : "mode.nextTurnFree", { running });
   } else if (!workspaceTrusted) {
     // No run to explain: the one fact about this pill is that Build is not on offer here.
     setTip(modeBtn, "mode.untrusted");
@@ -7485,6 +7521,13 @@ window.addEventListener("message", (e) => {
       addSwitchToBuildBanner();
       break;
     }
+    case "runPolicy": {
+      // The policies the RUN is enforcing changed (a turn boundary took the switch, or the run
+      // just started): repaint the pill from them — this is what keeps it from claiming a mode
+      // the current turn does not enforce, and what clears the pending mark when the click lands.
+      applyRunPolicy({ streaming: true, runMode: msg.mode, runParallel: msg.parallel });
+      break;
+    }
     case "loopIntervention": {
       // The loop guard broke a degenerate loop and the run CONTINUES: settle the
       // interrupted segment and show an amber notice (not a red error).
@@ -7541,17 +7584,24 @@ window.addEventListener("message", (e) => {
       // The host said NO to something the panel had already painted optimistically (the user
       // bubble and its "Working…" bar). Undo the paint, then say why in the TRANSCRIPT — the
       // surface the user is looking at — instead of a dialog on top of it.
-      flushStreamingMd();
-      endTurn();
-      hideWorking();
-      resetStreamState();
-      optimisticUserEl?.remove();
-      optimisticUserEl = null;
-      syncLedger(); // the bubble left ABOVE and the reason lands below — not a hand
+      //
+      // The undo belongs to THAT paint and happens only when there is one. A refusal with nothing
+      // to take back (a mode the host will not store) can arrive while a run is LIVE — since the
+      // mode is free to click in a run without Parallel — and tearing the streaming state down
+      // there would kill the working bar of a session that is still working.
+      if (optimisticUserEl) {
+        flushStreamingMd();
+        endTurn();
+        hideWorking();
+        resetStreamState();
+        optimisticUserEl.remove();
+        optimisticUserEl = null;
+        syncLedger(); // the bubble left ABOVE and the reason lands below — not a hand
+        // The run never started: no "(empty response)" fallback if a `done` follows.
+        terminalShown = true;
+      }
       const whyEl = addMessage("assistant", "❌ " + (msg.reason || "The action was refused."));
       whyEl.classList.add("error");
-      // The run never started: no "(empty response)" fallback if a `done` follows.
-      terminalShown = true;
       focusPrompt();
       break;
     }
@@ -7602,6 +7652,12 @@ window.addEventListener("message", (e) => {
       // would start a NEW bubble mid-word. The host sends its live text along; put
       // it back before anything else touches the transcript.
       restoreLiveStream(msg);
+      // …and the policies it streams under, for the same reason: the pill is rebuilt from
+      // nothing, and the choice on screen is not what the run is enforcing.
+      applyRunPolicy(
+        { streaming: !!msg.streaming, runMode: msg.runMode, runParallel: msg.runParallel },
+        { reset: true },
+      );
       // A refresh (e.g. after a ✂ cut) rebuilds the transcript: return the caret
       // to the prompt so the user can keep typing from the clean point.
       if (Array.isArray(msg.skills)) renderSkills(msg.skills);
@@ -7862,8 +7918,11 @@ window.addEventListener("message", (e) => {
       if (msg.compacting) ensureCompactionBubble();
       setStreaming(!!msg.streaming);
       // …and the run we are now following has ITS OWN policies: a marker taken for the
-      // previous session would be a lie about this one (see resetPolicySnapshot).
-      resetPolicySnapshot();
+      // previous session would be a lie about this one (see applyRunPolicy).
+      applyRunPolicy(
+        { streaming: !!msg.streaming, runMode: msg.config?.runMode, runParallel: msg.config?.runParallel },
+        { reset: true },
+      );
       pending.render((msg.pending as PendingViewItem[]) || []);
       // Opening/switching a session always lands the caret in the prompt, so
       // the user can type immediately.
@@ -7916,6 +7975,15 @@ window.addEventListener("message", (e) => {
       if (msg.config && typeof msg.config.parallel === "boolean") {
         applyParallel(msg.config.parallel);
       }
+      // The pill keeps telling the truth while the run works: the host says which policies the RUN
+      // is using, and the config push is its answer to a click (accepted → the choice it carries;
+      // refused → the `denied` below). Without this the panel would paint a mode over a run that
+      // is still enforcing the old one.
+      applyRunPolicy({
+        streaming: streamingActive,
+        runMode: msg.config?.runMode,
+        runParallel: msg.config?.runParallel,
+      });
       renderContextWindow(msg.config || {});
       renderOutputTokens(msg.config || {});
       renderSamplerControl(msg.config || {});
@@ -8040,8 +8108,16 @@ const LOCKS: readonly LockRule[] = [
     lock: whenActive,
     tip: (_s, locked) => (locked ? "locked.mcp" : "mcp.configure"),
   },
-  // ── a run is born with its mode and its Parallel setting (see Agent.runMode) ──
-  { el: modeBtn, lock: whenActive },
+  // ── a run is born with its Parallel setting, and keeps its mode for as long as that setting
+  //    makes a switch unsafe (see Agent.turnMode / Agent.runDelegation) ──
+  // Parallel is ALWAYS locked by a run: it is frozen to the last tool result, and freeing it would
+  // offer a switch that half the run could never take. The MODE is locked only when the run can be
+  // broken by the switch — with Parallel OFF the run re-reads the mode at every turn boundary, so
+  // the click lands on the next turn and the pill says so; with Parallel ON there is a sub-agent in
+  // flight whose contract would stop being true, so the click can only land on the NEXT run.
+  // `parallelOn` is the fallback for the very first lock (setStreaming(true) applies the table
+  // before the snapshot is read): at the instant a run starts, the choice IS what the run uses.
+  { el: modeBtn, lock: (s) => s.activeBusy && (runParallelAtStart ?? parallelOn) },
   { el: parallelBtn, lock: whenActive },
   // ── compaction ──
   { el: compactBtn, lock: whenActive },

@@ -3246,6 +3246,46 @@ describe("ChatViewProvider", () => {
     expect(Array.isArray(refresh.skills)).toBe(true);
   });
 
+  it("a mid-run refresh carries the policies the RUN is enforcing — the rebuilt panel paints its pill from these", async () => {
+    // A panel rebuilt mid-run (a reopened tab, a switch back, a reload) has no memory of the run it
+    // is joining: it reads `streaming`, and the two policies ride along WITH it because that is the
+    // fact they qualify. Without them the pill falls back to the choice on screen and says "Build"
+    // over a turn that can only read — the same lie the tooltip mechanism exists to kill, in the
+    // one path where no status message ever arrives to correct it. (The mutation run found the
+    // spread surviving: a refresh that omitted them was indistinguishable from a correct one.)
+    const { registry, provider } = buildHarness();
+    resolveWith(provider);
+    await provider.createNew(); // s1 (active)
+    const rt = registry.get("s1")!;
+    rt.history.replace([{ role: "user", content: "q1", timestamp: 1 }]);
+    // A run in flight, in Analyze, orchestrating: the two getters read what the turn is enforcing.
+    Object.defineProperty(rt.agent, "streaming", { value: true, configurable: true });
+    Object.defineProperty(rt.agent, "runMode", { value: "analyze", configurable: true });
+    Object.defineProperty(rt.agent, "runParallel", { value: true, configurable: true });
+
+    // The payload builder itself: every mid-run rebuild (a compaction, a reopened tab) goes through
+    // it, and the run's own guards make the CUT below impossible while it streams — which is why
+    // the assertion is here and not behind a handler.
+    (provider as unknown as { refreshTranscript: (rt: unknown, withSkills?: boolean) => void }).refreshTranscript(rt);
+
+    const post = (): Record<string, unknown> => {
+      const sent = (
+        provider as unknown as { view: { webview: { postMessage: { mock: { calls: unknown[][] } } } } }
+      ).view.webview.postMessage.mock.calls.map((c) => c[0] as Record<string, unknown>);
+      return sent[sent.length - 1];
+    };
+    expect(post()).toMatchObject({ type: "refresh", streaming: true, runMode: "analyze", runParallel: true });
+
+    // Off the clock the two fields are ABSENT, not defaulted: a panel that reads `runParallel: false`
+    // as a fact about a run that does not exist would pin a pill nothing is holding. Absent means
+    // "no run to describe", which is the only honest answer and the one the fallback is written for.
+    Object.defineProperty(rt.agent, "streaming", { value: false, configurable: true });
+    (provider as unknown as { refreshTranscript: (rt: unknown, withSkills?: boolean) => void }).refreshTranscript(rt);
+    expect(post()).toMatchObject({ type: "refresh" });
+    expect(post()).not.toHaveProperty("runMode");
+    expect(post()).not.toHaveProperty("runParallel");
+  });
+
   it("truncateAt recomputes AND persists the context tokens from the KEPT messages", async () => {
     const { store, registry, provider } = buildHarness();
     const { handler } = resolveWith(provider);

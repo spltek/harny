@@ -38,3 +38,16 @@ export function untrustedBuildNote(): string {
     "available immediately."
   );
 }
+
+/**
+ * The refusal for a mode change that arrived with no session to change: the panel paints the click
+ * before the host answers (it must feel immediate), so a switch that raced a tab close has already
+ * repainted the pill by the time the host sees it. Silence there leaves the paint standing; this is
+ * the sentence that takes it back.
+ */
+export function noSessionNote(): string {
+  return (
+    "The mode was not changed: no session is active any more (the tab was closed or switched " +
+    "while the click was in flight). Open a session and pick the mode again."
+  );
+}

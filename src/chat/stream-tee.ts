@@ -91,6 +91,13 @@ export class StreamTee {
               isError: event.toolResult.isError,
             });
           break;
+        case "run_policy":
+          // The mode/Parallel the run is ACTUALLY using. The panel paints the pill from these,
+          // not from the choice on screen (see Agent.runMode): a switch made mid-run is accepted
+          // immediately but lands at a turn boundary, and without this the pill would claim the
+          // new mode over a turn that is still enforcing the old one.
+          if (active) post({ type: "runPolicy", mode: event.mode, parallel: event.parallel });
+          break;
         case "preview_ready":
           // Analyze prepared changes that are NOT applied: a static note in the
           // transcript, plus a ONE-SHOT host prompt to switch to Build.

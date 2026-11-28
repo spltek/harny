@@ -1,6 +1,7 @@
 import type { ToolCall } from "../tools/tool";
 import type { Usage } from "../llm/types";
 import type { MessageAttachment, MessageMeta } from "../history/types";
+import type { ChatMode } from "../tools/mode-policy";
 
 /** A change the model prepared as a preview in Analyze mode: it was validated
  * (the diff computed) but NOT written to disk. Carries enough to tell the user
@@ -62,4 +63,9 @@ export type AgentEvent =
   /** Analyze finished with prepared changes that are NOT applied: the UI
    * shows a highlighted "Switch to Build" call to action. */
   | { type: "preview_ready" }
+  /** The policies the run is ACTUALLY using (see Agent.runMode / Agent.runParallel): posted when
+   * the run starts and whenever a turn boundary adopts a mode switch, so the panel can paint the
+   * mode pill from the truth instead of from the choice on screen — which is what let the pill
+   * read "Build" over a turn that could only read. */
+  | { type: "run_policy"; mode: ChatMode; parallel: boolean }
   | { type: "raw_chunk"; chunk: string; kind: "text" | "thinking" | "tool_start" | "tool_args" | "tool_end" };
