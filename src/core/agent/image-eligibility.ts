@@ -1,3 +1,4 @@
+import { assetPaths } from "../history/asset-paths";
 import type { ChatMessage } from "../history/types";
 
 /**
@@ -35,6 +36,15 @@ export interface ImageEligibilityOptions {
   capability: VisionCapability;
   /** The model the request goes to, quoted in the note so the reason is not a mystery. */
   model?: string;
+  /**
+   * Turns a PASTED image (bytes that never had a path) into a file, so a withheld one leaves an
+   * ADDRESS behind instead of telling the model to ask the user to attach it again.
+   *
+   * INJECTED, not imported: this module derives and decides, it does not write. A caller with no
+   * scratch directory simply passes nothing, and the note falls back to naming the transcript as
+   * the only place the bytes still live.
+   */
+  materialize?: (dataUri: string) => string | undefined;
 }
 
 /** How many file paths a note lists before it stops: the note is a signpost, not an inventory. */
@@ -105,44 +115,37 @@ export function withImageEligibility(
     if (reason === "text-only") withheld.textOnly++;
     else withheld.earlierTurn++;
     if (!out) out = [...messages];
-    const note = withheldNote(m, reason, opts.model);
+    const note = withheldNote(m, reason, opts);
     out[i] = { ...m, images: undefined, content: m.content ? `${m.content}\n\n${note}` : note };
   });
   return { messages: out ?? messages, withheld };
 }
 
 /** The note a withheld image leaves behind: how many, WHY, and where the file is. */
-function withheldNote(m: ChatMessage, reason: ImageWithheldReason, model: string | undefined): string {
+function withheldNote(m: ChatMessage, reason: ImageWithheldReason, opts: ImageEligibilityOptions): string {
   const n = m.images?.length ?? 0;
   const noun = n === 1 ? "image" : "images";
-  const files = imagePaths(m);
+  const files = assetPaths(m, opts.materialize);
   const provenance =
     files.length === 0
       ? "the transcript keeps them, but no file path was recorded"
       : `the transcript keeps the file${files.length === 1 ? "" : "s"} ${listPaths(files)}`;
   if (reason === "text-only") {
     return (
-      `[${n} ${noun} NOT sent — model "${model ?? "unknown"}" declares no image input (text-only); ` +
+      `[${n} ${noun} NOT sent — model "${opts.model ?? "unknown"}" declares no image input (text-only); ` +
       `${provenance}. Switch to a vision model to have them seen, or read the file if it is a document]`
     );
   }
+  // "Ask the user again" is the LAST resort: a materialized paste HAS an address, and suggesting a
+  // re-attach to a model that can Read the file is telling it to give up on a capability it has.
+  const reattach = files.length === 0 ? ", or ask the user to re-attach it" : "";
   return (
     `[${n} ${noun} NOT sent — attached in an EARLIER turn, and only the current turn's images travel; ` +
-    `${provenance}. Read one if that context still matters, or ask the user to re-attach it]`
+    `${provenance}. Read one if that context still matters${reattach}]`
   );
 }
 
-/**
- * The files a message's images live in. Image attachments when the metadata says which is which,
- * EVERY attachment otherwise: a message written before `isImage` existed must not lose its
- * provenance over a missing flag.
- */
-function imagePaths(m: ChatMessage): string[] {
-  const all = (m.attachments ?? []).filter((a) => typeof a.path === "string" && a.path !== "");
-  const images = all.filter((a) => a.isImage === true);
-  return (images.length > 0 ? images : all).map((a) => a.path);
-}
-
+/** The paths a note can afford to print: a signpost, not an inventory (`MAX_LISTED_FILES`). */
 function listPaths(files: string[]): string {
   const shown = files.slice(0, MAX_LISTED_FILES);
   const rest = files.length - shown.length;

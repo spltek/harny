@@ -1,4 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
+import { rmSync } from "node:fs";
+import { materializePasted } from "../tools/scratch";
 import {
   Compactor,
   DEFAULT_COMPACTION,
@@ -190,6 +192,66 @@ describe("serializeConversation — the summarizer's view of the span", () => {
     expect(text).toContain("[Tool call]: Write src/gen.ts (80 lines)");
     // The payload would have been 560 chars of a file the span does not need.
     expect(text).not.toContain("SECRET");
+  });
+
+  it("hands the summarizer the ADDRESS of what a user message attached", () => {
+    const msgs: ChatMessage[] = [
+      {
+        role: "user",
+        content: "what is wrong in this screenshot?",
+        timestamp: 1,
+        attachments: [{ name: "shot.png", path: "/tmp/shot.png", size: 10, isImage: true }],
+      },
+    ];
+
+    // A path is the one fact a compression can drop without the text revealing its absence.
+    expect(serializeConversation(msgs)).toBe("[User]: what is wrong in this screenshot?\n[Files]: /tmp/shot.png");
+  });
+
+  it("names EVERY address, comma-separated: the second file is as lost as the first", () => {
+    const msgs: ChatMessage[] = [
+      {
+        role: "user",
+        content: "compare these",
+        timestamp: 1,
+        attachments: [
+          { name: "a.png", path: "/tmp/a.png", size: 10, isImage: true },
+          { name: "b.png", path: "/tmp/b.png", size: 10, isImage: true },
+        ],
+      },
+    ];
+
+    expect(serializeConversation(msgs)).toBe("[User]: compare these\n[Files]: /tmp/a.png, /tmp/b.png");
+  });
+
+  it("never invents an address for a PASTED image that has no copy", () => {
+    const msgs: ChatMessage[] = [
+      { role: "user", content: "look", timestamp: 1, images: ["data:image/png;base64,AAAA"] },
+    ];
+
+    // The bytes live in the transcript and nowhere else: a path here would fail the read that the
+    // summary invited.
+    expect(serializeConversation(msgs, 2000, () => undefined)).toBe("[User]: look");
+    // …and when the copy exists, the address rides along on its own line.
+    expect(serializeConversation(msgs, 2000, () => "/tmp/harny-501/pasted-0123456789abcdef.png")).toBe(
+      "[User]: look\n[Files]: /tmp/harny-501/pasted-0123456789abcdef.png",
+    );
+  });
+
+  it("defaults to the real scratch directory: the wiring nobody passes explicitly", () => {
+    // The compactor and the note both call `serializeConversation` / `pastedAssetPath` without a
+    // root. If that default ever goes missing, a pasted image's address silently disappears from
+    // the summary — the one failure this whole change exists to prevent.
+    const bytes = Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.from([0, 0, 0, 13])]);
+    const uri = `data:image/png;base64,${bytes.toString("base64")}`;
+    const path = materializePasted(uri)!;
+    try {
+      expect(serializeConversation([{ role: "user", content: "look", timestamp: 1, images: [uri] }])).toBe(
+        `[User]: look\n[Files]: ${path}`,
+      );
+    } finally {
+      rmSync(path, { force: true });
+    }
   });
 
   it("leaves an assistant turn with no calls exactly as it was", () => {

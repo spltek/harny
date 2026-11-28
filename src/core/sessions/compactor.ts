@@ -1,7 +1,9 @@
 import type { ChatMessage } from "../history/types";
+import { assetPaths } from "../history/asset-paths";
 import { checkpointStart, turnEnd, turnStart } from "../history/conversation-validity";
 import type { HarnyConfig } from "../config/types";
 import type { LLMProviderFactory } from "../llm/types";
+import { pastedAssetPath } from "../tools/scratch";
 import { describeToolCall } from "../tools/tool-call-text";
 
 export interface CompactionSettings {
@@ -89,8 +91,16 @@ export function shouldCompact(contextTokens: number, contextWindow: number, sett
   return contextTokens > (contextWindow * pct) / 100;
 }
 
-/** Serialize messages to plain text for the summarizer (tool results truncated). */
-export function serializeConversation(messages: ChatMessage[], toolResultLimit = 2000): string {
+/** Serialize messages to plain text for the summarizer (tool results truncated).
+ *
+ * `resolvePaste` answers where a PASTED attachment's copy is, and defaults to the real scratch
+ * directory. It is a parameter — not an import — so this stays a function of the messages it is
+ * given: the same span always renders the same text, which is what makes its token estimate true. */
+export function serializeConversation(
+  messages: ChatMessage[],
+  toolResultLimit = 2000,
+  resolvePaste: (dataUri: string) => string | undefined = pastedAssetPath,
+): string {
   return messages
     .filter((m) => m.role !== "system" && !m.uiOnly)
     .flatMap((m) => {
@@ -112,9 +122,27 @@ export function serializeConversation(messages: ChatMessage[], toolResultLimit =
             : m.content;
         return [`[Tool result]: ${out}`];
       }
-      return [`[User]: ${m.content}`];
+      return [`[User]: ${m.content}`, ...filesLine(m, resolvePaste)];
     })
     .join("\n");
+}
+
+/**
+ * The ADDRESSES of what a user message attached, as one extra line for the summarizer.
+ *
+ * A path is the one fact a compression can drop without the next turns noticing: unlike a lost
+ * decision, its absence is not visible in the text. So the span hands it over in a form the summary
+ * can quote verbatim, and the prompt asks for exactly that. Nothing structural is kept beside the
+ * checkpoint — if the summary loses it, it is lost, and that is the accepted cost of not carrying
+ * an inventory that would grow for the length of the session.
+ *
+ * `pastedAssetPath` never writes: the copy a PASTED image needs was created when its pixels left
+ * their turn, which necessarily happened before this span could be summarized. A path to a file
+ * that is not there is worse than no path, so it is left out rather than invented.
+ */
+function filesLine(m: ChatMessage, resolvePaste: (dataUri: string) => string | undefined): string[] {
+  const files = assetPaths(m, resolvePaste);
+  return files.length > 0 ? [`[Files]: ${files.join(", ")}`] : [];
 }
 
 /** Index of the LAST assistant message carrying real usage within [from, to). */
@@ -625,6 +653,7 @@ Write the MINIMUM that does that, as SCHEMATIC LISTS — never prose:
 - scale the LENGTH to the COMPLEXITY of the work: a simple task gets a handful of bullets, a long one more — never padding, never a template filled for its own sake;
 - OMIT anything the transcript AFTER this span already shows, and anything re-derivable by reading the code;
 - KEEP exact names, paths, numbers, commands and constraints: those are the facts nothing else carries;
+- A "[Files]" line under a message lists what that message ATTACHED — screenshots, documents — and where each one is. A path is a POINTER: nothing in the work reconstructs it, unlike a decision you can restate. So carry into ## Facts the ones the work still refers to (the picture a conclusion came from, the document a constraint came from) VERBATIM, character for character: never abbreviate, never invent or repair one, and drop the ones nothing points at any more;
 - "[Tool call]" lines name each tool with its target and size, and the "[Tool result]" lines are that call's OUTPUT: a file WRITTEN or DELETED is a fact about the work, so ## Done names it ("Wrote src/x.ts") — never just "changed a file".
 
 Reply with EXACTLY TWO blocks separated by a line containing only "---" (three dashes):

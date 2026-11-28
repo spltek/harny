@@ -17,6 +17,7 @@ import { estimateTokens } from "../sessions/compactor";
 import { visionCapability, withImageEligibility } from "./image-eligibility";
 import { IMAGE_TOKENS, withToolImagePixels, type ImageFacts } from "./tool-images";
 import { resolvePath } from "../tools/path-utils";
+import { materializePasted } from "../tools/scratch";
 import type { LLMProviderFactory, LLMMessage, Usage } from "../llm/types";
 import type { Tool, ToolCall, ToolRegistry, ToolResult } from "../tools";
 import { DEFAULT_ANALYZE_POLICY, type AnalyzePolicy } from "../tools/tool";
@@ -928,6 +929,11 @@ export class Agent implements ChatController {
     const eligible = withImageEligibility(kept, {
       capability: visionCapability(cfg.modelModalities, cfg.model),
       model: cfg.model,
+      // A PASTE has no path, so a withheld one would leave behind nothing but "ask the user again".
+      // It is materialised HERE — the moment its pixels leave the turn — under a name derived from
+      // its bytes, which is why nothing has to be stored: the note below prints an address that any
+      // later request recomputes, and that comes back if the OS deleted the copy.
+      materialize: materializePasted,
     });
     const { earlierTurn, textOnly } = eligible.withheld;
     if (earlierTurn + textOnly > 0) {

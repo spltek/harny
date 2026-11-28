@@ -1,6 +1,8 @@
 import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { BINARY_SAMPLE_BYTES, classifyContent } from "./binary";
 import { formatSize } from "./path-utils";
 
 /**
@@ -117,6 +119,67 @@ export function saveScratch(root: string | undefined, name: string, bytes: Buffe
   } catch {
     return undefined;
   }
+}
+
+/**
+ * The ADDRESS of a PASTED attachment: derived from its bytes, stored nowhere.
+ *
+ * This is the whole trick, and the reason a paste needs no field to keep. A pasted image has no
+ * path, so the only thing that can address it is the content itself: the same bytes always
+ * compute the same name, which makes "where is it" arithmetic instead of a column — and a copy the
+ * OS deleted comes back by recomputing it from the message that still holds the bytes.
+ */
+export function contentName(bytes: Buffer, format: string | undefined): string {
+  return `pasted-${createHash("sha256").update(bytes).digest("hex").slice(0, 16)}${extensionFor(format)}`;
+}
+
+/** `data:<mime>;base64,<payload>` → bytes — or `undefined` for anything else: a URI that cannot be
+ * decoded is not worth a guess, and the caller says the address is missing rather than inventing
+ * one. */
+export function decodeDataUri(uri: string): Buffer | undefined {
+  const m = /^data:[^;,]*;base64,([\s\S]+)$/.exec(uri.trim());
+  if (!m) return undefined;
+  try {
+    const bytes = Buffer.from(m[1], "base64");
+    return bytes.length > 0 ? bytes : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Write content-addressed bytes. An EXISTING file with that name already holds the same bytes —
+ * the name IS the digest — so it is returned untouched instead of being given a `-2`, which is what
+ * {@link saveScratch} must do for names that are only labels. */
+export function saveScratchExact(root: string | undefined, name: string, bytes: Buffer): string | undefined {
+  if (!root) return undefined;
+  const path = join(root, name);
+  return existsSync(path) ? path : saveScratch(root, name, bytes);
+}
+
+/** The file a PASTED attachment lives in, written ON DEMAND — or `undefined` when the bytes cannot
+ * be decoded or there is nowhere to write.
+ *
+ * Called where the pixels LEAVE the context (an image withdrawn from the turn, the span a
+ * summarizer is about to replace), never while they are still being sent: an image that lives its
+ * own turn produces no file at all, and that is the common case. */
+export function materializePasted(dataUri: string, root: string = scratchRoot()): string | undefined {
+  const bytes = decodeDataUri(dataUri);
+  if (!bytes) return undefined;
+  const kind = classifyContent(bytes.subarray(0, BINARY_SAMPLE_BYTES));
+  return saveScratchExact(root, contentName(bytes, kind.format), bytes);
+}
+
+/** The same address WITHOUT writing: `undefined` when the copy is not on disk right now.
+ *
+ * For a caller that only has to MENTION an address it did not create — the span a summarizer
+ * reads, whose pasted images were materialised when they left their turn. A path invented for a
+ * file that is not there is a lie the model pays for with a failed read. */
+export function pastedAssetPath(dataUri: string, root: string = scratchRoot()): string | undefined {
+  const bytes = decodeDataUri(dataUri);
+  if (!bytes) return undefined;
+  const kind = classifyContent(bytes.subarray(0, BINARY_SAMPLE_BYTES));
+  const path = join(root, contentName(bytes, kind.format));
+  return existsSync(path) ? path : undefined;
 }
 
 /**
