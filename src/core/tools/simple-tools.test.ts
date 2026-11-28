@@ -205,7 +205,7 @@ describe("WebFetchTool — bodies that are not text", () => {
     const result = await tool.execute({ url: "https://example.com/x.png" });
 
     expect(result.content).toContain("Binary body (PNG)");
-    expect(result.content).toContain("could not be saved");
+    expect(result.content).toContain("not on disk");
     expect(result.isError).toBe(false);
   });
 

@@ -19,6 +19,12 @@ export interface CommandResult {
   stderrBytes?: number;
   /** Bytes thrown away past the cap. Reported so a truncated dump is never silent. */
   droppedBytes?: number;
+  /** The RAW bytes of a stream that is NOT text, so the caller can materialise them (a scratch file)
+   * instead of only declaring them: a command's output exists in this process and nowhere else, and
+   * a declaration the model cannot look at is a dead end the model has to work around. Absent for
+   * text, where `stdout` already IS the bytes. */
+  stdoutRaw?: Buffer;
+  stderrRaw?: Buffer;
 }
 
 interface CommandRunOptions {
@@ -84,6 +90,8 @@ export class NodeCommandRunner implements CommandRunner {
           timedOut,
           ...(stdout.kind ? { stdoutKind: stdout.kind } : {}),
           ...(stderr.kind ? { stderrKind: stderr.kind } : {}),
+          ...(stdout.raw ? { stdoutRaw: stdout.raw } : {}),
+          ...(stderr.raw ? { stderrRaw: stderr.raw } : {}),
           ...(out.total > 0 ? { stdoutBytes: out.total } : {}),
           ...(err.total > 0 ? { stderrBytes: err.total } : {}),
           ...(dropped > 0 ? { droppedBytes: dropped } : {}),
@@ -150,14 +158,15 @@ class StreamBuffer {
   }
 }
 
-/** Decode one stream for the caller: never a binary one, and never lossily. */
-function renderStream(buffer: StreamBuffer): { text: string; kind?: ContentType } {
+/** Decode one stream for the caller: never a binary one, and never lossily. A binary stream keeps
+ * its BYTES (`raw`) so the tool can write them somewhere the model can look at. */
+function renderStream(buffer: StreamBuffer): { text: string; kind?: ContentType; raw?: Buffer } {
   const bytes = buffer.bytes();
   if (bytes.length === 0) return { text: "" };
   const head = bytes.length > BINARY_SAMPLE_BYTES ? bytes.subarray(0, BINARY_SAMPLE_BYTES) : bytes;
   const kind = classifyContent(head);
   // A binary stream is NOT decoded: the caller declares WHAT it is and how to read it. Pasting
   // it as text would spend the context on characters the model cannot interpret anyway.
-  if (kind.kind !== "text") return { text: "", kind };
+  if (kind.kind !== "text") return { text: "", kind, raw: bytes };
   return { text: decodeText(bytes) };
 }

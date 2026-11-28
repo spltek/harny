@@ -26,11 +26,12 @@ export interface DefaultToolsDeps {
   cwd: () => string;
   /** Agent Skills registry (discovery + activation via the Skill tool). */
   skills: SkillRegistry;
-  /** Override for where a tool materialises a NON-TEXT body it fetched. Defaults to `<tmpdir>/harny`
-   * — the OS's scratch space, because a fetched body is a CACHE of something the URL still produces:
-   * Harny does not own it and does not keep a folder for it. Absent (`undefined` as the value, not
-   * the argument) → such a body is declared and dropped. */
-  downloadsRoot?: () => string | undefined;
+  /** Override for where a NON-TEXT body is materialised (a fetched page, a command's stdout).
+   * Defaults to the OS's scratch directory — `<tmpdir>/harny-<uid>`, see `scratch.ts` — because such
+   * bytes exist NOWHERE else and are a cache of something reproducible: Harny does not own them and
+   * keeps no folder for them in its own home. `undefined` as the value → they are declared and
+   * dropped. */
+  scratch?: () => string | undefined;
 }
 
 /** Builds the standard set of tools with injected dependencies. */
@@ -42,12 +43,12 @@ export function createDefaultTools(deps: DefaultToolsDeps): Tool[] {
     new StrReplaceTool(deps.fs, deps.cwd),
     new EditTool(deps.fs, deps.cwd),
     new DeleteTool(deps.fs, deps.cwd),
-    new ShellTool(deps.runner, deps.cwd),
+    new ShellTool(deps.runner, deps.cwd, deps.scratch),
     new GrepTool(deps.fs, deps.cwd),
     new GlobTool(deps.fs, deps.cwd),
     new SkillTool(deps.skills),
     new WebSearchTool(deps.http),
-    new WebFetchTool(deps.http, deps.downloadsRoot),
+    new WebFetchTool(deps.http, deps.scratch),
     new ReadLintsTool(deps.diagnostics, deps.cwd),
   ];
 }

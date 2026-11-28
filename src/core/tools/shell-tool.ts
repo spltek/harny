@@ -2,6 +2,7 @@ import type { CommandRunner } from "./command-runner";
 import { ANALYZE_BLOCKED_SHELL_MESSAGE, SHELL_READ_ONLY_NOTE, isSafeReadCommand } from "./mode-policy";
 import { safeSlice, toolOutputCapChars, truncationNote } from "./output-budget";
 import { formatSize, resolvePath } from "./path-utils";
+import { MAX_SCRATCH_BYTES, notSavedLines, saveScratch, scratchLines, scratchName, scratchRoot } from "./scratch";
 import type { ContentType } from "./binary";
 import type { Tool, ToolContext, ToolDefinition, ToolResult } from "./tool";
 
@@ -45,18 +46,6 @@ function collapseIdenticalRuns(text: string): string {
   return out.join("\n");
 }
 
-/** A stream that is not text is DECLARED, never pasted: the model cannot read bytes, and a few
- * MB of pseudo-text would cost a whole context for zero information. The note names the format
- * and the size, and hands over the lossless way to look — the model keeps the decision of HOW to
- * look, the code keeps the decision of what travels. */
-function binaryNote(kind: ContentType, bytes: number): string {
-  return (
-    `⚠️ Binary output (${kind.format ?? "unrecognised format"}), ${formatSize(bytes)} — not displayed.\n` +
-    "Look at it as text with a projection: `xxd -l 256 <file>`, `strings -a <file>`, " +
-    "`od -A x -t x1z <file>`, `file <file>`, or `base64 <file>` for a lossless copy."
-  );
-}
-
 /** Bytes the runner threw away past the cap: a truncated dump must never be silent (an offset
  * computed from a cut hexdump is a wrong answer nobody can notice). */
 function droppedNote(droppedBytes: number | undefined): string {
@@ -67,10 +56,11 @@ function droppedNote(droppedBytes: number | undefined): string {
   );
 }
 
-/** One stream as the model sees it: a text body (dump-safe, capped, cut between characters) or a
- * declaration of what the bytes ARE. */
-function streamText(text: string, kind: ContentType | undefined, bytes: number | undefined, cap: number): string {
-  if (kind) return binaryNote(kind, bytes ?? 0);
+/** A stream that is not text is DECLARED, never pasted — and SAVED when its bytes exist nowhere
+ * else. */
+
+/** One TEXT stream as the model sees it: capped, and cut between characters. */
+function textStream(text: string, cap: number): string {
   // Identical lines are collapsed only when the output is NOT a dump: in a dump the left column
   // is an offset, and "259 identical lines" is information the reader has to reconstruct.
   const body = looksLikeHexDump(text) ? text : collapseIdenticalRuns(text);
@@ -125,7 +115,48 @@ export class ShellTool implements Tool {
   constructor(
     private runner: CommandRunner,
     private cwd: () => string,
+    /** Override for where a binary stream is materialised; defaults to the OS's scratch directory
+     * (see `scratch.ts`). A command's stdout lives in this process and NOWHERE else, so it is the
+     * one case where "the bytes exist only for a moment" ends in a file — the same place, and with
+     * the same note, as a body WebFetch pulled. `undefined` as the VALUE → declared and dropped. */
+    private scratch: () => string | undefined = scratchRoot,
   ) {}
+
+  /** One stream as the model sees it: a text body, or a declaration of what the bytes ARE. */
+  private streamText(
+    text: string,
+    kind: ContentType | undefined,
+    bytes: number | undefined,
+    cap: number,
+    raw?: Buffer,
+  ): string {
+    return kind ? this.declareBinary(kind, bytes ?? 0, raw) : textStream(text, cap);
+  }
+
+  /** Declare a non-text stream. The note names the format and the size, hands over the lossless way
+   * to look, and — when the bytes are still in hand — says where they were kept. Neither the model
+   * nor the code has to guess: what travels is decided here, HOW to look stays the model's call. */
+  private declareBinary(kind: ContentType, bytes: number, raw?: Buffer): string {
+    const lines = [`⚠️ Binary output (${kind.format ?? "unrecognised format"}), ${formatSize(bytes)} — not displayed.`];
+    const available = raw?.length ?? 0;
+    const kept = Math.min(available, MAX_SCRATCH_BYTES);
+    const saved =
+      raw && kept > 0
+        ? saveScratch(this.scratch(), scratchName(["output"], kind.format), raw.subarray(0, kept))
+        : undefined;
+    if (saved) {
+      // "run the command again" is the honest recovery: there is no URL to refetch.
+      lines.push(...scratchLines(saved, { again: "run the command again", truncatedBytes: bytes > kept ? kept : 0 }));
+    } else {
+      lines.push(
+        ...notSavedLines(
+          "pipe it into a file and project that — `cmd > /tmp/x.bin && xxd -l 256 /tmp/x.bin` " +
+            "(`strings -a`, `od -A x -t x1z`, `base64` read it the same way) — or narrow the command with `head`/`grep`.",
+        ),
+      );
+    }
+    return lines.join("\n");
+  }
 
   async execute(args: Record<string, unknown>, ctx?: ToolContext): Promise<ToolResult> {
     const command = args.command as string | undefined;
@@ -166,8 +197,8 @@ export class ShellTool implements Tool {
       // message cannot grow to twice the cap. Both halves say when they were cut.
       const half = Math.max(1_000, Math.floor(cap / 2));
       const body = [`Command exited with code ${result.code}`];
-      const out = streamText(result.stdout, result.stdoutKind, result.stdoutBytes, half);
-      const err = streamText(result.stderr.trim(), result.stderrKind, result.stderrBytes, half);
+      const out = this.streamText(result.stdout, result.stdoutKind, result.stdoutBytes, half, result.stdoutRaw);
+      const err = this.streamText(result.stderr.trim(), result.stderrKind, result.stderrBytes, half, result.stderrRaw);
       if (out) body.push(`STDOUT:\n${out}`);
       if (err) body.push(`STDERR:\n${err}`);
       const dropped = droppedNote(result.droppedBytes);
@@ -179,8 +210,8 @@ export class ShellTool implements Tool {
     // the model must see them. stdout runs of identical lines are collapsed
     // BEFORE the cap so a flood cannot eat the whole budget.
     const parts = [
-      streamText(result.stdout, result.stdoutKind, result.stdoutBytes, cap),
-      streamText(result.stderr.trim(), result.stderrKind, result.stderrBytes, cap),
+      this.streamText(result.stdout, result.stdoutKind, result.stdoutBytes, cap, result.stdoutRaw),
+      this.streamText(result.stderr.trim(), result.stderrKind, result.stderrBytes, cap, result.stderrRaw),
     ].filter(Boolean);
     const dropped = droppedNote(result.droppedBytes);
     if (dropped) parts.push(dropped);

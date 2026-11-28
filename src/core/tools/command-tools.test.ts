@@ -1,8 +1,9 @@
 import { describe, it, expect } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CommandResult, CommandRunner } from "./command-runner";
+import { NodeCommandRunner } from "./command-runner";
 import { ShellTool } from "./shell-tool";
 import { safeSlice } from "./output-budget";
 import { GrepTool } from "./grep-tool";
@@ -207,11 +208,92 @@ describe("ShellTool — binary streams and byte fidelity", () => {
     expect(result.content).toContain("Binary output (PNG)");
     expect(result.content).toContain("4.2MB");
     expect(result.content).toContain("not displayed");
+    // No bytes in hand (the runner kept none): the note must not promise a file, and must hand over
+    // the ONE step that produces one instead of the `xxd -l 256 <file>` dead end.
+    expect(result.content).toContain("not on disk");
+    expect(result.content).toContain("cmd > /tmp/x.bin");
     // The next step is a PROJECTION the model chooses, not a guess by the code.
     expect(result.content).toContain("xxd -l");
     expect(result.content).toContain("strings -a");
     expect(result.content).toContain("base64");
     expect(result.content.length).toBeLessThan(400); // a note, not a payload
+  });
+
+  it("SAVES the bytes it has, so the projection has a path to read", async () => {
+    // A command's stdout exists in this process and NOWHERE else: the address is the only thing that
+    // makes the note useful, and it is built by the same code as WebFetch's (see scratch.ts).
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff]);
+    const dir = mkdtempSync(join(tmpdir(), "harny-shell-scratch-"));
+    const runner = fakeRunner([
+      {
+        stdout: "",
+        stderr: "",
+        code: 0,
+        timedOut: false,
+        stdoutKind: { kind: "binary", format: "PNG" },
+        stdoutBytes: png.length,
+        stdoutRaw: png,
+      },
+    ]);
+    const tool = new ShellTool(runner, cwd, () => dir);
+
+    const result = await tool.execute({ command: "cat shot.png" });
+
+    const saved = result.content.split("Saved to: ")[1].split("\n")[0];
+    expect(saved.startsWith(dir)).toBe(true);
+    expect(saved.endsWith(".png")).toBe(true); // the extension follows the CONTENT
+    expect(readFileSync(saved)).toEqual(png);
+    expect(result.content).toContain("temporary file");
+    expect(result.content).toContain("run the command again");
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("admits when it could only keep the first bytes of a truncated stream", async () => {
+    // `droppedBytes` past the capture cap: what is on disk is a PREFIX, and an offset read from it
+    // would be a wrong answer nobody can notice.
+    const raw = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0, 0, 0, 0]);
+    const dir = mkdtempSync(join(tmpdir(), "harny-shell-scratch-"));
+    const runner = fakeRunner([
+      {
+        stdout: "",
+        stderr: "",
+        code: 0,
+        timedOut: false,
+        stdoutKind: { kind: "binary", format: "ZIP" },
+        stdoutBytes: 40_000_000,
+        stdoutRaw: raw,
+        droppedBytes: 30_000_000,
+      },
+    ]);
+    const tool = new ShellTool(runner, cwd, () => dir);
+
+    const result = await tool.execute({ command: "cat big.zip" });
+
+    expect(result.content).toContain("Only the first 8B");
+    expect(result.content).toContain("never captured");
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("really lands the bytes on disk: the runner, the tool and the note agree", async () => {
+    // The two halves are tested apart (the runner keeps `stdoutRaw`, the tool saves it); this is the
+    // SEAM, and it spawns: a signature in a fake and a signature from a real process are not the
+    // same claim.
+    const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+    const dir = mkdtempSync(join(tmpdir(), "harny-shell-e2e-"));
+    const tool = new ShellTool(
+      new NodeCommandRunner(),
+      () => process.cwd(),
+      () => dir,
+    );
+
+    const result = await tool.execute({
+      command: `node -e "process.stdout.write(Buffer.from([137,80,78,71,13,10,26,10]))"`,
+    });
+
+    const saved = result.content.split("Saved to: ")[1].split("\n")[0];
+    expect(saved.startsWith(dir)).toBe(true);
+    expect(readFileSync(saved)).toEqual(png);
+    rmSync(dir, { recursive: true, force: true });
   });
 
   it("declares a binary STDERR too, and keeps the exit code and the text stream", async () => {

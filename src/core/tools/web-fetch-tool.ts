@@ -1,10 +1,8 @@
-import { mkdirSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import type { HttpClient, HttpResponse } from "../llm/http-client";
 import { BINARY_SAMPLE_BYTES, classifyContent, decodeText, type ContentType } from "./binary";
 import { safeSlice, toolOutputCapChars, truncationNote } from "./output-budget";
 import { formatSize } from "./path-utils";
+import { notSavedLines, saveScratch, scratchLines, scratchName, scratchRoot } from "./scratch";
 import { describeFetchError, normalizeUrl } from "./url-utils";
 import type { Tool, ToolContext, ToolDefinition, ToolResult } from "./tool";
 
@@ -16,29 +14,6 @@ const MAX_BODY_BYTES = 5 * 1024 * 1024;
 
 /** How many characters of a TEXT body go into the context; the model's budget can lower it. */
 const MAX_TEXT_CHARS = 10_000;
-
-/** Extension for a materialised binary body, from the CONTENT (never from the URL: a `.png` that
- * is really a Cloudflare challenge page is exactly the lie this avoids). */
-const EXT_BY_FORMAT: Readonly<Record<string, string>> = {
-  PNG: ".png",
-  JPEG: ".jpg",
-  GIF: ".gif",
-  WEBP: ".webp",
-  PDF: ".pdf",
-  ZIP: ".zip",
-  GZIP: ".tar.gz",
-  BZIP2: ".bz2",
-  XZ: ".xz",
-  ZSTD: ".zst",
-  "7Z": ".7z",
-  RAR: ".rar",
-  ELF: ".elf",
-  MACHO: ".macho",
-  WASM: ".wasm",
-  SQLITE: ".sqlite",
-  OLE2: ".ole2",
-  TAR: ".tar",
-};
 
 export class WebFetchTool implements Tool {
   readonly name = "WebFetch";
@@ -65,12 +40,11 @@ export class WebFetchTool implements Tool {
 
   constructor(
     private http: HttpClient,
-    /** Where a NON-TEXT body is materialised. The SYSTEM's scratch directory by default: a fetched
-     * body is a CACHE of something the URL can produce again, so `Harny` does not own it, does not
-     * sweep it, and does not keep a folder for it in its own home — the OS already has a timestamp,
-     * a size budget and a janitor for exactly this. Absent (or unwritable) → the body is DECLARED
-     * and dropped: never pasted, never silently ignored. */
-    private downloadsRoot: () => string | undefined = defaultDownloadRoot,
+    /** Override for where a NON-TEXT body is materialised; defaults to the OS's scratch directory
+     * (see `scratch.ts`). A fetched body is a CACHE of something the URL still produces, so Harny
+     * does not own it, does not sweep it and keeps no folder for it in its own home. `undefined` as
+     * the VALUE → the body is declared and dropped: never pasted, never silently ignored. */
+    private scratch: () => string | undefined = scratchRoot,
   ) {}
 
   async execute(args: Record<string, unknown>, ctx?: ToolContext): Promise<ToolResult> {
@@ -133,46 +107,19 @@ export class WebFetchTool implements Tool {
     const saved = this.saveBinary(bytes, kind, url);
     const lines = [`⚠️ Binary body (${what}), ${size} — not displayed.`];
     if (saved) {
-      lines.push(`Saved to: ${saved}`);
-      // TEMPORARY is part of the address: this file lives in the system's scratch space, so a path
-      // that stops resolving later is expected, not a bug to hunt. Saying it here is what keeps the
-      // model from reporting a mystery.
-      lines.push("This is a temporary file: the OS may delete it at any time — fetch again if it is gone.");
-      lines.push(
-        "Look at it with a projection: `file <path>`, `xxd -l 256 <path>`, `strings -a <path>`, " +
-          "`od -A x -t x1z <path>`, or `base64 <path>` for a lossless copy.",
-      );
+      // The address, its permanence and the projection come from ONE place (see scratch.ts), so the
+      // note the model reads is the same whichever tool wrote the bytes.
+      lines.push(...scratchLines(saved, { again: "fetch the URL again" }));
     } else {
-      lines.push(
-        "It could not be saved to disk, so there is nothing to read here: fetch a text representation instead.",
-      );
+      lines.push(...notSavedLines("fetch a text representation of it instead."));
     }
     return lines.join("\n");
   }
 
-  /** Write the body into the scratch directory, flat and unowned. Returns the path, or undefined
-   * when there is nowhere to write or the write fails: a full disk must not turn a fetch into a
-   * crash, and the fetch already told the model everything it needs to ask again. */
+  /** Write the body into the scratch directory, flat and unowned (see `scratch.ts`). */
   private saveBinary(bytes: Buffer, kind: ContentType, url: string): string | undefined {
-    const dir = this.downloadsRoot();
-    if (!dir) return undefined;
-    try {
-      // 0700/0600: a fetched body is private to this user. `/tmp` is world-readable by default on
-      // Linux, and "somebody else's pulled page" is not something to hand out.
-      mkdirSync(dir, { recursive: true, mode: 0o700 });
-      const path = join(dir, downloadName(url, kind));
-      writeFileSync(path, bytes, { mode: 0o600 });
-      return path;
-    } catch {
-      return undefined;
-    }
+    return saveScratch(this.scratch(), downloadName(url, kind), bytes);
   }
-}
-
-/** `<tmpdir>/harny`. One directory, no session in the name: the same URL is the same file, so two
- * sessions that fetched it share the copy, and there is no owner to attribute or to clean up. */
-function defaultDownloadRoot(): string {
-  return join(tmpdir(), "harny");
 }
 
 /** Read the body, but never more than `limit` bytes; past it the download is CANCELLED (a body
@@ -233,11 +180,6 @@ function renderText(text: string, contentType: string): string {
 /** A file name readable in a shell (so `xxd <path>` is easy to type) and unique enough: timestamp,
  * host, last path segment, and the extension of what the bytes ACTUALLY are. */
 export function downloadName(url: string, kind: ContentType, now: Date = new Date()): string {
-  const stamp = now
-    .toISOString()
-    .replace(/\.\d+Z$/, "")
-    .replace(/[-:]/g, "")
-    .replace("T", "-");
   let host = "download";
   let slug = "";
   try {
@@ -245,11 +187,9 @@ export function downloadName(url: string, kind: ContentType, now: Date = new Dat
     host = parsed.hostname.replace(/[^a-z0-9.-]/gi, "") || "download";
     slug = (parsed.pathname.split("/").filter(Boolean).pop() ?? "")
       .replace(/\.[a-z0-9]{1,5}$/i, "") // the URL's extension is a CLAIM, not a fact
-      .replace(/[^a-z0-9._-]/gi, "")
-      .slice(0, 40);
+      .replace(/[^a-z0-9._-]/gi, "");
   } catch {
     // An unparseable URL still gets a name: the bytes are the point.
   }
-  const ext = (kind.format && EXT_BY_FORMAT[kind.format]) || ".bin";
-  return [stamp, host, slug].filter(Boolean).join("-") + ext;
+  return scratchName([host, slug], kind.format, now);
 }

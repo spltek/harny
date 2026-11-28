@@ -77,6 +77,9 @@ describe("NodeCommandRunner", () => {
     expect(res.stdout).toBe("");
     expect(res.stdoutKind).toEqual({ kind: "image", format: "PNG", mime: "image/png" });
     expect(res.stdoutBytes).toBe(8);
+    // …and the BYTES travel, so the tool can write them where the model can look: declaring a stream
+    // nobody can reach is a dead end, not a disclosure.
+    expect(res.stdoutRaw).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
   });
 
   it("keeps a NUL-bearing stream out of the text channel", async () => {
@@ -95,6 +98,7 @@ describe("NodeCommandRunner", () => {
     });
 
     expect(res.stdoutKind).toBeUndefined(); // text, not binary
+    expect(res.stdoutRaw).toBeUndefined(); // text already IS its bytes: nothing was kept twice
     expect(res.stdout).toBe("café");
     expect(Buffer.from(res.stdout, "latin1")).toEqual(Buffer.from([99, 97, 102, 233])); // reversible
   });
