@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { HttpClient, HttpResponse } from "../llm/http-client";
-import { safePathSegment } from "../storage/home";
 import { BINARY_SAMPLE_BYTES, classifyContent, decodeText, type ContentType } from "./binary";
 import { safeSlice, toolOutputCapChars, truncationNote } from "./output-budget";
 import { formatSize } from "./path-utils";
@@ -65,11 +65,12 @@ export class WebFetchTool implements Tool {
 
   constructor(
     private http: HttpClient,
-    /** ROOT of the per-session download cache (`<home>/cache/downloads`). The tool appends the
-     * session id ITSELF, so the validation below cannot be skipped by a caller that forgets it.
-     * Absent (or unwritable) → the body is DECLARED and dropped: never pasted, never silently
-     * ignored. */
-    private downloadsRoot: () => string | undefined = () => undefined,
+    /** Where a NON-TEXT body is materialised. The SYSTEM's scratch directory by default: a fetched
+     * body is a CACHE of something the URL can produce again, so `Harny` does not own it, does not
+     * sweep it, and does not keep a folder for it in its own home — the OS already has a timestamp,
+     * a size budget and a janitor for exactly this. Absent (or unwritable) → the body is DECLARED
+     * and dropped: never pasted, never silently ignored. */
+    private downloadsRoot: () => string | undefined = defaultDownloadRoot,
   ) {}
 
   async execute(args: Record<string, unknown>, ctx?: ToolContext): Promise<ToolResult> {
@@ -108,7 +109,7 @@ export class WebFetchTool implements Tool {
         : "";
 
       if (kind.kind !== "text") {
-        const declared = this.declareBinary(kind, bytes, truncated, finalUrl, ctx);
+        const declared = this.declareBinary(kind, bytes, truncated, finalUrl);
         return { content: [where, "", declared].filter((line) => line !== "").join("\n"), isError: false };
       }
 
@@ -126,13 +127,17 @@ export class WebFetchTool implements Tool {
   /** A body nobody can read as text is DECLARED, and materialised so the model can look at it with
    * a projection (`xxd`, `strings`, `file`) — the same contract the Shell tool holds. Pasted as
    * text it would be megabytes of U+FFFD in the context and nothing to act on. */
-  private declareBinary(kind: ContentType, bytes: Buffer, truncated: boolean, url: string, ctx?: ToolContext): string {
+  private declareBinary(kind: ContentType, bytes: Buffer, truncated: boolean, url: string): string {
     const what = kind.format ?? "unrecognised format";
     const size = truncated ? `first ${formatSize(bytes.length)} of a larger download` : formatSize(bytes.length);
-    const saved = this.saveBinary(bytes, kind, url, ctx);
+    const saved = this.saveBinary(bytes, kind, url);
     const lines = [`⚠️ Binary body (${what}), ${size} — not displayed.`];
     if (saved) {
       lines.push(`Saved to: ${saved}`);
+      // TEMPORARY is part of the address: this file lives in the system's scratch space, so a path
+      // that stops resolving later is expected, not a bug to hunt. Saying it here is what keeps the
+      // model from reporting a mystery.
+      lines.push("This is a temporary file: the OS may delete it at any time — fetch again if it is gone.");
       lines.push(
         "Look at it with a projection: `file <path>`, `xxd -l 256 <path>`, `strings -a <path>`, " +
           "`od -A x -t x1z <path>`, or `base64 <path>` for a lossless copy.",
@@ -145,25 +150,29 @@ export class WebFetchTool implements Tool {
     return lines.join("\n");
   }
 
-  /** Write the body under THIS session's cache folder (`<root>/<sessionId>/`). Returns the path, or
-   * undefined when there is nowhere to write or the write fails: a full disk must not turn a fetch
-   * into a crash, and a file no session owns is worse than no file (nothing could attribute it, so a
-   * cleanup would either never remove it or remove it by mistake). */
-  private saveBinary(bytes: Buffer, kind: ContentType, url: string, ctx?: ToolContext): string | undefined {
-    const root = this.downloadsRoot();
-    // The id becomes a path SEGMENT: it is verified, never sanitised (see safePathSegment).
-    const scope = safePathSegment(ctx?.sessionId);
-    if (!root || !scope) return undefined;
-    const dir = join(root, scope);
+  /** Write the body into the scratch directory, flat and unowned. Returns the path, or undefined
+   * when there is nowhere to write or the write fails: a full disk must not turn a fetch into a
+   * crash, and the fetch already told the model everything it needs to ask again. */
+  private saveBinary(bytes: Buffer, kind: ContentType, url: string): string | undefined {
+    const dir = this.downloadsRoot();
+    if (!dir) return undefined;
     try {
-      mkdirSync(dir, { recursive: true });
+      // 0700/0600: a fetched body is private to this user. `/tmp` is world-readable by default on
+      // Linux, and "somebody else's pulled page" is not something to hand out.
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
       const path = join(dir, downloadName(url, kind));
-      writeFileSync(path, bytes);
+      writeFileSync(path, bytes, { mode: 0o600 });
       return path;
     } catch {
       return undefined;
     }
   }
+}
+
+/** `<tmpdir>/harny`. One directory, no session in the name: the same URL is the same file, so two
+ * sessions that fetched it share the copy, and there is no owner to attribute or to clean up. */
+function defaultDownloadRoot(): string {
+  return join(tmpdir(), "harny");
 }
 
 /** Read the body, but never more than `limit` bytes; past it the download is CANCELLED (a body

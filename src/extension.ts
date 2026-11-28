@@ -45,7 +45,6 @@ import { workspaceGoneSendNote } from "./core/agent/workspace-gone";
 import { routeNotice } from "./chat/notice-policy";
 import { AttachmentService } from "./chat/attachment-service";
 import { resolveHome } from "./core/storage/home";
-import { sweepDownloadCache } from "./core/storage/session-files";
 import { debugLog, infoLog } from "./logger";
 
 /**
@@ -80,15 +79,6 @@ export async function activate(context: ExtensionContext) {
     debugLog("could not create storage home", e);
   }
   infoLog("storage home=", resolved.home);
-  // Downloads are REGENERABLE (the URL is still in the transcript), so what nothing has touched for
-  // a month can go: a session that disappeared without a delete would otherwise leave bytes behind
-  // forever. Attachments are NOT swept — those are primary, and only a session delete removes them.
-  try {
-    const swept = sweepDownloadCache(resolved.home, Date.now());
-    if (swept > 0) infoLog("swept stale download folder(s):", swept);
-  } catch (e) {
-    debugLog("could not sweep the download cache", e);
-  }
 
   const fileConfig = new HarnyFileConfigProvider(() => resolved.home, nodeFileSystem);
   // The host chain, and NOTHING per session: settings → config file. Session-scoped
@@ -129,12 +119,6 @@ export async function activate(context: ExtensionContext) {
       diagnostics: new VscodeDiagnosticsProvider(),
       cwd,
       skills,
-      // A WebFetch of an image/PDF/archive lands here, so the model can look at it with
-      // xxd/strings/file. Extension-owned storage: never the user's workspace. This is the
-      // CACHE root and the tool appends the session id: downloaded bytes are REGENERABLE (the
-      // URL is still in the transcript), so the folder can be swept, while a file that no
-      // session owns would never be attributable to anything.
-      downloadsRoot: () => join(resolved.home, "cache", "downloads"),
     }),
   );
   const llmFactory = limitLlmFactory(

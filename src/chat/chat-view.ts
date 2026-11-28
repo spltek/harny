@@ -39,7 +39,6 @@ import { StreamTee } from "./stream-tee";
 import { Telemetry } from "./telemetry";
 import type { PreparedPrompt, SendIntent, SessionAbortPort, SessionSendPort } from "./session-engine";
 import type { AttachmentService } from "./attachment-service";
-import { pruneSessionAttachments, removeSessionFiles, storeSessionAttachments } from "../core/storage/session-files";
 import type { AttachmentPart } from "./attachment-types";
 import { WorkspaceActions } from "./workspace-actions";
 import { ModalStallGuard } from "./modal-stall-guard";
@@ -2942,12 +2941,9 @@ export class ChatViewProvider implements WebviewViewProvider {
     let attachmentMeta: { name: string; path: string; size: number; isImage: boolean }[] | undefined;
     let attachmentParts: AttachmentPart[] | undefined;
     if (attached.length > 0) {
-      // A clipboard paste exists ONLY in memory: write it into the session's own folder first, so the
-      // address recorded in the transcript still resolves after this turn (that is what the image
-      // note points at, and what a later `Read` can open). A file that already had a path keeps it:
-      // a copy would only be a second version, free to go stale.
-      const stored = storeSessionAttachments(this.options.configHome, rt.sessionId, attached);
-      attached = attached.map((a, i) => (stored[i] && stored[i] !== a.path ? { ...a, path: stored[i] } : a));
+      // A clipboard paste stays IN MEMORY, and that is enough: its bytes travel as a data URI inside
+      // the message, which `sessions.db` keeps. Writing a second copy under the home only duplicated
+      // what the transcript already holds, and made "delete the session" depend on a folder.
       const ctx = await this.attachments.buildContext(attached);
       text = ctx.text ? `${ctx.text}\n\n${rawText}` : rawText;
       images = ctx.images.length > 0 ? ctx.images : undefined;
@@ -3145,11 +3141,6 @@ export class ChatViewProvider implements WebviewViewProvider {
     const current = this.transcriptOf(id);
     if (answer === "empty") {
       this.rewriteTranscript(id, []);
-      // The transcript is gone, so nothing it owned is reachable: the attachments are PRIMARY (those
-      // bytes exist nowhere else) and the download cache is regenerable — both belonged to messages
-      // that no longer exist. "Empty" keeps the session, not its payloads: a folder left behind here
-      // is a leak the UI can never show and no sweep will ever collect.
-      removeSessionFiles(this.options.configHome, id);
       return;
     }
     if (answer === "rewind") {
@@ -3161,11 +3152,6 @@ export class ChatViewProvider implements WebviewViewProvider {
       if (end > 0) {
         const kept = current.slice(0, end);
         this.rewriteTranscript(id, kept);
-        // A rewind drops the TAIL only, so the files of the kept prefix must survive — and the ones
-        // only the dropped messages pointed at must not (same reason as "empty": primary bytes with
-        // no message to attribute them are unreachable forever). The download cache is left alone:
-        // it is regenerable and the age sweep already covers it.
-        pruneSessionAttachments(this.options.configHome, id, kept);
       }
       return;
     }
@@ -3183,9 +3169,6 @@ export class ChatViewProvider implements WebviewViewProvider {
       }
     }
     this.sessions.remove(id);
-    // …and the bytes it owned: its attachments (primary — nothing else holds them) and its download
-    // cache. A session the user deleted must not leave files behind that no row can attribute.
-    removeSessionFiles(this.options.configHome, id);
     void this.maybeSuggestVacuum();
     this.resubscribe();
     await this.postSwitchView();

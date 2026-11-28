@@ -26,9 +26,10 @@ export interface DefaultToolsDeps {
   cwd: () => string;
   /** Agent Skills registry (discovery + activation via the Skill tool). */
   skills: SkillRegistry;
-  /** ROOT under which a tool materialises a NON-TEXT body it fetched (`<home>/cache/downloads`,
-   * Harny's own storage, never the workspace). The tool appends the SESSION id itself. Absent → such
-   * a body is declared and dropped. */
+  /** Override for where a tool materialises a NON-TEXT body it fetched. Defaults to `<tmpdir>/harny`
+   * — the OS's scratch space, because a fetched body is a CACHE of something the URL still produces:
+   * Harny does not own it and does not keep a folder for it. Absent (`undefined` as the value, not
+   * the argument) → such a body is declared and dropped. */
   downloadsRoot?: () => string | undefined;
 }
 

@@ -92,7 +92,7 @@ describe("withImageEligibility", () => {
   });
 
   it("withholds an EARLIER turn's pixels, and leaves the address behind", () => {
-    const path = "/home/data/attachments/s1/shot.png";
+    const path = "/home/me/Pictures/shot.png";
     const messages = [
       user("look", { images: [IMG], attachments: [{ name: "shot.png", path, size: 10, isImage: true }] }),
       assistant("ok"),
