@@ -94,7 +94,11 @@
           "Local LLM support through Ollama, LM Studio, llama.cpp and MLX",
           "Any OpenAI-compatible provider, with the key held outside the project",
           "Session history in a central SQLite database, never in the repository",
-          "Restricted Mode: read-only until the folder is trusted"
+          "Restricted Mode: read-only until the folder is trusted",
+          "A picture the agent Reads reaches a vision model as pixels, for the current turn only and never stored",
+          "Files classified by their bytes, not their extension: a screenshot with no extension still travels, a failed download named .png never does",
+          "Binary-safe tool output: bytes are kept, counted and handed over with the projection that reads them, never decoded into mojibake",
+          "Analyze can inspect a binary with xxd, od, hexdump, strings, nm, readelf, objdump, otool and base64"
         ],
         "softwareRequirements": "VS Code 1.101+ or VSCodium 1.101+; Node 22.5+ for node:sqlite",
         "screenshot": "https://harny.dev/assets/img/harny_wall.jpg",
@@ -121,7 +125,7 @@
         ]
       }
     </script>
-    <!-- FAQPage: the nine answers below are also visible text on the page, word for word.
+    <!-- FAQPage: the ten answers below are also visible text on the page, word for word.
          Google no longer shows FAQ rich results for sites like this one, so this block is not
          here for a decoration in the SERP — it is here because AI answer engines read JSON-LD
          far more reliably than they read a rendered page. Visible text and schema must stay
@@ -178,6 +182,14 @@
             "acceptedAnswer": {
               "@type": "Answer",
               "text": "A new session starts in Analyze, where every file-modifying tool is a dry run: it returns the exact diff and writes nothing. Build is the mode that applies changes, and it is one click away when the previews are ready."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Can it look at screenshots and images?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "With a model that can see, yes: an image the agent Reads reaches the model as pixels — one user message per request, for the current turn only, never stored in the session. A model that declares itself text-only gets the reason and the file's path instead, so nothing is dropped in silence."
             }
           },
           {
@@ -694,7 +706,7 @@
             <h3>You are never locked out</h3>
             <p>
               Keep typing while it works. <kbd>Enter</kbd> queues, <kbd>⌘</kbd>/<kbd>Ctrl</kbd>+<kbd>↵</kbd> steers
-              mid-flight. <kbd>Esc</kbd> stops everything.
+              mid-flight, a switch to the mode lands on the next turn. <kbd>Esc</kbd> stops everything.
             </p>
           </article>
 
@@ -747,8 +759,51 @@
             <h3>Your history lives outside your project</h3>
             <p>
               Sessions are stored in a central SQLite database — not in your repo. Agent tools can never read or
-              corrupt transcripts, and cleaning your project never deletes your chat history.
+              corrupt transcripts, and cleaning your project never deletes your chat history. Nothing is kept twice
+              either: there is no <code>attachments/</code> folder, no <code>downloads/</code>, no sidecar copy —
+              delete a session, empty it or rewind it and its bytes go with it.
             </p>
+          </article>
+
+          <article class="card card--wide reveal" data-reveal>
+            <div class="card__icon">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="3" y="5" width="18" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.6" />
+                <circle cx="8.5" cy="10" r="1.7" fill="none" stroke="currentColor" stroke-width="1.6" />
+                <path d="M3.6 17.4 8.4 12.6l3.3 3.3 2.7-2.7 5.6 5.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </div>
+            <h3>It looks at the real thing</h3>
+            <p>
+              A screenshot the agent <b>Read</b> reaches a model that can see <em>as pixels</em>: one user message of
+              images per request, never between a tool call and its answer, for the current turn only — sub-agents
+              inherit it, and nothing is stored, so no session grows a base64 copy of every file it ever looked at.
+            </p>
+            <p>
+              A model that declares itself text-only gets the reason, its own name and the file in place of the
+              pixels, so it stops reasoning around a hole it cannot name. An image that is <em>not</em> sent always
+              names which of <b>four reasons</b> stopped it: the model cannot see, the window's budget, the request's
+              byte budget, or bytes that can no longer be read. Silence is never one of them.
+            </p>
+            <p class="card__foot">
+              <span class="tag">vision</span><span class="tag">per request</span><span class="tag">nothing stored</span>
+            </p>
+          </article>
+
+          <article class="card reveal" data-reveal>
+            <div class="card__icon">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="1.6" />
+                <path d="M6.5 8.5h2M11 8.5h2M15.5 8.5h2M6.5 12h2M11 12h2M15.5 12h2M6.5 15.5h2M11 15.5h2M15.5 15.5h2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+              </svg>
+            </div>
+            <h3>Bytes, not names</h3>
+            <p>
+              What a file <em>is</em> comes from its first bytes — for an attachment, for a <code>Read</code> and for a
+              fetched page alike. A screenshot with no extension is still shown; a failed download called
+              <code>.png</code> is never shipped as one.
+            </p>
+            <p class="card__foot"><span class="tag">classifyContent</span><span class="tag">no mojibake</span></p>
           </article>
         </div>
       </section>
@@ -759,8 +814,9 @@
           <p class="sect__idx">02 <span>/</span> ANALYZE &amp; BUILD</p>
           <h2 class="sect__title">Look before<br /><span class="grad">you leap.</span></h2>
           <p class="sect__lede">
-            A run is born with its mode and keeps it to its last tool result. The pills explain why instead of
-            swallowing the click — <b>Stop</b> is the way to interrupt. Analyze is a dry run of every
+            A switch to the mode <b>lands on the next turn</b>, and the pill says where it is going to land. A run
+            that orchestrates — <b class="t-cyan">Parallel</b> on — keeps its mode to its last tool result, and the
+            pill wears a <b>padlock</b> instead of its chevron until it ends. Analyze is a dry run of every
             file-modifying tool: the diff, without the write.
           </p>
 
@@ -768,7 +824,7 @@
             <li>New sessions start in <b class="t-cyan">Analyze</b> — your first run is a preview, not a surprise.</li>
             <li>Only the <em>write</em> is withheld: reads, greps and searches still run.</li>
             <li>When previews are ready, the host asks once whether to switch to Build.</li>
-            <li>Mode and Parallel are locked while a run is going.</li>
+            <li>A held pill shows a <b>padlock</b>, not a grey silence — and nothing in the row moves.</li>
           </ul>
 
           <!-- The switch is a DRAWING here, not a control: this section plays itself (see the loop in
@@ -1271,7 +1327,12 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
           <h2 class="sect__title">Thirteen tools.<br /><span class="grad">Zero magic.</span></h2>
           <p class="sect__lede">
             Every tool is a class in its own file behind a small interface. Adding one is registering it — the agent
-            and the providers never change. MCP servers arrive as <code>mcp__&lt;server&gt;__&lt;tool&gt;</code>.
+            and the providers never change. MCP servers arrive as <code>mcp__&lt;server&gt;__&lt;tool&gt;</code>. In
+            Analyze the Shell is allowlist-first, and the list knows how to <b>look at a binary</b>: <code>xxd</code>,
+            <code>od</code>, <code>hexdump</code>, <code>strings</code>, <code>nm</code>, <code>readelf</code>,
+            <code>objdump</code>, <code>otool</code> and <code>base64</code> read and print text, while the spellings
+            that write stay refused. Output that is not text is never decoded: it is kept as bytes, counted, and
+            handed over with the projection that reads it.
           </p>
         </div>
 
@@ -1663,7 +1724,7 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
             <ul class="ticks ticks--tight">
               <li>Versioned schema, migrations on open (<code>PRAGMA user_version</code>).</li>
               <li>Atomic turn groups — a malformed conversation never reaches the provider.</li>
-              <li><code>HARNY_DEBUG=1</code> writes a full request log.</li>
+              <li><code>HARNY_DEBUG=1</code> writes a full request log — <code>0600</code> in a <code>0700</code> directory, outside your project.</li>
             </ul>
           </div>
         </div>
@@ -2095,6 +2156,16 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
               A new session starts in <b>Analyze</b>, where every file-modifying tool is a dry run: it returns the
               exact diff and writes nothing. <b>Build</b> is the mode that applies changes, and it is one click
               away when the previews are ready.
+            </p>
+          </article>
+
+          <article class="card">
+            <h3>Can it look at screenshots and images?</h3>
+            <p>
+              With a model that can see, yes: an image the agent <b>Reads</b> reaches the model <em>as pixels</em> —
+              one user message per request, for the current turn only, never stored in the session. A model that
+              declares itself text-only gets the reason and the file's path instead, so nothing is dropped in
+              silence.
             </p>
           </article>
 

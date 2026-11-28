@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-11-28
+
 ### Added
 
 - **`Read` hands the picture to the model that can see it, instead of a path where the picture should be.** A tool result cannot carry an image, so `Read` answered a screenshot with its address: for a vision model that was a string where the file was right there. The request now gains one `user` message of pixels AFTER the whole run of results — never between a call and its answers, which the wire rules refuse — for the CURRENT turn only, one image per distinct path, as many as the model's WINDOW can afford, and nothing is stored: the transcript keeps the note, and no session grows a base64 copy of every file it ever looked at. A model DECLARED text-only gets the reason, its own name and the file in place of the pixels, so it stops reasoning around a hole it cannot name; asking "is this an image at all" reads only the HEAD of the file, and the expensive question is never asked when the bytes will not be sent. Sub-agents inherit it, or delegated work would see less than the work that delegated it.
@@ -2073,7 +2075,8 @@ Completions protocol.
 - **Diagnostics**: per-turn lines in _Output > Harny_, an optional request log
   (`HARNY_DEBUG=1`), per-turn metrics badges and real context accounting.
 
-[Unreleased]: https://github.com/spltek/harny/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/spltek/harny/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/spltek/harny/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/spltek/harny/compare/v1.4.1...v2.0.0
 [1.4.1]: https://github.com/spltek/harny/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/spltek/harny/compare/v1.3.1...v1.4.0

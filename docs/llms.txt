@@ -35,8 +35,13 @@ information in plain text, for tools that read text more reliably than they read
 - New sessions start in Analyze: every file-modifying tool is a dry run that returns the exact diff
   and writes nothing. Reads, greps and searches still run.
 - Build is the mode that applies changes; the host asks once when previews are ready.
+- Switching to Analyze or Build is accepted and lands on the next turn. Only a run that orchestrates
+  (Parallel on) holds its mode to its last tool result, and its pill wears a padlock instead of the
+  chevron — the state is visible, not only explained.
 - Restricted Mode keeps a folder read-only until it is trusted.
 - Session history and keys live outside the project: agent tools cannot read them.
+- Nothing is parked on disk twice: there is no attachments/ or downloads/ folder, and deleting,
+  emptying or rewinding a session drops its bytes with its rows.
 
 ## Features
 
@@ -48,6 +53,17 @@ information in plain text, for tools that read text more reliably than they read
   the previous summary forward, and mask old tool output as one-line stubs.
 - 13 built-in tools: Read, Write, StrReplace, Edit, Delete, Shell, Grep, Glob, Skill, WebSearch,
   WebFetch, ReadLints, Delegate.
+- Images: a picture the agent Reads reaches a vision model as pixels — one user message per request,
+  current turn only, never stored in the session. A model declared text-only gets the reason and the
+  file's path instead, and every image that is not sent names which of four reasons stopped it.
+- Bytes over names: a file is classified by its first bytes, not its extension — for an attachment,
+  a Read and a fetched body alike. A screenshot with no extension still travels; a failed download
+  named .png never does.
+- Binary-safe tool output: a stream that is not text is never decoded into mojibake — the bytes are
+  kept in a private temp file, counted past the 50MB cap, and the model is told how to read them.
+  WebFetch bodies are bounded at 5MB and cancelled past it.
+- Analyze can look at a binary: xxd, od, hexdump, strings, nm, readelf, objdump, otool and base64 are
+  allowlisted because they print text; the spellings that write stay refused.
 - MCP (Model Context Protocol) servers, installed once and scoped per conversation, with an
   `analyzeTools` allow-list that denies writes during previews by default.
 - Agent skills: a folder with a `SKILL.md` under `.agents/skills`, `.claude/skills` or `.pi/skills`;
