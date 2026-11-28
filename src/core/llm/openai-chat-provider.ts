@@ -5,12 +5,12 @@ import type { HttpClient, HttpResponse } from "./http-client";
 import { sseLines } from "./sse";
 import { toChatToolDefinitions, toOpenAIMessages } from "./message-converter";
 import type { LLMMessage, LLMProvider, StreamChunk } from "./types";
-import * as fs from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { appendScratch } from "../tools/scratch";
 
-/** Temp debug log path — cross-platform (never hardcode /tmp). */
-const DEBUG_LOG_FILE = join(tmpdir(), "harny-debug.log");
+/** The request log's file name, INSIDE the scratch directory: `<tmpdir>/harny-<uid>/harny-debug.log`.
+ * One name for the two writers (this and `logger.debugLog`), one rule for where it lives and who may
+ * read it — see `scratch.ts`. */
+const DEBUG_LOG_NAME = "harny-debug.log";
 
 /** Transient statuses worth retrying (rate limit / gateway / overload). */
 const RETRYABLE_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
@@ -293,9 +293,8 @@ export class OpenAIChatProvider implements LLMProvider {
       // DEBUG: show EXACTLY what reaches the server (model / reasoning_effort /
       // temperature / sampler / session header). Verifies whether the model or
       // the proxy actually receives the configured parameters. Written to the
-      // same request log as logger.debugLog (`<os.tmpdir()>/harny-debug.log` — on macOS
-      // that is NOT /tmp: it is the per-user T folder) (no vscode dependency, so
-      // the provider also stays unit-testable).
+      // same request log as logger.debugLog — `<tmpdir>/harny-<uid>/harny-debug.log`,
+      // `0600` (no vscode dependency, so the provider also stays unit-testable).
       const line = `[${new Date().toISOString()}] [harny] request ${JSON.stringify({
         url,
         model: body.model,
@@ -312,7 +311,7 @@ export class OpenAIChatProvider implements LLMProvider {
           : undefined,
       })}\n`;
       try {
-        fs.appendFileSync(DEBUG_LOG_FILE, line);
+        appendScratch(DEBUG_LOG_NAME, line);
       } catch {
         /* best effort */
       }

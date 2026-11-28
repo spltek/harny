@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   MAX_SCRATCH_BYTES,
+  appendScratch,
   extensionFor,
   notSavedLines,
   saveScratch,
@@ -58,6 +59,20 @@ describe("saveScratch", () => {
     expect(readFileSync(path!, "utf8")).toBe("second");
     // …and it keeps counting instead of ping-ponging on the same name.
     expect(saveScratch(root, "shot.png", Buffer.from("third"))).toBe(join(root, "shot-3.png"));
+  });
+
+  it("appends to a text file in that directory, `0700`/`0600`, one line per call", () => {
+    // The debug log: it lives nowhere else, and nobody else has business reading it.
+    const root = join(dir(), "nested");
+    appendScratch("log.txt", "one\n", root);
+    appendScratch("log.txt", "two\n", root);
+
+    const path = join(root, "log.txt");
+    expect(readFileSync(path, "utf8")).toBe("one\ntwo\n");
+    if (process.platform !== "win32") {
+      expect(statSync(root).mode & 0o777).toBe(0o700);
+      expect(statSync(path).mode & 0o777).toBe(0o600);
+    }
   });
 
   it("gives up instead of throwing: a scratch file is an ADDRESS, never the answer", () => {

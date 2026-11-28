@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { formatSize } from "./path-utils";
@@ -16,6 +16,9 @@ import { formatSize } from "./path-utils";
  * - what a tool FETCHED or a command PRINTED exists only in this process for a moment, so it goes
  *   here — the OS's scratch directory, which already has a janitor and a size policy. Harny does
  *   not own it, does not sweep it, and does not keep a folder for it in its own home.
+ *
+ * The debug log lands here too (`appendScratch`): it is a file that lives nowhere else and that
+ * nobody else has any business reading.
  *
  * Everything here is best-effort: a full disk, a read-only temp dir or a file the user's other
  * account created must cost an ADDRESS, never the answer — so every failure returns `undefined`
@@ -114,6 +117,21 @@ export function saveScratch(root: string | undefined, name: string, bytes: Buffe
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Append one LINE to a text file in the scratch directory, creating the directory (`0700`) and the
+ * file (`0600`) on the way.
+ *
+ * Both properties are the point of not just calling `appendFileSync(join(tmpdir(), name))`: `/tmp`
+ * is shared between users and readable by all of them by default, and a debug log holds model
+ * names, session ids and prompts — this user's business, not the machine's. The fixed name was the
+ * other half of the bug: two accounts appending to the same file disagreed about who owns it and
+ * with which mode.
+ */
+export function appendScratch(name: string, line: string, root: string = scratchRoot()): void {
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  appendFileSync(join(root, name), line, { mode: 0o600 });
 }
 
 /**
