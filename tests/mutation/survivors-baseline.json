@@ -1,8 +1,8 @@
 {
   "configs": {
     "default": {
-      "measured": "2026-11-13",
-      "mutants": 2154,
+      "measured": "2026-11-28",
+      "mutants": 2184,
       "survivors": [
         {
           "file": "src/core/agent/loop-guard.ts",
@@ -237,6 +237,12 @@
           "mutator": "StringLiteral",
           "replacement": "\"\"",
           "count": 4
+        },
+        {
+          "file": "src/core/tools/mode-policy.ts",
+          "mutator": "ConditionalExpression",
+          "replacement": "case \"tree\":",
+          "count": 1
         },
         {
           "file": "src/core/tools/mode-policy.ts",
@@ -492,8 +498,8 @@
       ]
     },
     "compactor": {
-      "measured": "2026-11-13",
-      "mutants": 581,
+      "measured": "2026-11-28",
+      "mutants": 590,
       "survivors": [
         {
           "file": "src/core/sessions/compactor.ts",
@@ -795,6 +801,90 @@
       "measured": "2026-11-17",
       "mutants": 71,
       "survivors": []
+    },
+    "paste-assets": {
+      "measured": "2026-11-28",
+      "mutants": 333,
+      "survivors": [
+        {
+          "file": "src/core/agent/image-eligibility.ts",
+          "mutator": "ConditionalExpression",
+          "replacement": "false",
+          "count": 2
+        },
+        {
+          "file": "src/core/agent/image-eligibility.ts",
+          "mutator": "ConditionalExpression",
+          "replacement": "true",
+          "count": 1
+        },
+        {
+          "file": "src/core/agent/image-eligibility.ts",
+          "mutator": "EqualityOperator",
+          "replacement": "(m.images?.length ?? 0) >= 0",
+          "count": 1
+        },
+        {
+          "file": "src/core/agent/image-eligibility.ts",
+          "mutator": "EqualityOperator",
+          "replacement": "i > 0",
+          "count": 1
+        },
+        {
+          "file": "src/core/agent/image-eligibility.ts",
+          "mutator": "OptionalChaining",
+          "replacement": "m.images.length",
+          "count": 1
+        },
+        {
+          "file": "src/core/history/asset-paths.ts",
+          "mutator": "ArrayDeclaration",
+          "replacement": "[\"Stryker was here\"]",
+          "count": 1
+        },
+        {
+          "file": "src/core/tools/scratch.ts",
+          "mutator": "BlockStatement",
+          "replacement": "{}",
+          "count": 2
+        },
+        {
+          "file": "src/core/tools/scratch.ts",
+          "mutator": "ConditionalExpression",
+          "replacement": "false",
+          "count": 1
+        },
+        {
+          "file": "src/core/tools/scratch.ts",
+          "mutator": "ConditionalExpression",
+          "replacement": "true",
+          "count": 1
+        },
+        {
+          "file": "src/core/tools/scratch.ts",
+          "mutator": "EqualityOperator",
+          "replacement": "n <= 100",
+          "count": 1
+        },
+        {
+          "file": "src/core/tools/scratch.ts",
+          "mutator": "Regex",
+          "replacement": "/\\.\\d+Z/",
+          "count": 1
+        },
+        {
+          "file": "src/core/tools/scratch.ts",
+          "mutator": "Regex",
+          "replacement": "/^data:[^;,]*;base64,([\\s\\S]+)/",
+          "count": 1
+        },
+        {
+          "file": "src/core/tools/scratch.ts",
+          "mutator": "Regex",
+          "replacement": "/^data:[^;,]*;base64,([\\S\\S]+)$/",
+          "count": 1
+        }
+      ]
     }
   }
 }

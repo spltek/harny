@@ -721,8 +721,12 @@ describe("the allowlist: one entry, one read", () => {
     expect(isSafeReadCommand("sort -o out.txt in.txt")).toBe(false);
     expect(isSafeReadCommand("sort --output=out.txt in.txt")).toBe(false);
     expect(isSafeReadCommand("tree --output=out.txt")).toBe(false);
+    // `tree` is the SECOND label of that case: a rule that holds for `sort` only is a hole.
+    expect(isSafeReadCommand("tree -o out.txt")).toBe(false);
     expect(isSafeReadCommand("sort in.txt")).toBe(true);
     expect(isSafeReadCommand("tree src")).toBe(true);
+    // …and it is a read like any other until a flag says otherwise.
+    expect(isSafeReadCommand("tree --depth 2 src")).toBe(true);
   });
 
   it("allows the RE PROJECTIONS (dump, symbols, base64) but not their write flags", () => {
@@ -746,6 +750,10 @@ describe("the allowlist: one entry, one read", () => {
     expect(isSafeReadCommand("xxd -r dump.hex out.bin")).toBe(false);
     expect(isSafeReadCommand("base64 -o out.bin in.bin")).toBe(false);
     expect(isSafeReadCommand("base64 --output out.bin in.bin")).toBe(false);
+    // The flag is matched at the START of an argument: `report.txt` holds `-r` and `-o` in its
+    // NAME, and refusing it would make a file unreadable for being called `report`.
+    expect(isSafeReadCommand("xxd my-report.txt")).toBe(true);
+    expect(isSafeReadCommand("base64 my-output.txt")).toBe(true);
   });
 
   it("`rg --pre` refuses the preprocessor in both spellings", () => {
