@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, dirname, basename } from "node:path";
 import { WebSearchTool } from "./web-search-tool";
 import { WebFetchTool, downloadName } from "./web-fetch-tool";
 import { ReadLintsTool } from "./read-lints-tool";
@@ -218,7 +218,11 @@ describe("WebFetchTool — bodies that are not text", () => {
 
     // The bytes are a CACHE of what the URL still produces, so nothing owns them: a per-session
     // folder would be a directory to attribute, sweep and delete — three chances to get it wrong.
-    expect(result.content).toContain(`Saved to: ${dir}/`);
+    // Compared by DIRECTORY, not by string: the separator is `\` on Windows, and `dir + "/"` is
+    // only a prefix of the real path there (it made this test fail on windows-latest alone).
+    const saved = result.content.split("Saved to: ")[1].split("\n")[0];
+    expect(dirname(saved)).toBe(dir);
+    expect(basename(saved)).toMatch(/\.png$/);
     expect(result.content).toContain("temporary file: the OS may delete it");
     expect(result.content).not.toContain(SESSION_ID);
     // One file, straight in the root — and it is the bytes that were served.

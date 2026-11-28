@@ -396,7 +396,10 @@ describe("Agent", () => {
       // relative path the tool was called with the same way the tool did.
       toolImages: {
         facts: () => ({ mime: "image/png", bytes: 3 }),
-        pixels: (p) => (p === "/workspace/shot.png" ? "data:image/png;base64,AAAA" : undefined),
+        // The agent resolves the RELATIVE argument against `cwd`, so the path arriving here is
+        // absolute and spelled per platform (`/workspace/shot.png` vs `C:\workspace\shot.png`):
+        // match what the file is, not how the separator is drawn.
+        pixels: (p) => (/shot\.png$/.test(p) ? "data:image/png;base64,AAAA" : undefined),
       },
     });
 
@@ -405,8 +408,9 @@ describe("Agent", () => {
     const second = received[1];
     const injected = second.filter((m: any) => m.role === "user" && (m.images?.length ?? 0) > 0).pop() as any;
     expect(injected.images).toEqual(["data:image/png;base64,AAAA"]);
-    // …named, so the model can tell WHICH file the picture came from.
-    expect(injected.content).toContain("/workspace/shot.png");
+    // …named, so the model can tell WHICH file the picture came from — with the path the tool would
+    // have got too: the cwd and the relative argument, joined by the platform's own separator.
+    expect(injected.content).toMatch(/[\\/]workspace[\\/]shot\.png/);
     // It follows the tool result it annotates, never sits between a call and its answer.
     expect(second[second.length - 2].role).toBe("tool");
     // NOTHING is stored: the transcript keeps the note, and no session grows a base64 copy.

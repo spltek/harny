@@ -18,6 +18,9 @@ import { join } from "node:path";
 const SRC = join(process.cwd(), "src");
 const ALLOWED = ["src/core/tools/scratch.ts"];
 
+/** A path relative to the repo, spelled with `/` — one spelling on every OS. */
+const rel = (path: string): string => path.slice(process.cwd().length + 1).replaceAll("\\", "/");
+
 function files(dir: string): string[] {
   const out: string[] = [];
   for (const entry of readdirSync(dir)) {
@@ -31,9 +34,9 @@ function files(dir: string): string[] {
 describe("scratch: the one door to the OS's temporary directory", () => {
   it("is the only production file that names a path inside tmpdir()", () => {
     const offenders = files(SRC)
-      .filter((path) => !ALLOWED.some((allowed) => path.endsWith(allowed)))
+      .filter((path) => !ALLOWED.some((allowed) => rel(path).endsWith(allowed)))
       .filter((path) => /join\(\s*tmpdir\(\)/.test(readFileSync(path, "utf8")))
-      .map((path) => path.slice(process.cwd().length + 1));
+      .map(rel);
 
     expect(offenders).toEqual([]);
   });
