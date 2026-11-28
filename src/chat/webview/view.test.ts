@@ -90,6 +90,10 @@ function setupDom(initOverrides: Record<string, unknown> = {}, savedState: Recor
           <svg id="mode-btn-icon-analyze" width="12" height="12"></svg>
           <svg id="mode-btn-icon-agent" class="hidden" width="12" height="12"></svg>
           <span id="mode-btn-label">Analyze</span>
+          <span class="mode-btn-tail">
+            <svg class="mode-btn-chevron" width="10" height="10"></svg>
+            <span id="mode-btn-lock" class="mode-btn-lock hidden"><svg width="10" height="10"></svg></span>
+          </span>
         </button>
         <div id="mode-menu" class="hidden" role="listbox">
           <button type="button" class="mode-item is-active" data-mode="analyze" role="option" aria-selected="true">Analyze</button>
@@ -14294,6 +14298,98 @@ describe("the lock table (what is inert while a session works)", () => {
     // of orchestration, not a rule of its own.
     hostMessage({ type: "status", active: false, workingIds: [] });
     expect(cellOf("mode-btn")).toBe("enabled");
+  });
+
+  it("wears the PADLOCK on the mode pill, and on nothing else, while Parallel holds it", async () => {
+    // The pill being grey is not enough of a sentence: its cause (the Parallel switch next door)
+    // is not on this pill, and at 45 % the mode reads as "off" or as broken — which is how it was
+    // reported. So the tail's chevron (a menu that opens) becomes a padlock (a menu that will
+    // not) exactly while the run holds the mode, and only there: the padlock belongs on what is
+    // HELD, not on the switch that holds it, and not on the controls a run merely freezes.
+    await loadView();
+    const modeBtn = document.getElementById("mode-btn") as HTMLButtonElement;
+    const padlock = () => !document.getElementById("mode-btn-lock")!.classList.contains("hidden");
+    const parallel = (on: boolean) =>
+      hostMessage({
+        type: "config",
+        config: {
+          provider: "openai",
+          model: "gpt-4o",
+          hasKey: true,
+          parallel: on,
+          models: [],
+          providerModels: [],
+          contextWindow: 128000,
+        },
+      });
+
+    parallel(true);
+    expect(padlock()).toBe(false); // idle: the choice is yours, and the chevron says so
+    expect(modeBtn.classList.contains("is-locked")).toBe(false);
+    hostMessage({ type: "status", active: true, workingIds: ["a"] });
+    expect(padlock()).toBe(true);
+    expect(modeBtn.classList.contains("is-locked")).toBe(true);
+    // The pill and its face are ONE fact, not two: `applyLocks` is the only writer of `disabled`,
+    // and the padlock is read from the same row's rule, so the two cannot drift apart here either.
+    expect(modeBtn.disabled).toBe(true);
+    // Both faces live in ONE 10 px slot: showing one hides the other, so the pill cannot grow (or
+    // shrink) at the start and at the end of a run and take the pills beside it with it.
+    expect(modeBtn.querySelector(".mode-btn-tail")).not.toBeNull();
+    // …and a policy that changed UNDER the run (a config push from another window) is a DIFFERENT
+    // sentence: the dashed pending border says "your choice lands next run" and rides ALONGSIDE the
+    // padlock instead of replacing it — the pill is held AND pending, and both are true of the same
+    // run on the same pill, so neither mark may swallow the other.
+    hostMessage({
+      type: "config",
+      config: {
+        provider: "openai",
+        model: "gpt-4o",
+        hasKey: true,
+        parallel: true,
+        mode: "agent",
+        models: [],
+        providerModels: [],
+        contextWindow: 128000,
+      },
+    });
+    expect(modeBtn.classList.contains("is-pending")).toBe(true);
+    expect(padlock()).toBe(true);
+    expect(modeBtn.classList.contains("is-locked")).toBe(true);
+    hostMessage({
+      type: "config",
+      config: {
+        provider: "openai",
+        model: "gpt-4o",
+        hasKey: true,
+        parallel: true,
+        mode: "analyze",
+        models: [],
+        providerModels: [],
+        contextWindow: 128000,
+      },
+    });
+    hostMessage({ type: "status", active: false, workingIds: [] });
+    expect(padlock()).toBe(false); // the run ends, the chevron comes back
+    expect(modeBtn.classList.contains("is-pending")).toBe(false);
+
+    // Parallel OFF: the mode is NOT held (a switch lands on the next turn), so no padlock — the
+    // grey is enough there, and the card already says which turn the click reaches.
+    parallel(false);
+    hostMessage({ type: "status", active: true, workingIds: ["a"] });
+    expect(cellOf("mode-btn")).toBe("enabled");
+    expect(padlock()).toBe(false);
+    expect(modeBtn.classList.contains("is-locked")).toBe(false);
+
+    // The RUN's own setting outranks the switch beside it: a window that turns Parallel ON while a run
+    // is in flight does not retroactively pin the mode that run was born with. The pill stays a free
+    // choice even though the switch now says ON, so the padlock — which says HELD — must not appear.
+    hostMessage({ type: "status", active: false, workingIds: [] });
+    parallel(true);
+    hostMessage({ type: "status", active: true, workingIds: ["a"] });
+    expect(padlock()).toBe(true); // born with the switch ON: pinned
+    hostMessage({ type: "runPolicy", mode: "analyze", parallel: false });
+    expect(padlock()).toBe(false);
+    expect(modeBtn.disabled).toBe(false);
   });
 });
 

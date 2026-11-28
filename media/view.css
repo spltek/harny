@@ -3882,6 +3882,17 @@ body.help-on [data-tip][data-tip-cursor="help"] {
   transform: none;
   box-shadow: none;
 }
+/* ── THE PADLOCK: held, not unavailable ──
+   `opacity: 0.45` above is the panel's word for "you cannot have this now", and it is right for
+   the controls a RUN freezes (model, the request envelope, the gear managers): one fact, one
+   obvious cause, and the card names it. The MODE is held by ANOTHER PILL on this row — Parallel —
+   so its grey has no visible cause and its value is a choice for the next run as much as for this
+   one: dimmed that hard it reads as "off" or as "broken", which is exactly how it was reported.
+   So while the run holds it the pill keeps more of its own colour, and the tail says HELD. Only
+   the mode: the padlock belongs on what is held, never on the switch that holds it. */
+#mode-btn.is-locked {
+  opacity: 0.7;
+}
 /* NO colour carries the mode in ANALYZE (the quiet default): both icons are the
    muted gray of the other pills on this row, and the LABEL is what says which mode
    you are in. BUILD is the loud one ON PURPOSE — see the .is-agent block below. */
@@ -3910,16 +3921,43 @@ body.help-on [data-tip][data-tip-cursor="help"] {
   height: 0;
   visibility: hidden;
 }
-/* Chevron rotates when the dropdown is open. */
-#mode-btn .mode-btn-chevron {
+/* THE TAIL: one 10 px slot with TWO faces — the chevron (a menu that opens) and, while the run
+   holds the mode, a padlock (a menu that will not). Both are absolutely positioned inside a box
+   that never changes size, so the swap moves NOTHING: not the label beside it, not the two pills
+   next door. Giving the padlock the chevron's place in the flow instead would grow the pill by a
+   gap and a glyph, and this whole control row would jump every time a Parallel run started or
+   ended. */
+.mode-btn-tail {
+  position: relative;
   flex-shrink: 0;
+  width: 10px;
+  height: 10px;
+  align-self: center;
+}
+#mode-btn .mode-btn-tail > * {
+  position: absolute;
+  inset: 0;
+  display: block;
   color: var(--muted);
   transition:
     color 0.18s,
     transform 0.18s;
 }
+#mode-btn .mode-btn-tail svg {
+  display: block;
+  width: 10px;
+  height: 10px;
+}
 #mode-btn:hover .mode-btn-chevron {
   color: var(--fg);
+}
+/* A chevron is an invitation to open the menu. A locked pill cannot open it, and an invitation
+   that does nothing is what made this state read as broken. */
+#mode-btn.is-locked .mode-btn-chevron {
+  display: none;
+}
+#mode-btn-lock.hidden {
+  display: none;
 }
 /* BUILD: one orange pill says "tools write for real" BEFORE you send anything.
    Analyze keeps the quiet gray above, so the contrast IS the signal — you never
@@ -3944,7 +3982,8 @@ body.help-on [data-tip][data-tip-cursor="help"] {
 }
 #mode-btn.is-agent #mode-btn-icon-analyze,
 #mode-btn.is-agent #mode-btn-icon-agent,
-#mode-btn.is-agent .mode-btn-chevron {
+#mode-btn.is-agent .mode-btn-chevron,
+#mode-btn.is-agent #mode-btn-lock {
   color: #ffffff;
 }
 /* The hover variants need their own rule: #mode-btn:hover #mode-btn-icon-agent

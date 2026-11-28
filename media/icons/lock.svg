@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+  <!-- HELD, not unavailable: the mode pill wears this while Parallel pins the run, in place of
+       the chevron that promises a menu which will not open. It is drawn in that chevron's own
+       10 px slot, so 2.5 is the number that keeps the two faces at the same optical weight
+       (1.04 px on screen) and the swap does not also change how much ink the pill carries. -->
+  <rect x="4.5" y="11" width="15" height="10" rx="2.5" />
+  <path d="M8 11V7.5a4 4 0 0 1 8 0V11" />
+</svg>

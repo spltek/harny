@@ -112,7 +112,7 @@ folder, not remembered):
 | -------------- | -------- | ------------------------------------------------------------------------------------------------------------- |
 | **1.5**        | 19       | every mark the transcript draws (`file-badge` template included), plus `readlints`                            |
 | **2**          | 10       | `branch` `eye` `history` `paperclip` `pencil` `scissors` `search`, and the small three `plus` `check` `close` |
-| **2.5**        | 1        | `chevron-down`                                                                                                |
+| **2.5**        | 2        | `chevron-down` `lock` — the two faces of one 10 px slot, drawn at the same weight on purpose           |
 | **1.8**        | 1        | `sparkles` — the single in-between value                                                                      |
 | _none_ (solid) | 5        | `gear` `play` `skill` `stop` `parallel`                                                                        |
 | **1.42**       | 1        | the brand mark's answering caret — `harny` is FILLED plus this one stroke, both the logo's own |

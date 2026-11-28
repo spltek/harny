@@ -49,6 +49,15 @@ const ANCHORS: Record<string, string[]> = {
     "if (handHeld) return;",
     "function releaseHand(): void {",
     'window.addEventListener("pointerup", releaseHand, PASSIVE);',
+    // the MODE's padlock: the verdict is handed over, never re-derived, and the two faces of one
+    // slot are the whole visible answer to "why can I not switch mode". The row is NAMED so the
+    // face can be reconciled on every pass; its predicate is the ONE expression that says what
+    // policy a live run is pinned to, shared with the sentence the tooltip tells.
+    "const modeLock: LockRule = {",
+    "return runParallelAtStart ?? parallelOn;",
+    "showModeLock(modeLock.lock(snap));",
+    "function showModeLock(locked: boolean): void {",
+    'modeBtn.classList.toggle("is-locked", locked);',
     // the state is DERIVED, and every message that ends the turn releases the session it was
     // working on: the two sentences that keep the Follow from outliving its own run
     "function syncFollowToWork(busy: boolean): void {",

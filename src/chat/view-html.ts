@@ -294,7 +294,10 @@ ${VIEW_CSS}
           ${icon("search", 12, 'id="mode-btn-icon-analyze"')}
           ${icon("sparkles", 12, 'id="mode-btn-icon-agent" class="hidden"')}
           <span id="mode-btn-label">Analyze</span>
-          ${icon("chevronDown", 10, 'class="mode-btn-chevron"')}
+          <span class="mode-btn-tail">
+            ${icon("chevronDown", 10, 'class="mode-btn-chevron"')}
+            <span id="mode-btn-lock" class="mode-btn-lock hidden">${icon("lock", 10)}</span>
+          </span>
         </button>
         <div id="mode-menu" class="hidden" role="listbox" aria-label="Mode">
           <button type="button" class="mode-item is-active" data-mode="analyze" role="option" aria-selected="true"

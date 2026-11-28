@@ -304,6 +304,8 @@ const modeBtn = document.getElementById("mode-btn") as HTMLButtonElement;
 const modeBtnLabel = document.getElementById("mode-btn-label") as HTMLSpanElement;
 const modeBtnIconAnalyze = document.querySelector<SVGSVGElement>("#mode-btn-icon-analyze")!;
 const modeBtnIconAgent = document.querySelector<SVGSVGElement>("#mode-btn-icon-agent")!;
+/** The tail's other face: a padlock instead of the chevron while the run holds the mode. */
+const modeBtnLock = document.getElementById("mode-btn-lock") as HTMLSpanElement;
 const modeMenu = document.getElementById("mode-menu") as HTMLDivElement;
 const modeItems = Array.from(modeMenu.querySelectorAll<HTMLButtonElement>(".mode-item"));
 const parallelBtn = document.getElementById("parallel-btn") as HTMLButtonElement;
@@ -6233,6 +6235,13 @@ let workspaceTrusted = true;
  * and `currentMode` is the pending mark plus the tooltip that says when the click will land. */
 let runModeAtStart: ChatMode | null = null;
 let runParallelAtStart: boolean | null = null;
+/** The policy the LIVE run is pinned to: Parallel's answer while a run lasts, the switch itself when there
+ *  is no run to be pinned. ONE expression with two readers — the mode pill's lock, and the sentence
+ *  `refreshPolicyHints` tells a reader whose switch is pending — because a second copy is how the grey and
+ *  the card could start explaining two different runs. */
+function runPinnedPolicy(): boolean {
+  return runParallelAtStart ?? parallelOn;
+}
 /** Highest config sequence applied: older async config pushes are IGNORED, so a
  * slow response can never clobber the current mode/controls with a stale one. */
 let lastConfigSeq = -1;
@@ -6387,7 +6396,7 @@ function refreshPolicyHints(): void {
   modeBtn.classList.toggle("is-pending", modePending);
   // A switch can only reach the NEXT turn when the run is free to take it (no sub-agent in flight
   // to break); `parallelOn` when idle, because there is no run to be pinned.
-  const modePinned = runParallelAtStart ?? parallelOn;
+  const modePinned = runPinnedPolicy();
   if (modePending) {
     const wanted = currentMode === "agent" ? "Build" : "Analyze";
     const running = runMode === "agent" ? "Build" : "Analyze";
@@ -8059,9 +8068,15 @@ interface LockSnapshot {
   anyBusy: boolean;
 }
 
+/** Everything the table locks is a control the browser can disable: a button or a field. Typing it this
+ *  way is what lets the loop write `.disabled` with no cast, and `el` stays non-null because every
+ *  binding under the table is a cast (`as HTMLButtonElement`) or a queried list — a control the panel
+ *  did not render is not a rule, and a guard for it would be a branch no test could ever reach. */
+type Lockable = HTMLButtonElement | HTMLInputElement;
+
 /** One row of the lock table: a control and the rule that makes it inert. */
 interface LockRule {
-  el: HTMLElement | null;
+  el: Lockable;
   /** Locked when this is true. Written as a predicate so a compound rule (a model that cannot
    *  think AND a live run) stays on one readable line instead of a special case. */
   lock: (s: LockSnapshot) => boolean;
@@ -8077,6 +8092,15 @@ const whenActive = (s: LockSnapshot): boolean => s.activeBusy;
 /** Nothing is machine-wide today: the managers are `never`, and every other lock follows the
  *  session on screen. The axis stays in the snapshot for the day a control needs it. */
 const never = (): boolean => false;
+
+/** The ONE row whose lock also has a FACE (`showModeLock`), kept by NAME because `applyLocks`
+ *  reconciles that face on every pass, whatever the table does: a face updated only when its row is
+ *  visited is a face that can freeze on the last run. Same predicate OBJECT as the row below it, so
+ *  the pill and its padlock are consulted from one expression, never from a copy. */
+const modeLock: LockRule = {
+  el: modeBtn,
+  lock: (s) => s.activeBusy && runPinnedPolicy(),
+};
 
 /**
  * THE LOCK TABLE — the only place that decides what is inert while a run works.
@@ -8117,7 +8141,8 @@ const LOCKS: readonly LockRule[] = [
   // flight whose contract would stop being true, so the click can only land on the NEXT run.
   // `parallelOn` is the fallback for the very first lock (setStreaming(true) applies the table
   // before the snapshot is read): at the instant a run starts, the choice IS what the run uses.
-  { el: modeBtn, lock: (s) => s.activeBusy && (runParallelAtStart ?? parallelOn) },
+  // Named above (`modeLock`) because it is the one row that also has a face to keep in step.
+  modeLock,
   { el: parallelBtn, lock: whenActive },
   // ── compaction ──
   { el: compactBtn, lock: whenActive },
@@ -8167,15 +8192,43 @@ const LOCKS: readonly LockRule[] = [
 function applyLocks(): void {
   const snap: LockSnapshot = { activeBusy: sessionBusy(), anyBusy: workingIds.size > 0 };
   for (const rule of LOCKS) {
-    if (!rule.el) continue;
     const locked = rule.lock(snap);
-    (rule.el as HTMLButtonElement).disabled = locked;
+    rule.el.disabled = locked;
     if (rule.tip) setTip(rule.el, rule.tip(snap, locked));
   }
+  // The one lock with a FACE, reconciled on EVERY pass and after the loop: from its own rule, so a
+  // pass that finds no run clears the face instead of leaving the last run's on screen, and never
+  // from a value carried across the loop (a row that moved would freeze it there for good).
+  showModeLock(modeLock.lock(snap));
   // The Follow rides the same snapshot, and this is the only place that sees every EDGE of it: the
   // host's `status`, the optimistic send, a run ending, a session opened. Anything else would be a
   // copy of the condition, and a copy is how the same bug landed four times.
   syncFollowToWork(snap.activeBusy);
+}
+
+/**
+ * THE PADLOCK — the ONE control that says "held", and only where being greyed out cannot explain
+ * itself.
+ *
+ * Every other lock in the table is a consequence of one visible fact: a run is working, so the
+ * request it already sent is frozen (model, envelope, gear managers). The card says it, and a
+ * reader who finds the model grey has nowhere else to look, because there is nowhere else it could
+ * come from. The MODE is the exception twice over: its cause is ANOTHER PILL on the same row
+ * (Parallel), which nothing on the mode pill points at, and its value is a choice for the NEXT run
+ * as much as for this one, so dimming it reads as "this is off" rather than "this is kept".
+ *
+ * So while Parallel holds the mode for a live run, the chevron - a menu that will not open, i.e. a
+ * promise the pill cannot keep - gives way to a padlock, and the pill relaxes the 45 % wash it
+ * shares with the genuinely unavailable controls. Only the MODE: the padlock belongs on what is
+ * held, not on the switch that holds it.
+ *
+ * Nothing here re-reads the rule: `applyLocks` evaluates the row's own predicate on its snapshot and
+ * hands over the verdict, so the pill and its face can never disagree about when a run holds the
+ * mode — and nothing in this function knows what makes a run hold it.
+ */
+function showModeLock(locked: boolean): void {
+  modeBtn.classList.toggle("is-locked", locked);
+  modeBtnLock.classList.toggle("hidden", !locked);
 }
 
 /**

@@ -1359,6 +1359,59 @@ describe("renderViewHtml", () => {
     expect(ghost).toContain("height: 0");
   });
 
+  it("gives the mode pill ONE tail slot with two faces: the chevron, or the padlock that holds it", () => {
+    // Reported: with Parallel ON a working run greys the mode pill, and the grey says nothing — its
+    // cause (the switch next door) is not on this pill, and the card that names it sits behind
+    // interactive help. So the tail's chevron, an invitation to a menu that will not open, gives way
+    // to a padlock while the run holds the mode.
+    const html = renderViewHtml({
+      ...base,
+      state: {
+        sessions: [],
+        openIds: [],
+        messages: [],
+        config: {
+          provider: "openai",
+          model: "gpt-4o",
+          hasKey: true,
+          models: [],
+          providerModels: [],
+          contextWindow: 128000,
+        },
+      },
+    });
+    // Both faces live in ONE wrapper, at the SAME size, and the padlock is born hidden: `applyLocks`
+    // reveals it, so a panel that never sees a run is never born locked.
+    expect(html).toMatch(
+      /<span class="mode-btn-tail">\s*<svg class="mode-btn-chevron"[^>]*>[\s\S]*?<\/svg>\s*<span id="mode-btn-lock" class="mode-btn-lock hidden">\s*<svg width="10" height="10"/,
+    );
+    // ONE slot that never changes size, both faces absolutely positioned inside it: the swap cannot
+    // move the label beside it, nor the two pills next door, at the start and the end of every run.
+    expect(cssRule(html, ".mode-btn-tail")).toContain("position: relative");
+    expect(cssRule(html, "#mode-btn .mode-btn-tail > *")).toContain("position: absolute");
+    // A locked pill cannot keep the chevron's promise.
+    expect(cssRule(html, "#mode-btn.is-locked .mode-btn-chevron")).toContain("display: none");
+    // …and the OTHER face must actually be invisible until `applyLocks` says otherwise: `.hidden` is
+    // never a global in this sheet (every use is scoped), so the padlock brings its own rule. Without
+    // it both faces paint, one on top of the other, and no JS state would show it — the class is
+    // there either way.
+    expect(cssRule(html, "#mode-btn-lock.hidden")).toContain("display: none");
+    // BUILD paints the whole pill white, and the padlock is drawn in `currentColor`: left out of
+    // that group it stays muted grey on the orange, the palest thing on the one loud pill.
+    expect(cssRule(html, "#mode-btn.is-agent #mode-btn-lock")).toContain("color: #ffffff");
+    // …and it is not washed to the 45 % the sheet reserves for what is merely UNAVAILABLE: HELD is a
+    // different sentence from FREE and from BROKEN, and the pill keeps more of its own colour to say
+    // it. Only the mode: the padlock belongs on what is held, never on the switch that holds it.
+    expect(cssRule(html, "#mode-btn:disabled")).toContain("opacity: 0.45");
+    expect(cssRule(html, "#mode-btn.is-locked")).toContain("opacity: 0.7");
+    // The two have the SAME specificity (`#id:disabled` and `#id.class` are both 1-1-0), so 0.7 wins
+    // only by coming LAST — alone, the assertions above would stay green with the pill re-dimmed to
+    // 0.45 and the whole point of the padlock gone. `is-locked` only ever rides a disabled pill, so
+    // this order is not a coincidence to preserve, it IS the rule.
+    const sheet = flat(html);
+    expect(sheet.indexOf("#mode-btn.is-locked {")).toBeGreaterThan(sheet.indexOf("#mode-btn:disabled {"));
+  });
+
   it("styles the sub-agent bubble with its status states", () => {
     const html = renderViewHtml({
       ...base,

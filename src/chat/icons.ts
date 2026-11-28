@@ -23,6 +23,9 @@ import scissors from "../../media/icons/scissors.svg";
 import play from "../../media/icons/play.svg";
 import stop from "../../media/icons/stop.svg";
 import chevronDown from "../../media/icons/chevron-down.svg";
+// The other face of the mode pill's tail: a chevron that says "a menu", a padlock that says
+// "not while this run holds it". Same 10 px slot, so the two are never both in the layout.
+import lock from "../../media/icons/lock.svg";
 import gear from "../../media/icons/gear.svg";
 import paperclip from "../../media/icons/paperclip.svg";
 import search from "../../media/icons/search.svg";
@@ -69,6 +72,7 @@ const ARTWORK = {
   play,
   stop,
   chevronDown,
+  lock,
   gear,
   paperclip,
   search,
