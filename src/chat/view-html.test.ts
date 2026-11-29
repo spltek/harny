@@ -590,9 +590,10 @@ describe("renderViewHtml", () => {
     expect(html).toMatch(/<button id="attach-btn"[^>]*>\s*<svg[\s\S]*?<\/svg>\s*<\/button>/);
     expect(html).not.toMatch(/<button id="attach-btn"[^>]*>\s*\+\s*<\/button>/);
     expect(html).toMatch(/#input-main button\s*\{[^}]*height: 2\.31rem;[\s\S]*?min-width: 2\.77rem/s);
-    // User bubbles have a MINIMUM width so the ✂ tab (~26px) never sticks out
-    // of a one-character message.
-    expect(html).toMatch(/\.msg\.user \{[^}]*min-width: 48px/);
+    // User bubbles have a MINIMUM width so the action pill (~47px: the copy key, the
+    // hairline, the ✂ key) sits INSIDE a one-character message with air to spare — not
+    // corner to corner with it.
+    expect(html).toMatch(/\.msg\.user \{[^}]*min-width: 64px/);
     // The bubble text is centered (a single character sits in the middle of the
     // min-width bubble instead of hugging the left edge) via a shrink-to-fit,
     // LEFT-aligned inner block.
@@ -655,9 +656,11 @@ describe("renderViewHtml", () => {
     expect(html).toMatch(/\.msg\.user > \.user-avatar \{[^}]*pointer-events: none/);
     // The preview caption follows the image it belongs to, not the bubble's centring.
     expect(html).toMatch(/\.msg-attach-img \.msg-attach-cap \{[^}]*text-align: left/);
-    // Disabled action tabs are hidden even WITHOUT hover (the global
-    // `button:disabled` opacity must not leak through during a run).
-    expect(html).toMatch(/\.branch-at:disabled,\s*\.truncate-at:disabled \{[^}]*opacity: 0/);
+    // The DESTRUCTIVE key of a pill dims and goes inert while a run holds it. The pill itself
+    // stays: the copy key beside it still works, and the geometry must not move under the
+    // pointer (the global `button:disabled` opacity would paint it at a value nobody chose).
+    expect(html).toMatch(/\.msg-actions > button:disabled \{[^}]*opacity: 0\.35/);
+    expect(html).toMatch(/\.msg-actions > button:disabled \{[^}]*pointer-events: none/);
     // The Compact key sits in the stats row, right after the cache indicator.
     expect(html).toMatch(/id="met-cache"[\s\S]*?<button id="compact-btn"/);
     // Its gear (compaction settings) sits right after Compact; the threshold
@@ -1646,11 +1649,13 @@ describe("renderViewHtml", () => {
     // The extra top padding leaves room for the action tabs (⎇/✂) that slide
     // UP out of the first bubble on hover; too little clips them.
     expect(html).toMatch(/#messages\s*\{[^}]*padding: 24px 0 0 10px/s);
-    // The branch/cut keys are TOP-RIGHT "tabs" that slide UP out of the bubble
-    // on hover (visible instead of blending into the text).
-    expect(html).toMatch(/\.branch-at,\s*\.truncate-at\s*\{[^}]*top:\s*0[^}]*right:\s*8px/s);
-    // The ✂ tab on the orange user bubble uses the bubble's own orange.
-    expect(html).toMatch(/\.truncate-at\s*\{[^}]*background:\s*var\(--user-msg\)/s);
+    // The action PILL (copy + branch/cut) is a TOP-RIGHT "tab" that slides UP out of the
+    // bubble on hover (visible instead of blending into the text).
+    expect(html).toMatch(/\.msg-actions\s*\{[^}]*top:\s*0[^}]*right:\s*8px/s);
+    expect(html).toMatch(/\.msg:hover \.msg-actions\s*\{[^}]*opacity: 1/s);
+    // The ✂ tab on the orange user bubble uses the bubble's own orange — and so does the copy
+    // key beside it: one pill, one material, no grey half on a terracotta bubble.
+    expect(html).toMatch(/\.msg\.user \.msg-actions \{[^}]*background:\s*var\(--user-msg\)/s);
     // The CHECKPOINT (compaction summary) is its OWN colour — violet, not the
     // terracotta of a typed prompt — but only on the HEADER: the summary body stays
     // neutral, because that is the text the reader has to read.
@@ -1663,17 +1668,21 @@ describe("renderViewHtml", () => {
     expect(html).toMatch(/\.msg\.assistant\.synthetic-body\s*\{[^}]*background:\s*var\(--overlay-1\)/s);
     // …and the ✂ tab that slides up over that header is violet too: an orange tab on a
     // violet card would look like it belongs to another bubble.
-    expect(html).toMatch(/\.msg\.user\.synthetic-summary \.truncate-at\s*\{[^}]*background:\s*var\(--summary-msg\)/s);
+    expect(html).toMatch(/\.msg\.user\.synthetic-summary \.msg-actions\s*\{[^}]*background:\s*var\(--summary-msg\)/s);
     // …and the ⎇ tab on an ERROR bubble is made of that bubble: it INHERITS its red wash and
     // red edge instead of keeping the neutral `--surface-2`, which read as a black linguetta
     // stuck on somebody else's bubble. Inheriting (not a repeated rgba) is what keeps the tab
     // and the bubble from ever drifting apart.
-    expect(html).toMatch(/\:where\(\.msg\.assistant\.error\) \.branch-at\s*\{[^}]*background-color:\s*inherit/s);
-    expect(html).toMatch(/\:where\(\.msg\.assistant\.error\) \.branch-at\s*\{[^}]*border-color:\s*inherit/s);
+    expect(html).toMatch(/\:where\(\.msg\.assistant\.error\) \.msg-actions\s*\{[^}]*background-color:\s*inherit/s);
+    expect(html).toMatch(/\:where\(\.msg\.assistant\.error\) \.msg-actions\s*\{[^}]*border-color:\s*inherit/s);
     // …and it must carry NO specificity of its own: a plain class here would outrank
-    // `.branch-at:hover:not(:disabled)` and silently kill the accent repaint on hover.
-    expect(html).not.toMatch(/^\.msg\.assistant\.error \.branch-at/m);
-    expect(html).toMatch(/\.branch-at:hover:not\(:disabled\)\s*\{[^}]*background:\s*var\(--accent-surface\)/s);
+    // `.msg-actions > button:hover:not(:disabled)` and silently kill the repaint on hover.
+    expect(html).not.toMatch(/^\.msg\.assistant\.error \.msg-actions/m);
+    // The hover reaction is stated ONCE for both halves, as a pair of variables the bubble kind
+    // restates: a copy key and a ✂ key must answer the same way under the same pointer.
+    expect(html).toMatch(/\.msg-actions\s*\{[^}]*--act-hover-bg:\s*var\(--accent-surface\)/s);
+    expect(html).toMatch(/--act-hover-fg:\s*var\(--accent\)/);
+    expect(html).toMatch(/\.msg-actions > button:hover:not\(:disabled\)\s*\{[^}]*background:\s*var\(--act-hover-bg\)/s);
     // For that inherited background to be safe the error bubble's surface must be OPAQUE and
     // come from the PALETTE: the risen tab overlaps the bubble above it, so an inherited alpha
     // would let that bubble show through. A role per theme also means both themes answer it.

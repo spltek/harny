@@ -60,6 +60,8 @@
     "mcp.toolsPick": "Choose which of this server's tools the model sees.",
     "mcp.toolsPickSome": "{hidden} of {total} tool(s) switched off in this session — click to choose.",
     "message.branch": "Branch the session from this point: everything up to and including this reply.",
+    "message.copied": "Copied to the clipboard.",
+    "message.copy": "Copy this message to the clipboard: its own text, as it was written — the markdown of a reply, the prompt as you typed it.",
     "message.cut": "Cut the conversation from here down: this message and everything after it.",
     "metrics.cache": "Input tokens served from the prompt cache (cheaper and faster).",
     "metrics.cacheRead": "Input tokens served from the prompt cache: {cached} ({saved}%).",

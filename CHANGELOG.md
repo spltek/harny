@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A bubble gets a COPY key, and it is the LEFT half of the action pill.** Every bubble that already carried a ⎇ branch (replies) or a ✂ cut (prompts) now carries two keys under one linguetta, split by a hairline: copy on the left, the bubble's own action on the right. It puts on the clipboard the message's OWN text — the markdown of a reply, the prompt as it was typed (`displayText`, so an inline attachment block never rides along) — captured from the model when the bubble is built, not scraped from the DOM, which holds the RENDERED version and would hand back a bold word without its `**`. It answers with a tick in the same slot for 1.2 s, and the tip changes with it, so the answer is also the accessible one. Copying changes nothing, so the key is NOT disabled while a run holds the session — that is exactly when a reply is worth taking — which is why the pill is two buttons and not one: `updateTranscriptActions` still locks only `.branch-at` / `.truncate-at`. Its legacy clipboard path is deliberately not the ⌘C one: `copyText()` falls back to `execCommand("copy")`, i.e. to the SELECTION, which here would have copied whatever the reader happened to have highlighted and reported success.
+
 ## [2.1.0] - 2026-11-28
 
 ### Added

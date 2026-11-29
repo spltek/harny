@@ -20,6 +20,9 @@ import pencil from "../../media/icons/pencil.svg";
 import trash from "../../media/icons/trash.svg";
 import branch from "../../media/icons/branch.svg";
 import scissors from "../../media/icons/scissors.svg";
+// The two faces of one gesture that changes nothing: the copy key answers with a copy mark, and
+// with the tick every other "done" in the panel answers with, in the same 12 px slot.
+import copy from "../../media/icons/copy.svg";
 import play from "../../media/icons/play.svg";
 import stop from "../../media/icons/stop.svg";
 import chevronDown from "../../media/icons/chevron-down.svg";
@@ -69,6 +72,7 @@ const ARTWORK = {
   trash,
   branch,
   scissors,
+  copy,
   play,
   stop,
   chevronDown,

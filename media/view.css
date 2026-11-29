@@ -665,8 +665,8 @@ body {
   /* Scroll anchoring stays ON here: the pin runs after layout (see the geometry net), so there is
      nothing for the browser to compensate — and a reader who parked mid-transcript keeps the
      pixel they were reading when a bubble ABOVE them grows. */
-  /* Top padding leaves room for the action tabs that slide UP out of the
-     first bubble (see .branch-at/.truncate-at); too little clips them. */
+  /* Top padding leaves room for the action pills that slide UP out of the first
+     bubble (see .msg-actions); too little clips them. */
   padding: 24px 0 0 10px;
   display: flex;
   flex-direction: column;
@@ -763,9 +763,9 @@ body {
 /* pre-wrap only for plain-text bubbles (user messages); markdown bubbles
    (assistant/tool) use breaks:true and white-space normal to avoid the
    ghost blank lines produced by markdown's structural newlines. */
-/* The ✂ tab is ~26px wide anchored 8px from the right, so a one-character
-   message (bubble ≈ 28px) would be narrower than the tab and it would stick
-   out to the left. This floor keeps the tab inside the bubble. */
+/* The action pill is ~47px wide anchored 8px from the right, so a one-character message
+   (bubble ≈ 28px) would be narrower than the pill and it would stick out to the left. This
+   floor keeps the pill inside the bubble — see the note on `min-width` below for the margin. */
 .msg.user {
   /* The brand mark's measure, in ONE place: its height is ONE line box (what the bubble's
      straight edge runs) and its width follows the artwork's own canvas, 15:11 — the file is
@@ -779,7 +779,11 @@ body {
   color: #fff;
   white-space: pre-wrap;
   position: relative;
-  min-width: 48px;
+  /* Wider than the action pill (47px: two 20px keys, the hairline, the padding and its 1px
+     frame) plus the 8px it is pinned to the right edge with, plus a margin of air on the other
+     side — a one-character prompt must hold its linguetta INSIDE the bubble with room to spare,
+     not with the two corners meeting. 56px put them 1px apart, which read as a mistake. */
+  min-width: 64px;
   text-align: center;
 }
 /* All four corners are the base bubble's 8px: a prompt is the plain lozenge, told apart by its
@@ -1112,38 +1116,84 @@ body {
 .msg-meta .meta-mode.build {
   color: var(--accent);
 }
-/* Bubble action tabs: the ⎇ branch key on assistant replies and the ✂ cut
-   key on user prompts become little "linguette" anchored to the bubble's
-   TOP-RIGHT. On hover they SLIDE UP out of the bubble (same fade/reveal as
-   before) so they stay clearly visible instead of blending into the text. */
-.branch-at,
-.truncate-at {
+/* The bubble's ACTION PILL: the copy key, a hairline, and the bubble's own key — the ⎇ branch
+   on assistant replies, the ✂ cut on user prompts. ONE "linguetta" anchored to the bubble's
+   TOP-RIGHT that SLIDES UP out of the bubble on hover (same fade/reveal as before), so the keys
+   stay clearly visible instead of blending into the text.
+   The pill owns the chrome — position, frame, colour, the reveal — and the keys are its two
+   HALVES, owning only their own reaction (below). That split is not decoration: the copy key has
+   to stay live while a run disables the destructive one, and a single <button> could only be all
+   or nothing. */
+.msg-actions {
   position: absolute;
   top: 0;
   right: 8px;
   z-index: 4;
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  align-items: stretch;
   height: 20px;
-  min-width: 24px;
-  padding: 0 6px;
+  padding: 0 2px;
   background: var(--surface-2);
   border: 1px solid var(--overlay-3);
   border-bottom: none;
   border-radius: 6px 6px 0 0;
   color: var(--fg-dim);
   line-height: 1;
-  cursor: pointer;
   opacity: 0;
   pointer-events: none;
   transform: translateY(6px);
   transition:
     opacity 0.14s ease,
-    transform 0.14s ease,
+    transform 0.14s ease;
+  /* Where a half goes when you point at it: ONE pair per bubble kind, so both keys of a pill
+     react the same way and a new kind of bubble has these two to restate and nothing else. */
+  --act-hover-bg: var(--accent-surface);
+  --act-hover-fg: var(--accent);
+}
+.msg:hover .msg-actions {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(-100%);
+}
+/* The two halves: a key is its glyph plus its own hit area, nothing else. Transparent on
+   purpose — the pill behind them is what carries the bubble's colour. */
+.msg-actions > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  padding: 0 4px;
+  background: transparent;
+  border: none;
+  color: inherit;
+  line-height: 1;
+  cursor: pointer;
+  transition:
     color 0.12s,
-    border-color 0.12s,
     background-color 0.12s;
+}
+/* The corners a half touches keep the pill's radius (6px outside, less the 1px border), so a
+   hover fill never squares off the linguetta. */
+.msg-actions > button:first-child {
+  border-radius: 5px 0 0 0;
+}
+.msg-actions > button:last-child {
+  border-radius: 0 5px 0 0;
+}
+/* "Two actions, not one wide one", without a word: `currentColor` and a fixed height, so the
+   rule takes the colour of the bubble it stands on (grey, orange, violet, red) and there is no
+   third value to keep in sync. */
+.msg-actions-sep {
+  align-self: center;
+  width: 1px;
+  height: 10px;
+  flex: none;
+  background: currentColor;
+  opacity: 0.3;
+}
+.msg-actions > button:hover:not(:disabled) {
+  color: var(--act-hover-fg);
+  background: var(--act-hover-bg);
 }
 /* …and on an ERROR bubble the tab is made of THAT bubble, because that bubble is not made of
    `--surface-2`: it carries a red wash and a red edge of its own. The tab INHERITS both
@@ -1151,57 +1201,37 @@ body {
    red bubble it stops reading as a black linguetta stuck on somebody else's message.
    That is why `--error-bg` is an OPAQUE, pre-composited value: the risen tab overlaps the
    bubble above it, so an inherited ALPHA would let that bubble show through the tab.
-   `:where()` so the correction carries ZERO specificity — `.branch-at:hover` is one class
-   deeper than the plain selector, and a real class here would outrank it and silently kill
-   the accent repaint on hover. */
-:where(.msg.assistant.error) .branch-at {
+   `:where()` so the correction carries ZERO specificity — `.msg-actions > button:hover` is
+   plain class + element + pseudo, and a real class here would outrank it and silently kill the
+   repaint on hover. */
+:where(.msg.assistant.error) .msg-actions {
   background-color: inherit;
   border-color: inherit;
 }
-/* The ✂ tab sits on an ORANGE user bubble: use the SAME orange as the
-   bubble so it reads as a tab made of the same material. */
-.truncate-at {
+/* The ✂ key and the copy key sit on an ORANGE user bubble: the pill is made of the SAME orange
+   as the bubble, so it reads as a tab made of the same material. */
+.msg.user .msg-actions {
   background: var(--user-msg);
   border-color: rgba(255, 255, 255, 0.28);
   color: #fff;
+  --act-hover-bg: var(--accent-strong);
+  --act-hover-fg: #fff;
 }
-.msg.assistant:hover .branch-at,
-.msg.user:hover .truncate-at {
-  opacity: 1;
-  pointer-events: auto;
-  transform: translateY(-100%);
-}
-/* Disabled (session working): fully inert — no hover reaction, hidden. */
-.msg.assistant:hover .branch-at:disabled,
-.msg.user:hover .truncate-at:disabled {
-  opacity: 0;
-  pointer-events: none;
-}
-/* Disabled (session working): hidden even WITHOUT hover. The global
-   button:disabled opacity (0.3) outranks the base .truncate-at opacity 0,
-   which left the tab faintly visible during a run. */
-.branch-at:disabled,
-.truncate-at:disabled {
-  opacity: 0;
-  pointer-events: none;
-}
-.branch-at:hover:not(:disabled) {
-  color: var(--accent);
-  border-color: var(--accent);
-  background: var(--accent-surface);
-}
-.truncate-at:hover:not(:disabled) {
-  color: #fff;
-  border-color: #fff;
-  background: var(--accent-strong);
-}
-/* …but on the CHECKPOINT header the ✂ tab is made of the violet the header is made of:
-   a terracotta tab on a violet card would look like it belongs to another bubble. */
-.msg.user.synthetic-summary .truncate-at {
+/* …but on the CHECKPOINT header the pill is made of the violet the header is made of: a
+   terracotta tab on a violet card would look like it belongs to another bubble. */
+.msg.user.synthetic-summary .msg-actions {
   background: var(--summary-msg);
+  --act-hover-bg: var(--summary-strong);
 }
-.msg.user.synthetic-summary .truncate-at:hover:not(:disabled) {
-  background: var(--summary-strong);
+/* Disabled (session working): the DESTRUCTIVE key goes inert and dims — the pill itself stays,
+   because the copy key beside it still works and the geometry must not move under the pointer.
+   Stated here because the global `button:disabled` would paint it at its own opacity, on a
+   background nobody chose. */
+.msg-actions > button:disabled {
+  opacity: 0.35;
+  pointer-events: none;
+  background: transparent;
+  color: inherit;
 }
 .msg.assistant.error {
   background: var(--error-bg);

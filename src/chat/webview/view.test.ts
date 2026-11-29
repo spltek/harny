@@ -8703,6 +8703,109 @@ describe("cut from user prompt bubble", () => {
   });
 });
 
+describe("copy from any bubble", () => {
+  /** A clipboard the test can read back: jsdom ships none, and the panel's first path is async. */
+  function stubClipboard(): string[] {
+    const written: string[] = [];
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: (text: string) => {
+          written.push(text);
+          return Promise.resolve();
+        },
+      },
+    });
+    return written;
+  }
+  /** Let the microtasks of `copyBubbleText(...).then(...)` run. */
+  async function settle(): Promise<void> {
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  }
+  afterEach(() => {
+    delete (navigator as unknown as Record<string, unknown>).clipboard;
+    vi.useRealTimers();
+  });
+
+  const TWO = [
+    { role: "user", content: "q", timestamp: 1 },
+    { role: "assistant", content: "a", timestamp: 2 },
+  ];
+
+  it("puts the copy key BESIDE the action key, in ONE pill, copy on the left", async () => {
+    await loadView();
+    hostMessage({ type: "refresh", messages: TWO });
+    const userPill = document.querySelector(".msg.user .msg-actions") as HTMLElement;
+    const replyPill = document.querySelector(".msg.assistant .msg-actions") as HTMLElement;
+    // Three children: the copy key, the hairline that says "two actions", the bubble's own key.
+    expect(userPill.children).toHaveLength(3);
+    expect(userPill.children[0].classList.contains("msg-copy")).toBe(true);
+    expect(userPill.children[1].classList.contains("msg-actions-sep")).toBe(true);
+    expect(userPill.children[2].classList.contains("truncate-at")).toBe(true);
+    expect(replyPill.children[0].classList.contains("msg-copy")).toBe(true);
+    expect(replyPill.children[2].classList.contains("branch-at")).toBe(true);
+    // Artwork, in the same slot as the key beside it, and it explains itself like every control.
+    expect(replyPill.querySelector(".msg-copy svg")).toBeTruthy();
+    expect(replyPill.querySelector(".msg-copy")?.getAttribute("data-tip")).toBe("message.copy");
+  });
+
+  it("copies the SOURCE of the bubble, not the rendered DOM", async () => {
+    const written = stubClipboard();
+    await loadView();
+    hostMessage({
+      type: "refresh",
+      messages: [
+        // `displayText` is what the bubble shows; `content` is what carries the prompt + its
+        // attachment blocks — the copy key follows the SCREEN, so this one copies "q typed".
+        { role: "user", content: "**q** raw", displayText: "q typed", timestamp: 1 },
+        { role: "assistant", content: "## a\n\n- one", timestamp: 2 },
+      ],
+    });
+    (document.querySelector(".msg.assistant .msg-copy") as HTMLButtonElement).click();
+    (document.querySelector(".msg.user .msg-copy") as HTMLButtonElement).click();
+    await settle();
+    // The markdown of the reply, the prompt as it was typed: a copy you cannot paste back into a
+    // prompt is not the copy this key promises.
+    expect(written).toEqual(["## a\n\n- one", "q typed"]);
+    // …and copying is not an action on the SESSION: nothing is posted.
+    expect(posted.some((m) => ["branchAt", "truncateAt"].includes((m as { type?: string }).type ?? ""))).toBe(false);
+  });
+
+  it("stays live while a run disables the key beside it", async () => {
+    const written = stubClipboard();
+    await loadView();
+    hostMessage({ type: "refresh", messages: TWO });
+    const copy = document.querySelector(".msg.assistant .msg-copy") as HTMLButtonElement;
+    const branch = document.querySelector(".msg.assistant .branch-at") as HTMLButtonElement;
+    hostMessage({ type: "status", active: true });
+    expect(branch.disabled).toBe(true);
+    expect(copy.disabled).toBe(false);
+    copy.click();
+    await settle();
+    expect(written).toEqual(["a"]);
+  });
+
+  it("answers with a tick in the SAME slot, then goes back to the copy mark", async () => {
+    stubClipboard();
+    vi.useFakeTimers();
+    await loadView();
+    hostMessage({ type: "refresh", messages: [{ role: "assistant", content: "a", timestamp: 1 }] });
+    const copy = document.querySelector(".msg.assistant .msg-copy") as HTMLButtonElement;
+    expect(copy.getAttribute("data-tip")).toBe("message.copy");
+    copy.click();
+    await settle();
+    expect(copy.getAttribute("data-tip")).toBe("message.copied");
+    // One glyph, swapped: the pill must not move under the pointer that just clicked it.
+    expect(copy.querySelectorAll("svg")).toHaveLength(1);
+    vi.advanceTimersByTime(1199);
+    expect(copy.getAttribute("data-tip")).toBe("message.copied");
+    vi.advanceTimersByTime(1);
+    expect(copy.getAttribute("data-tip")).toBe("message.copy");
+  });
+});
+
 describe("harness-injected prompts", () => {
   it("renders ONLY the non-typed (harness) messages as light-blue 'Nudge' bubbles", async () => {
     await loadView();
