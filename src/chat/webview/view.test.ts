@@ -8804,6 +8804,96 @@ describe("copy from any bubble", () => {
     vi.advanceTimersByTime(1);
     expect(copy.getAttribute("data-tip")).toBe("message.copy");
   });
+
+  it("the LIVE bubble gets one too, and it copies what was typed", async () => {
+    // The pill is attached where the bubble is created (a just-sent prompt, before the host has
+    // echoed anything back): that call site is a second one, and it is the one you can actually
+    // reach first in a real session. The fixture seeds a `hello` prompt, so the bubble under test
+    // is the LAST one — and it must be the last one for a reason, not by luck.
+    const written = stubClipboard();
+    await loadView();
+    const seeded = document.querySelectorAll("#messages .msg.user").length;
+    const input = document.getElementById("user-input") as HTMLTextAreaElement;
+    input.value = "just typed";
+    (document.getElementById("send-btn") as HTMLButtonElement).click();
+    const users = [...document.querySelectorAll("#messages .msg.user")] as HTMLElement[];
+    expect(users).toHaveLength(seeded + 1);
+    const live = users[users.length - 1];
+    expect(live.textContent).toContain("just typed");
+    expect(live.querySelectorAll(".msg-actions")).toHaveLength(1);
+    const copy = live.querySelector(".msg-copy") as HTMLButtonElement;
+    expect(copy).toBeTruthy();
+    copy.click();
+    await settle();
+    expect(written).toEqual(["just typed"]);
+    // …and the host echo REPLACES the optimistic bubble with the real one, not a second pill.
+    hostMessage({
+      type: "refresh",
+      messages: [{ role: "user", content: "just typed", timestamp: 1 }],
+    });
+    expect(document.querySelectorAll("#messages .msg.user")).toHaveLength(1);
+    expect(document.querySelectorAll("#messages .msg-actions")).toHaveLength(1);
+  });
+
+  it("with no clipboard API, the legacy path is handed the TEXT — never the selection", async () => {
+    // The reason `copyBubbleText` is not `copyText`: that one's fallback copies the SELECTION, so a
+    // refused async write would have put whatever the reader had highlighted on the clipboard and
+    // called it a success. Here the payload is a textarea nobody paints, holding the string.
+    await loadView();
+    hostMessage({ type: "refresh", messages: [{ role: "assistant", content: "## a\n\n- one", timestamp: 1 }] });
+    // Something else entirely is selected: if this ends up on the clipboard, the test fails.
+    const range = document.createRange();
+    range.selectNodeContents(document.querySelector(".msg.assistant")!);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+    const payloads: (string | undefined)[] = [];
+    const realExec = document.execCommand;
+    (document as unknown as { execCommand: (c: string) => boolean }).execCommand = (c: string) => {
+      // jsdom has no clipboard: the holder is the only readonly textarea in the document.
+      const holder = document.querySelector("textarea[readonly]") as HTMLTextAreaElement | null;
+      payloads.push(c === "copy" ? holder?.value : undefined);
+      return true;
+    };
+    try {
+      (document.querySelector(".msg.assistant .msg-copy") as HTMLButtonElement).click();
+      await settle();
+      expect(payloads).toEqual(["## a\n\n- one"]);
+      // …and the holder never stays behind in the document.
+      expect(document.querySelector("textarea[readonly]")).toBeNull();
+    } finally {
+      (document as unknown as { execCommand: unknown }).execCommand = realExec;
+    }
+  });
+
+  it("a copy that FAILS says nothing: no tick, and the tip stays the one you pressed", async () => {
+    // The failure a copy button must not have: claiming a copy that did not happen. A refusing
+    // execCommand is the whole fallback gone, so the key must look exactly as it did before.
+    await loadView();
+    hostMessage({ type: "refresh", messages: [{ role: "assistant", content: "a", timestamp: 1 }] });
+    vi.useFakeTimers();
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: () => Promise.reject(new Error("not focused")) },
+    });
+    const realExec = document.execCommand;
+    (document as unknown as { execCommand: () => boolean }).execCommand = () => false;
+    try {
+      const copy = document.querySelector(".msg.assistant .msg-copy") as HTMLButtonElement;
+      const mark = copy.innerHTML;
+      copy.click();
+      await settle();
+      expect(copy.getAttribute("data-tip")).toBe("message.copy");
+      // The glyph it wore before the click, unchanged: no tick for a copy that did not happen.
+      expect(copy.innerHTML).toBe(mark);
+      // No timer was armed either: the key does not "un-tick" a tick it never showed.
+      vi.advanceTimersByTime(5000);
+      expect(copy.getAttribute("data-tip")).toBe("message.copy");
+    } finally {
+      (document as unknown as { execCommand: unknown }).execCommand = realExec;
+    }
+  });
 });
 
 describe("harness-injected prompts", () => {
@@ -8824,6 +8914,10 @@ describe("harness-injected prompts", () => {
     expect(harnessEl.querySelector(".harness-md strong")?.textContent).toContain("Parallel is ON");
     expect(harnessEl.querySelector(".harness-md")?.textContent).toContain("did NOT delegate");
     expect(harnessEl.querySelector(".truncate-at")).toBeNull();
+    // No pill AT ALL, copy key included: a nudge is the harness talking, not the reader — there
+    // is nothing there of yours to take. (The pill now means "actions on this bubble", and a
+    // nudge has none: not even the harmless half.)
+    expect(harnessEl.querySelector(".msg-actions")).toBeNull();
     // The typed message keeps the NORMAL orange bubble (no harness marker).
     const typed = document.querySelector(".msg.user:not(.harness)") as HTMLElement;
     expect(typed).toBeTruthy();
