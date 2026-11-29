@@ -4423,7 +4423,16 @@ async function copyText(text: string, range: Range | null): Promise<boolean> {
  *  reported success — the one failure a copy button must never have.
  *
  *  So the legacy path, when it is needed at all, is given its own payload: a textarea nobody
- *  paints, selected for the length of one `execCommand`. */
+ *  paints, selected for the length of one `execCommand`.
+ *
+ *  THREE mutations of this function survive by construction, and they are named here so nobody
+ *  hunts them again (`survivors-baseline.json` carries them under `webview`):
+ *    - the `?.` on `navigator.clipboard` — removing it only turns "no clipboard API" into a throw
+ *      INSIDE the `try` three lines down, i.e. into the same fall-through, so the guard's only job
+ *      is to say so out loud;
+ *    - the VALUE of `readonly` — it is a boolean attribute: any string sets it, and `""` is the
+ *      spelling that says "a flag, not a value";
+ *    - emptying the `catch` body — it holds a comment, so there is nothing to delete. */
 async function copyBubbleText(text: string): Promise<boolean> {
   if (!text.trim()) return false;
   if (navigator.clipboard?.writeText) {

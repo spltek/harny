@@ -8779,6 +8779,48 @@ describe("copy from any bubble", () => {
     expect(replyPill.querySelector(".msg-copy")?.getAttribute("data-tip")).toBe("message.copy");
   });
 
+  it("the two keys SAY which is which — in words, and in artwork", async () => {
+    // A copy key that wears the scissors' glyph, or a cut key tipped `message.branch`, is invisible
+    // to every class assertion and to `textContent` alike: the pill is artwork plus a tip. A GLYPH
+    // is pinned, not a name, so the swap cannot hide — the two fragments are the first stroke of
+    // `media/icons/scissors.svg` and `media/icons/branch.svg` (the artwork itself is `icons.test.ts`'s
+    // to guard; this only says which file each key wears).
+    const SCISSORS = "M20 4 8.12";
+    const BRANCH = "M6 3v12";
+    await loadView();
+    hostMessage({ type: "refresh", messages: TWO });
+    const cut = document.querySelector(".msg.user .truncate-at") as HTMLButtonElement;
+    const branch = document.querySelector(".msg.assistant .branch-at") as HTMLButtonElement;
+    expect(cut.getAttribute("data-tip")).toBe("message.cut");
+    expect(branch.getAttribute("data-tip")).toBe("message.branch");
+    // Scissors on the prompt, branch on the reply — in that order, not swapped.
+    expect(cut.querySelector("svg")!.innerHTML).toContain(SCISSORS);
+    expect(branch.querySelector("svg")!.innerHTML).toContain(BRANCH);
+    expect(cut.querySelector("svg")!.innerHTML).not.toContain(BRANCH);
+  });
+
+  it("a click on a key stops AT the key — the bubble is not a control", async () => {
+    // Everything above a bubble listens: `#messages` runs a full lock pass on any click ("a section
+    // header may have toggled") and the document closes popovers. A key that let its click through
+    // would therefore read as "somebody clicked the transcript" — so all three of them consume it.
+    stubClipboard();
+    await loadView();
+    hostMessage({ type: "refresh", messages: TWO });
+    const seen: string[] = [];
+    const transcript = document.getElementById("messages")!;
+    transcript.addEventListener("click", () => seen.push("messages"));
+    document.addEventListener("click", () => seen.push("document"));
+    (document.querySelector(".msg.user .msg-copy") as HTMLButtonElement).click();
+    (document.querySelector(".msg.user .truncate-at") as HTMLButtonElement).click();
+    (document.querySelector(".msg.assistant .branch-at") as HTMLButtonElement).click();
+    await settle();
+    expect(seen).toEqual([]);
+    // …and the probe is real: a click on the bubble itself DOES travel, so an empty list above
+    // would have meant a broken listener rather than a consumed click.
+    (document.querySelector(".msg.assistant") as HTMLElement).click();
+    expect(seen).toEqual(["messages", "document"]);
+  });
+
   it("copies the SOURCE of the bubble, not the rendered DOM", async () => {
     const written = stubClipboard();
     await loadView();
@@ -8833,6 +8875,61 @@ describe("copy from any bubble", () => {
     expect(copy.getAttribute("data-tip")).toBe("message.copy");
   });
 
+  it("copies twice, and the tick runs from the LAST click", async () => {
+    // Two copies in a row are two ticks, not one: the first timer is cancelled when the second
+    // copy lands, or the tick vanishes early — over a key that DID just copy, which reads as a
+    // failure. Fat-fingered double copies are the normal way to reach this.
+    const written = stubClipboard();
+    vi.useFakeTimers();
+    await loadView();
+    hostMessage({ type: "refresh", messages: [{ role: "assistant", content: "a", timestamp: 1 }] });
+    const copy = document.querySelector(".msg.assistant .msg-copy") as HTMLButtonElement;
+    copy.click();
+    await settle();
+    vi.advanceTimersByTime(600);
+    copy.click();
+    await settle();
+    expect(copy.getAttribute("data-tip")).toBe("message.copied");
+    // 1300 ms after the FIRST click, 700 after the second: the first timer must be gone.
+    vi.advanceTimersByTime(700);
+    expect(copy.getAttribute("data-tip")).toBe("message.copied");
+    vi.advanceTimersByTime(500);
+    expect(copy.getAttribute("data-tip")).toBe("message.copy");
+    expect(written).toEqual(["a", "a"]);
+  });
+
+  it("a bubble with nothing of its OWN to say refuses to copy, and does not pretend", async () => {
+    // The guard that closes the last lie a copy key could tell. A bubble exists for messages the
+    // transcript does not skip, so its own text can be empty: an image-only prompt (what was TYPED
+    // is `""`, the bubble is the preview) or a prompt that is only whitespace. Copying `""` would
+    // replace whatever the reader had on the clipboard with nothing and tick as if it had gone
+    // well, and `"   "` would do exactly the same.
+    const written = stubClipboard();
+    await loadView();
+    hostMessage({
+      type: "refresh",
+      messages: [
+        { role: "user", content: "", displayText: "", timestamp: 1 },
+        { role: "user", content: "   ", timestamp: 2 },
+      ],
+    });
+    const copies = [...document.querySelectorAll(".msg.user .msg-copy")] as HTMLButtonElement[];
+    expect(copies).toHaveLength(2);
+    const armed = vi.spyOn(window, "setTimeout");
+    for (const copy of copies) {
+      const mark = copy.innerHTML;
+      copy.click();
+      await settle();
+      expect(copy.getAttribute("data-tip")).toBe("message.copy");
+      expect(copy.innerHTML).toBe(mark);
+    }
+    // Nothing reached the clipboard at all — not even the empty string.
+    expect(written).toEqual([]);
+    // …and no timer was armed: the key never entered the "copied" state it would have to leave.
+    expect(armed).not.toHaveBeenCalled();
+    armed.mockRestore();
+  });
+
   it("the LIVE bubble gets one too, and it copies what was typed", async () => {
     // The pill is attached where the bubble is created (a just-sent prompt, before the host has
     // echoed anything back): that call site is a second one, and it is the one you can actually
@@ -8877,17 +8974,34 @@ describe("copy from any bubble", () => {
     sel.addRange(range);
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
     const payloads: (string | undefined)[] = [];
+    // OBSERVATIONS, not assertions: anything thrown in here is swallowed by the `catch` that
+    // `copyBubbleText` wraps around this very call, so an assertion would report a green test over
+    // a broken holder — the mutation run survived three mutants that way before these moved out.
+    const holders: { where: string; start: number | null; end: number | null; size: number }[] = [];
     const realExec = document.execCommand;
     (document as unknown as { execCommand: (c: string) => boolean }).execCommand = (c: string) => {
       // jsdom has no clipboard: the holder is the only readonly textarea in the document.
       const holder = document.querySelector("textarea[readonly]") as HTMLTextAreaElement | null;
       payloads.push(c === "copy" ? holder?.value : undefined);
+      holders.push({
+        where: `${holder?.style.position}|${holder?.style.top}|${holder?.style.opacity}`,
+        start: holder?.selectionStart ?? null,
+        end: holder?.selectionEnd ?? null,
+        size: holder?.value.length ?? -1,
+      });
       return true;
     };
     try {
       (document.querySelector(".msg.assistant .msg-copy") as HTMLButtonElement).click();
       await settle();
       expect(payloads).toEqual(["## a\n\n- one"]);
+      // The holder must be somewhere nobody looks — fixed, off-screen, transparent — or the page
+      // grows a textarea at its end for a frame, and the reader sees it flash.
+      expect(holders[0].where).toBe("fixed|-1000px|0");
+      // …and SELECTED for the length of the call: `execCommand("copy")` copies the SELECTION, so
+      // without `select()` the clipboard would keep the range that happened to be selected instead.
+      expect(holders[0].start).toBe(0);
+      expect(holders[0].end).toBe(holders[0].size);
       // …and the holder never stays behind in the document.
       expect(document.querySelector("textarea[readonly]")).toBeNull();
     } finally {
@@ -8918,6 +9032,30 @@ describe("copy from any bubble", () => {
       // No timer was armed either: the key does not "un-tick" a tick it never showed.
       vi.advanceTimersByTime(5000);
       expect(copy.getAttribute("data-tip")).toBe("message.copy");
+    } finally {
+      (document as unknown as { execCommand: unknown }).execCommand = realExec;
+    }
+  });
+
+  it("a legacy copy that THROWS is a failure too, and the holder still goes away", async () => {
+    // The last way a copy can fail: `execCommand` does not answer false, it throws (a document
+    // without a clipboard, a webview that refuses). Same answer as a refusal — no tick — and the
+    // textarea must not survive the throw: it is removed in a `finally`, not after the return.
+    await loadView();
+    hostMessage({ type: "refresh", messages: [{ role: "assistant", content: "a", timestamp: 1 }] });
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+    const realExec = document.execCommand;
+    (document as unknown as { execCommand: () => boolean }).execCommand = () => {
+      throw new Error("refused");
+    };
+    try {
+      const copy = document.querySelector(".msg.assistant .msg-copy") as HTMLButtonElement;
+      const mark = copy.innerHTML;
+      copy.click();
+      await settle();
+      expect(copy.getAttribute("data-tip")).toBe("message.copy");
+      expect(copy.innerHTML).toBe(mark);
+      expect(document.querySelector("textarea[readonly]")).toBeNull();
     } finally {
       (document as unknown as { execCommand: unknown }).execCommand = realExec;
     }

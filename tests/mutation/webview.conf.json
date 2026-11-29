@@ -7,21 +7,27 @@
   },
   "tempDirName": ".cache/stryker-tmp",
   "mutate": [
-    "src/chat/webview/view.ts:7419-7449",
+    "src/chat/webview/view.ts:7428-7458",
     "src/chat/webview/view.ts:1530-1617",
     "src/chat/webview/view.ts:1608-1639",
     "src/chat/webview/view.ts:1679-1761",
     "src/chat/webview/view.ts:1759-1783",
     "src/chat/webview/view.ts:3530-3550",
-    "src/chat/webview/view.ts:6193-6208",
-    "src/chat/webview/view.ts:6329-6337",
-    "src/chat/webview/view.ts:7973-7987",
-    "src/chat/webview/view.ts:8193-8196",
-    "src/chat/webview/view.ts:8287-8325",
-    "src/chat/webview/view.ts:8344-8354"
+    "src/chat/webview/view.ts:6202-6217",
+    "src/chat/webview/view.ts:6338-6346",
+    "src/chat/webview/view.ts:7982-7996",
+    "src/chat/webview/view.ts:8202-8205",
+    "src/chat/webview/view.ts:8296-8334",
+    "src/chat/webview/view.ts:8353-8363",
+    "src/chat/webview/view.ts:3287-3317",
+    "src/chat/webview/view.ts:3339-3357",
+    "src/chat/webview/view.ts:4436-4459"
   ],
   "coverageAnalysis": "perTest",
-  "reporters": ["clear-text", "json"],
+  "reporters": [
+    "clear-text",
+    "json"
+  ],
   "jsonReporter": {
     "fileName": ".cache/mutation/mutation.json"
   },

@@ -75,6 +75,18 @@ const ANCHORS: Record<string, string[]> = {
     'return looksLikeJson(text) ? "json" : undefined;',
     "function looksLikeJson(text: string): boolean {",
     "JSON.parse(text);",
+    // the COPY key — the pill's left half: what it copies, what it answers, and how long for
+    "const COPIED_MS = 1200;",
+    "function copyKey(text: string): HTMLButtonElement {",
+    "window.clearTimeout(timer);",
+    'function attachBubbleActions(el: HTMLElement, index: number, text: string, kind: "branch" | "cut"): void {',
+    'setTip(b, kind === "branch" ? "message.branch" : "message.cut");',
+    'b.innerHTML = icon(kind === "branch" ? "branch" : "scissors", 12);',
+    // …and the copy itself: what may be copied, and the three ways a browser says no
+    "async function copyBubbleText(text: string): Promise<boolean> {",
+    "if (!text.trim()) return false;",
+    'holder.style.cssText = "position:fixed;top:-1000px;left:-1000px;opacity:0";',
+    "holder.select();",
   ],
   "src/chat/chat-view.ts": [
     "private refreshTranscript(rt: SessionRuntime",
