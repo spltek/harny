@@ -66,6 +66,9 @@ information in plain text, for tools that read text more reliably than they read
   allowlisted because they print text; the spellings that write stay refused.
 - MCP (Model Context Protocol) servers, installed once and scoped per conversation, with an
   `analyzeTools` allow-list that denies writes during previews by default.
+- Bubbles carry actions: branch a reply, cut the session at a prompt, and copy either — the copy
+  key puts the message's OWN markdown on the clipboard (not the rendered text) and stays live
+  while a run works.
 - Agent skills: a folder with a `SKILL.md` under `.agents/skills`, `.claude/skills` or `.pi/skills`;
   called by name with `/skill <name> <task>`, or activated by the model from the catalog.
 
