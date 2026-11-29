@@ -555,21 +555,18 @@ function clearComposition(id: string | undefined): void {
   persistCompositions();
 }
 
-// ── Per-session VIEW MEMORY: where you were, and what you had open ──
+// ── Per-session VIEW MEMORY: what you had open ──
 /**
  * A transcript is rebuilt from history on every switch (and on every refresh), so
- * without this a session you were reading comes back scrolled to the end with every
- * section folded. That is the last thing a tab switch must not throw away.
+ * without this a session you come back to has every section folded.
+ *
+ * The SCROLL is deliberately NOT remembered: opening a session lands on its end, always.
+ * A saved offset is a claim about a transcript that has grown since — a run went on, a
+ * compaction rewrote the head — so restoring it would drop the reader into the middle of
+ * a history they have never seen. The last message is the one thing that is always the
+ * same place, and it is where a conversation is picked up.
  */
 interface ViewMemory {
-  scrollTop: number;
-  /** True when the box was AT THE END when you left it: such a session comes back at its end (and,
-   *  if a run is live there, following it), the others go back exactly where they were.
-   *  A POSITION MEASURED AT STASH TIME, deliberately not `autoScroll`: off the clock the switch is
-   *  always false, so storing it would say "parked mid-read" about every idle session you were
-   *  simply sitting at the bottom of — and the next visit would restore an offset that is no longer
-   *  the end because the session has grown since. */
-  pinned: boolean;
   /** Indexes (document order) of the EXPANDED sections. Appends only ADD sections
    * at the end, so the indexes of an existing transcript stay valid. */
   open: number[];
@@ -581,15 +578,13 @@ function transcriptSections(): HTMLElement[] {
   return Array.from(messagesEl.querySelectorAll<HTMLElement>(TRANSCRIPT_SECTIONS));
 }
 
-/** Park scroll position and expanded sections of the session we are leaving. */
+/** Park the expanded sections of the session we are leaving. */
 function stashViewMemory(id: string | undefined): void {
   const open: number[] = [];
   transcriptSections().forEach((body, i) => {
     if (!body.classList.contains("collapsed")) open.push(i);
   });
-  // `gapFromEnd()` and not the switch (see the field's note): at the end is the end, whoever put you
-  // there, and the epsilon is the same rounding guard the pin uses.
-  viewMemory.set(draftKey(id), { scrollTop: messagesEl.scrollTop, pinned: gapFromEnd() <= BOTTOM_EPS, open });
+  viewMemory.set(draftKey(id), { open });
 }
 
 /**
@@ -615,11 +610,10 @@ function noteTranscriptSize(id: string | undefined, size: number): void {
   if (mem) mem.open = [];
 }
 
-/** Put scroll position and expanded sections back (no-op on a first visit).
- * `withScroll: false` restores only the sections — the `refresh` path already owns
- * the scroll through its anchor (which survives content growth better than an
- * absolute offset). */
-function restoreViewMemory(id: string | undefined, withScroll = true): void {
+/** Put the expanded sections back (no-op on a first visit). Never the scroll: every
+ * open lands on the end (see `paintPin`), which is the one position that means the same
+ * thing before and after a rebuild. */
+function restoreViewMemory(id: string | undefined): void {
   const mem = viewMemory.get(draftKey(id));
   if (!mem) return;
   // What was open. The live streaming block is skipped: it follows the stream, not
@@ -632,14 +626,6 @@ function restoreViewMemory(id: string | undefined, withScroll = true): void {
     const wantOpen = open.has(i);
     setBodyFold(body, wantOpen);
   });
-  if (withScroll && !mem.pinned) {
-    // The position that comes back is this session's own, and so is the Follow: restoring a parked
-    // reader and then pinning on the next delta is the drag-back this design exists to avoid.
-    messagesEl.scrollTop = mem.scrollTop;
-    syncLedger(); // OUR write, so not a hand: the ledger moves with it
-    paintPin = false; // the opening paint's allowance is withdrawn: this offset was chosen, not defaulted
-    setFollow(false);
-  }
 }
 
 // ── Pending messages (queue/steer) typed while the session works: rendered by
@@ -1657,7 +1643,7 @@ function settle(handWentBack: boolean): void {
  * follow and still has to open on its last message, because the alternative is opening it at
  * whatever offset the previous session happened to leave behind. It is a WIDTH OF ONE SETTLE and not
  * a mode: once the rebuilt bubbles have reported their height, the reader owns the position again
- * (and `restoreViewMemory` withdraws it for a session you were reading). */
+ * (any scroll of theirs withdraws it, and so does `setFollow`). */
 let paintPin = false;
 
 // ── The switch, ENFORCED ──
@@ -7773,7 +7759,7 @@ window.addEventListener("message", (e) => {
       // to the prompt so the user can keep typing from the clean point.
       if (Array.isArray(msg.skills)) renderSkills(msg.skills);
       // Open sections back, scroll NOT (the anchor below is authoritative there).
-      restoreViewMemory(activeId, false);
+      restoreViewMemory(activeId);
       // The content is settled: put the reader back where they were.
       restoreScrollAnchor(anchor);
       focusPrompt();
@@ -8499,9 +8485,10 @@ function renderViewState(state: {
   // rebuilt bubbles report their size.
   applyWorkingLock();
   setFollow(true);
-  // …unless you had left THIS session mid-read: then its scroll offset and its
-  // open sections come back instead of being thrown away (see stashViewMemory), and the park wins
-  // over the grant — a session you were reading is not one to yank to the end.
+  // …and what you had OPEN comes back with it (see stashViewMemory). The SCROLL is not carried
+  // over: every open lands on the end, whether the session is new, working, or one you left
+  // halfway down — a saved offset would point into a transcript that has grown since, and the
+  // last message is where a conversation is picked up.
   paintPin = true; // a fresh context opens at its end: a paint, not a follow (see the flag)
   restoreViewMemory(activeId);
   // The accent fill under every knob follows its value, and a config push is what moves them

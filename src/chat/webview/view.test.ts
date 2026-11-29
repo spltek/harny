@@ -3808,13 +3808,13 @@ describe("view webview client", () => {
     expect(msgs.scrollTop).toBe(500);
   });
 
-  it("restores the reading position of a session you come back to", async () => {
+  it("opens a session at its END, even if you left it halfway down", async () => {
     await loadView(); // activeId "a"
     const msgs = document.getElementById("messages") as HTMLElement;
     Object.defineProperty(msgs, "scrollHeight", { configurable: true, value: 900 });
     Object.defineProperty(msgs, "clientHeight", { configurable: true, value: 300 });
     Object.defineProperty(msgs, "scrollTop", { configurable: true, writable: true, value: 120 });
-    (document.getElementById("autoscroll") as HTMLButtonElement).click(); // the reader parks
+    (document.getElementById("autoscroll") as HTMLButtonElement).click(); // the reader parks here
 
     const A = { id: "a", name: "A", createdAt: 1, updatedAt: 2, messageCount: 1 };
     const B = { id: "b", name: "B", createdAt: 1, updatedAt: 2, messageCount: 1 };
@@ -3833,12 +3833,61 @@ describe("view webview client", () => {
 
     go("b", 1); // leave A…
     nextFrame();
-    expect(msgs.scrollTop).toBe(600); // B is a first visit: pinned to its end (900 - 300)
+    expect(msgs.scrollTop).toBe(600); // B opens at its end (900 - 300)
     go("a", 2); // …and come back
+    nextFrame();
 
-    // Back where the reader was, not yanked to the end. The net cannot steal this: its notification
-    // is a LATER task, and by the time it arrives the restore has already disarmed the Follow.
-    expect(msgs.scrollTop).toBe(120);
+    // The END, not the offset A was left at: a saved offset describes a transcript that may have
+    // grown since (a run went on, a compaction rewrote the head), so it would drop the reader into
+    // the middle of a history they have never seen. The last message is the place that always means
+    // the same thing, and parking is a position to defend INSIDE a session, not across an open.
+    expect(msgs.scrollTop).toBe(600);
+  });
+
+  it("opens a session that is WORKING at its end too — and keeps following from there", async () => {
+    await loadView(); // activeId "a"
+    const auto = () => document.getElementById("autoscroll") as HTMLButtonElement;
+    const msgs = document.getElementById("messages") as HTMLElement;
+    let height = 900; // the live turn grows: the getter is what makes the second half mean something
+    Object.defineProperty(msgs, "scrollHeight", { configurable: true, get: () => height });
+    Object.defineProperty(msgs, "clientHeight", { configurable: true, value: 300 });
+    Object.defineProperty(msgs, "scrollTop", { configurable: true, writable: true, value: 120 });
+    auto().click(); // the reader parks HERE, in a session that goes on working without them
+
+    const A = { id: "a", name: "A", createdAt: 1, updatedAt: 2, messageCount: 1 };
+    const B = { id: "b", name: "B", createdAt: 1, updatedAt: 2, messageCount: 1 };
+    const go = (id: string, seq: number) =>
+      hostMessage({
+        type: "switchView",
+        switchSeq: seq,
+        sessions: [A, B],
+        openIds: ["a", "b"],
+        activeId: id,
+        messages: [{ role: "user", content: "go", timestamp: 1 }],
+        config: {},
+        workingIds: ["a"],
+        streaming: true,
+      });
+
+    go("b", 1); // away while A keeps working…
+    nextFrame();
+    go("a", 2); // …and back
+    nextFrame();
+
+    // The park does NOT come with it — and this is the case that used to be worst: the old rule put
+    // the reader back on the saved pixel AND forced the Follow off, so it restored a position that
+    // had stopped being the end under a run that was writing BELOW it. The answer grew off-screen
+    // and nothing said so. Opening is opening, working or not.
+    expect(msgs.scrollTop).toBe(600);
+    expect(auto().getAttribute("aria-pressed")).toBe("true"); // …and the Follow came back with it
+
+    // The end is then RE-TAKEN as the turn grows, not merely reached once: the net pins on geometry,
+    // and the guard inside it asks the switch — which is lit.
+    height = 1200;
+    hostMessage({ type: "thinkingDelta", content: "more thinking" });
+    nextFrame();
+    expect(msgs.scrollTop).toBe(900);
+    expect(auto().getAttribute("aria-pressed")).toBe("true");
   });
 
   it("keeps following the stream when the session was PINNED when you left it", async () => {
@@ -3870,7 +3919,7 @@ describe("view webview client", () => {
     expect(msgs.scrollTop).toBe(600); // still pinned: the live turn keeps growing
   });
 
-  it("a rebuild puts the box back where the reader was — and NOTHING arms the Follow", async () => {
+  it("a position is not an intent: a SWITCH lands on the end and leaves the Follow alone", async () => {
     await loadView(); // activeId "a"
     const auto = () => document.getElementById("autoscroll") as HTMLButtonElement;
     const msgs = document.getElementById("messages") as HTMLElement;
@@ -3897,28 +3946,29 @@ describe("view webview client", () => {
     msgs.dispatchEvent(new Event("scroll"));
     expect(auto().getAttribute("aria-pressed")).toBe("false");
 
-    // The box moves with NO event behind it — a rebuild, an anchor shift, a memory restore — and
-    // lands near the end. It STAYS there and the switch STAYS off: a position is not an intent, so
-    // parking thirty pixels short of the end is parking. The old rule armed the Follow from exactly
-    // here, which is the reported "it came back on by itself while I was reading".
+    // Thirty pixels of transcript near the end, then a tab round trip: the box comes back ON the end
+    // because that is what opening a session means — but the switch STAYS off, because nothing is
+    // working here and a position is not an intent. The old rule armed the Follow from exactly here,
+    // which is the reported "it came back on by itself while I was reading".
     msgs.scrollTop = 570;
     go("b", 1);
     nextFrame();
     go("a", 2);
     nextFrame();
-    expect(msgs.scrollTop).toBe(570);
-    msgs.dispatchEvent(new Event("scroll")); // the delivery of the restore
+    expect(msgs.scrollTop).toBe(600);
+    msgs.dispatchEvent(new Event("scroll")); // the delivery of the opening paint
     expect(auto().getAttribute("aria-pressed")).toBe("false");
+    expect(msgs.scrollTop).toBe(600); // and nothing drags it back off the end either
 
-    // …and 300px short is somewhere else, and there it STAYS — no event needed to defend it.
+    // Mid-transcript is no different: every open lands on the end, and the pill stays dark.
     msgs.scrollTop = 300;
     go("b", 3);
     nextFrame();
     go("a", 4);
     nextFrame();
-    expect(msgs.scrollTop).toBe(300);
+    expect(msgs.scrollTop).toBe(600);
     msgs.dispatchEvent(new Event("scroll"));
-    expect(msgs.scrollTop).toBe(300);
+    expect(msgs.scrollTop).toBe(600);
     expect(auto().getAttribute("aria-pressed")).toBe("false");
   });
 

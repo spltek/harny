@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Opening a session lands on its last message, always.** A tab switch used to carry the offset each session was left at and restore it on return, which sounds like care and behaves like a bug: a saved offset is a claim about a transcript that may have grown since — a run went on, a compaction rewrote the head — so coming back to a session that had moved dropped the reader into the middle of a history they had never seen, with the newest answer below the fold. What a switch carries now is the part that DOES survive a rebuild: which sections you had open (`stashViewMemory` / `restoreViewMemory`, still guarded by `noteTranscriptSize`, so a compaction that slides the indexes drops the set instead of opening a section nobody asked for). The scroll is left to the opening paint every open already takes, the rule a first visit has always had, now without an exception for the sessions you had read. Parking is still a position to defend where it belongs: INSIDE a session, against the stream that would drag the reader back to the end — a position is not an intent, so the Follow stays off when nothing is working.
+
 ## [2.2.0] - 2026-11-29
 
 ### Added
