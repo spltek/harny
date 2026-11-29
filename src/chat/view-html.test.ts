@@ -1560,6 +1560,14 @@ describe("renderViewHtml", () => {
     expect(html).toMatch(
       /\.ctl-cards\s*\{[^}]*max-height:\s*clamp\(6rem, calc\(100vh - 20rem\), 75vh\)[^}]*overflow-y:\s*auto/,
     );
+    // THE BAR'S SLOT IS RESERVED (scrollbar-gutter), so the grid does not narrow and re-wrap the
+    // moment it starts to scroll: adding one MCP server or one row of Skills crosses the cap, and
+    // without this every card loses the bar's 8px in that same frame — the chips that caused the
+    // overflow get re-wrapped by it. Same rule #messages already uses (#status' right padding is
+    // the other half of the pair: 2 + 8 = the 10px margin of the surfaces above and below).
+    expect(html).toMatch(/\.ctl-cards\s*\{[^}]*scrollbar-gutter:\s*stable/);
+    expect(html).toMatch(/#status\s*\{[^}]*padding:\s*8px 2px 8px 10px/);
+    expect(html).toMatch(/\.ctl-cards::-webkit-scrollbar\s*\{\s*width:\s*8px/);
     expect(html).toMatch(/#status\s*\{[^}]*min-height:\s*0/);
     // CHAT FLOOR: the transcript never collapses to zero, however much of the
     // stack is open (a zero-height chat put the pending bubbles and "Working…"

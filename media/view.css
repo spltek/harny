@@ -2967,12 +2967,18 @@ body.no-workspace #ctl-toggle {
 
 /* Symmetric padding (8px top/bottom) so the gap above and below the
    status block is identical — in the collapsed form the 3 visible cards
-   (ask / AI Model / metrics) are then evenly spaced. */
+   (ask / AI Model / metrics) are then evenly spaced.
+   LEFT/RIGHT ARE NOT SYMMETRIC, on purpose: .ctl-cards reserves the scrollbar's 8px slot
+   (scrollbar-gutter: stable), so the right margin is 2 + 8 = the same 10px the session card,
+   the tab strip and the metrics row sit on. With a plain 10px here every control card would
+   end 18px from the edge while the surfaces above and below it end at 10 — an 8px jog exactly
+   where the eye compares them. Same accounting as #messages (padding-right: 0, the 10px gutter
+   IS its right margin); the pair with .ctl-cards' bar width is deliberate and pinned by a test. */
 #status {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 8px 10px;
+  padding: 8px 2px 8px 10px;
   font-size: var(--fs-md);
   /* The ONLY body child that yields when the panel is short: #messages-wrap
      keeps its floor (chat), the prompt and the metrics keep their height, so
@@ -3005,6 +3011,16 @@ body.no-workspace #ctl-toggle {
   overscroll-behavior: contain;
   scrollbar-width: thin;
   scrollbar-color: var(--scroll-thumb) transparent;
+  /* THE BAR'S SLOT IS RESERVED, always — the same rule #messages uses, for the same reason.
+     The bar appears the INSTANT the stack crosses its cap (one more Skills row, one more MCP
+     server), and without this every card in the grid narrowed by the bar's 8px at that moment:
+     the skill chips that CAUSED the overflow were re-wrapped by the overflow itself, and the
+     column count the webview MEASURES moved under the cursor. A grid that reflows when it starts
+     to scroll is the defect the one-line MCP rows exist to avoid, one size up.
+     The price is 8px of card width held on the right even when nothing overflows — and that slot
+     is not empty margin: it is why #status' right padding is 2px (2 + 8 = the 10px the session
+     card and the metrics row sit on). Change this width and that padding follows. */
+  scrollbar-gutter: stable;
 }
 .ctl-cards::-webkit-scrollbar {
   width: 8px;
