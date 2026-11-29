@@ -1344,6 +1344,10 @@ describe("renderViewHtml", () => {
     ).toContain("color: #ffffff");
     // A dashed pending edge must survive the transparent border.
     expect(cssRule(html, "#mode-btn.is-agent.is-pending")).toContain("border-style: dashed");
+    // …and the NEUTRAL pending edge must be visible WITHOUT a hover — but at the weight a waiting
+    // control deserves, not the 60% one that read as a focus ring: `--overlay-4` is the edge role
+    // (28% white / 24% black) and the weight hover used to be the only bearer of.
+    expect(cssRule(html, "#mode-btn.is-pending")).toContain("border-color: var(--overlay-4)");
     // The menu follows: neutral icons, and the accent marks only WHAT IS SELECTED.
     expect(cssRule(html, ".mode-item svg:not(.mode-check)")).toContain("color: var(--muted)");
     expect(html).not.toContain('.mode-item[data-mode="analyze"] svg');

@@ -4167,6 +4167,18 @@ body.help-on [data-tip][data-tip-cursor="help"] {
 #mode-btn.is-pending,
 #parallel-btn.is-pending {
   border-style: dashed;
+  /* THE DASHES ARE THE SIGNAL, so they cannot wear the hairline — and they must not shout
+     either. `--border` is 8% white: as a resting edge that is the panel's way of saying "no
+     edge", and a held pill multiplies it down again (`.is-locked`, opacity 0.7), so an idle
+     pending pill showed NOTHING and the ring appeared only on `:hover`, when the edge went to
+     `--overlay-4`. `--muted-2` then overshot the other way: a 60%-weight ring at rest reads as a
+     focus outline on a control that is only WAITING. `--overlay-4` is the calibration, not a
+     compromise: its role is "an edge that must stay visible" (28% white here, 24% black on
+     paper), which is exactly the weight hover used to be the only bearer of — so the ring reads
+     at rest the way it used to read under the pointer. Build keeps its own edge on its own
+     surface (`rgba(255, 255, 255, 0.6)` over the orange fill, `.is-agent.is-pending`), and hover
+     still answers on the LABEL (`--fg-strong`), which this rule does not touch. */
+  border-color: var(--overlay-4);
 }
 /* Parallel ON paints its border transparent, which would swallow the dashes. */
 #parallel-btn.is-on.is-pending {
