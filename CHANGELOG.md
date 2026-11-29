@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-11-29
+
 ### Added
 
 - **Every `var(--token)` the stylesheet reads is now checked against every place a token can be declared.** This is the one CSS mistake that is free to make and impossible to notice: name a token nobody declares and CSS does not complain — the declaration is DROPPED at computed-value time and the property falls back to its default (`color` inherits, `border-color` becomes `currentColor`, `background` becomes transparent, `font-size` inherits). The rule still looks right in a diff, the test that pins it still passes because the text is there, and the only thing wrong is the picture. `tests/guards/css-tokens.test.ts` builds the declared set from the FOUR sources — the palettes and `FONTS`/`FAMILIES` in `view-config.ts` (imported, so a renamed role cannot drift past TypeScript), literal declarations in `media/view.css` and in the page's inline `:root`, and the runtime writers `view.ts` calls `setProperty` for — and asserts that the 79 tokens the sheet reads are all inside it (`--vscode-*` excepted: that namespace is the editor's). It found two on the first run: `::highlight(harny-find)` and `::highlight(harny-find-current)` read `--find-hit` and `--on-accent`, which nothing declares in either theme, so a `var(--x, literal)` fallback was the shipped colour all along — an indirection claiming "tunable here" about a point that did not exist; both are literals now, with the PALETTE ROLE named as the way back if the highlight ever has to differ per theme. And it corrected a lie in the stylesheet's own header: the claim that `--fs-xs/sm/md/lg/xl` are "declared nowhere" (so all 163 uses silently render at 1rem) has been false since fonts and sizes were centralised (`b27e5e3`) — `renderViewConfig` emits `--fs-<family>` into the page's `:root` from a TEMPLATE LITERAL, which is exactly why grepping the stylesheet for a declaration finds nothing and why prose could contradict the code for two months. The guard also checks its own extractor (`used.size > 50`, plus tokens whose fate is known), because a regex that silently matches nothing would make it pass for ever; and it deliberately stops at EXISTENCE — whether `--border` at 8 % or `--overlay-4` at 28 % is the weight a dashed edge needs is a question for eyes, not for assertions.
@@ -2087,7 +2089,8 @@ Completions protocol.
 - **Diagnostics**: per-turn lines in _Output > Harny_, an optional request log
   (`HARNY_DEBUG=1`), per-turn metrics badges and real context accounting.
 
-[Unreleased]: https://github.com/spltek/harny/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/spltek/harny/compare/v2.2.0...HEAD
+[2.2.0]: https://github.com/spltek/harny/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/spltek/harny/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/spltek/harny/compare/v1.4.1...v2.0.0
 [1.4.1]: https://github.com/spltek/harny/compare/v1.4.0...v1.4.1
