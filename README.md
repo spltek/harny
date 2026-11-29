@@ -502,7 +502,7 @@ harny/
 ├── tests/                        # Everything the suite needs, and nothing that ships
 │   ├── vitest.config.mts         #   THE config — npm test passes --config: it lives outside the root
 │   ├── helpers/                  #   shared fakes, the `vscode` module stub (alias), Prism setup
-│   ├── guards/                   #   repo invariants: shipped vs excluded files, fresh bundle, workflows
+│   ├── guards/                   #   repo invariants: shipped vs excluded files, fresh bundle, workflows, CSS tokens
 │   ├── mutation/                 #   the 12 Stryker matrices (npm run mutate:*) + the survivors baseline
 │   └── mcp-hello/                #   demo MCP server (copy-from-repo, never shipped)
 ├── docs/                         # the PUBLISHED GitHub Pages site (index.html + assets/) + images/
