@@ -1550,20 +1550,31 @@ let followChoice: boolean | null = null;
 
 /** The pill, written in ONE place: the flag, the beat's phase lock and the attribute together, so a
  * lit pill with a dead animation (or a dark one still breathing) is not a state a call site can
- * produce. Idempotent, so any pass may call it. */
+ * produce. Idempotent, so any pass may call it — a pass that repeats the state writes nothing at
+ * all, because the beat is locked on the EDGE that starts it and never re-seeked. */
 function setFollowState(lit: boolean): void {
+  const wasLit = autoScroll;
   autoScroll = lit;
-  if (lit) {
-    // THE BEAT STARTS HERE, so the phase lock belongs here too: the pill's `harny-pulse` begins the
-    // instant `updateTranscriptActions` below makes it `aria-pressed`, and a CSS animation starts
-    // from zero unless it is told where in the shared cycle it is. Locking on the GRANT only was not
-    // enough — a reader who parks and re-follows mid-run re-starts the animation with the offset of
-    // the moment the run began — and writing it on every pass costs nothing: the offset is derived
-    // from a clock, so the value written is the one the animation is already at, and re-setting it is
-    // not a restart. (A branch saying "only if it is missing" was the same write with a condition
-    // nothing could tell apart: the mutation run said so.)
+  if (lit && !wasLit) {
+    // THE BEAT STARTS HERE, so the phase lock belongs to the SAME EDGE — and to nothing else:
+    // the pill's `harny-pulse` begins the instant `updateTranscriptActions` below makes it
+    // `aria-pressed`, and a CSS animation starts from zero unless it is told where in the shared
+    // cycle it is.
+    //
+    // Not on every pass, which is what this used to do and why the Follow was the one thing in the
+    // panel that drifted. `animation-delay` is not a start parameter: it is part of the timing, so
+    // writing it on an animation that is ALREADY RUNNING does not re-phase it, it SEEKS it. Every
+    // lock pass therefore added the time since the previous one to a beat that was already
+    // counting — the pill ran its cycle faster than the Play key beside it and jumped at each pass,
+    // while the key, the Working bar and the halos (locked once, when they are born) stayed in
+    // step. "The value written is where the animation already is" is true only for the element
+    // that is starting NOW, which on this pill is the light and nothing later.
+    //
+    // So the state is idempotent: a pass that finds it already lit does nothing at all, and a
+    // park → re-follow is a real restart (a real edge), where the offset is recomputed and lands
+    // in phase.
     phaseLockPulse(autoscrollBtn);
-  } else {
+  } else if (!lit) {
     // Dark: the offset describes a cycle this pill is no longer in, and the next light recomputes it.
     autoscrollBtn.style.animationDelay = "";
     autoscrollBtn.style.removeProperty("--pulse-delay");
@@ -6237,6 +6248,11 @@ function setStreaming(active: boolean): void {
     // line before this call (addWorking) and was locked against the PREVIOUS clock, so
     // without this the bar and a bubble born later beat on different phases — exactly what
     // "compacting and working pulse out of sync" looked like.
+    //
+    // `#autoscroll` is in the list for completeness and is safe there ONLY because a clock reset
+    // cannot happen while the pill is lit: a run starting means the panel's own flag was false,
+    // which is what darkens the pill (`syncFollowToWork`) — so this write lands on a pill with no
+    // animation to seek, and the light that follows locks itself against the new clock.
     for (const el of document.querySelectorAll<HTMLElement>(
       ".working, #working-bar, #autoscroll, .msg.assistant.streaming, .thinking-block.streaming, .subagent-running",
     )) {

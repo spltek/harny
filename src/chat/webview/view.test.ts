@@ -4301,6 +4301,34 @@ describe("view webview client", () => {
     expect(auto().style.animationDelay).toMatch(/^-\d+(\.\d+)?ms$/);
   });
 
+  it("a lock pass does NOT re-seek a beat that is already running", async () => {
+    // `animation-delay` is TIMING, not a start parameter: writing it on an animation in flight
+    // seeks it instead of re-phasing it. So the offset belongs to the edge that lights the pill,
+    // and a pass that finds it lit must not touch it — every status message of a run is such a
+    // pass, and the accumulated seeks were what made the Follow beat faster than the Play key and
+    // jump on each one, while the key and the Working bar (locked once, when they are born) stayed
+    // in step. The probe is a sentinel no clock can produce: if a pass writes, it replaces it.
+    await loadView();
+    const auto = () => document.getElementById("autoscroll") as HTMLButtonElement;
+    hostMessage({ type: "status", workingIds: ["a"], active: true });
+    expect(auto().getAttribute("aria-pressed")).toBe("true");
+    auto().style.animationDelay = "-4711ms";
+    // The same run, more passes: another status, a chunk, a policy refresh.
+    hostMessage({ type: "status", workingIds: ["a"], active: true });
+    hostMessage({ type: "textDelta", content: "x" });
+    nextFrame();
+    hostMessage({ type: "status", workingIds: ["a"], active: true });
+    expect(auto().getAttribute("aria-pressed")).toBe("true");
+    expect(auto().style.animationDelay).toBe("-4711ms");
+    expect(auto().style.getPropertyValue("--pulse-delay")).not.toBe("-4711ms");
+    // …and a REAL restart is a real edge, so that one writes: park, then follow again.
+    auto().click();
+    expect(auto().style.animationDelay).toBe("");
+    auto().click();
+    expect(auto().style.animationDelay).not.toBe("-4711ms");
+    expect(auto().style.animationDelay).toMatch(/^-\d+(\.\d+)?ms$/);
+  });
+
   it("the FLOW, in the order it arrives: one run, one light, and nothing left lit at the end", async () => {
     // The whole point of the derived state: the pill is not asked to remember anything, so walking
     // the real message order — the click, the host's ack, the deltas, the end, the trailing status —

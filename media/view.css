@@ -2879,8 +2879,10 @@ body.drag-over {
   overflow: hidden;
   isolation: isolate;
   animation: harny-pulse 1.2s ease-in-out infinite;
-  /* Phase lock: an inline `animation-delay` on the element lands here (phaseLockPulse), and the
-     custom property is the fallback for the copies that arrive through a lock pass. */
+  /* Phase lock: an inline `animation-delay` on the element lands here (phaseLockPulse), written on
+     the edge that LIGHTS the pill — the one moment a delay can put a fresh animation in phase.
+     Deliberately not refreshed later (see setFollowState). The custom property carries the same
+     offset to the beats that have to travel through inheritance: the streaming halos. */
   animation-delay: var(--pulse-delay, 0ms);
 }
 /* LIGHT FROM BELOW, kept low: the gradient's centre sits past the bottom edge and the white is
