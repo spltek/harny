@@ -4,15 +4,22 @@
    src/chat/view-css.ts (build/scripts/gen-view-css.mjs, run before every bundle).
    Formatted by prettier (`npm run format`); the CSS-pinning tests normalise whitespace, so a
    rule can be reflowed without breaking them. */
-/* ⚠ THE TEXT SCALE IS NOT DECLARED ANYWHERE (found 2026-11-11, present since the file was created):
-   this sheet USES `--fs-xs/sm/md/lg/xl` 165 times and declares NONE of them, and no other file does
-   either — checked through the whole history, it was never declared. `font-size: var(--fs-xs)` is
-   therefore INVALID, the declaration is dropped, and every one of those rules silently renders at
-   the inherited 1rem. Nothing breaks visibly (a uniform 1rem is still consistent), which is why it
-   survived: it was caught only when a number box, sized in rem against the scale that never
-   applied, came out narrower than the digits it had to show. Left as-is ON PURPOSE — declaring the
-   scale now would shrink most of the panel in one go and needs a deliberate pass of its own.
-   Until then: size FONT-RELATED boxes in `ch`, never against the scale. */
+/* ⚠ THE TEXT SCALE IS DECLARED — just not HERE (found 2026-11-11, corrected when the token guard
+   landed): this sheet READS `--fs-xs/sm/md/lg/xl` (163 times) and declares none of them, and that
+   is by design. `renderViewConfig` (view-html.ts) emits `--fs-<family>` for every key of FAMILIES
+   into the page's `:root`, and that is where the numbers live — so `font-size: var(--fs-xs)`
+   resolves to 0.75rem, and has since fonts and sizes were centralised in one config (b27e5e3).
+   The note that used to sit here said the scale was "declared nowhere" and that every one of these
+   rules silently rendered at the inherited 1rem. That was wrong, and wrong in the expensive
+   direction: it told the reader that editing a family does nothing, so nobody looked there. It
+   happened because the tokens are emitted from a TEMPLATE LITERAL (`--fs-${name}`), which no grep
+   for a declaration can find. `tests/guards/css-tokens.test.ts` now checks every token this sheet
+   reads against all four sources — the palettes, FONTS/FAMILIES, declarations in this file, and
+   the runtime `--fill` / `--pulse-delay` that view.ts writes — so the next claim of this kind is
+   settled by a test instead of by memory.
+   The advice that DOES survive, learned from a real defect: size FONT-RELATED boxes in `ch`, never
+   in rem against a family — a box measured against a scale that may not be the one inside it
+   clips the digits it has to show. */
 * {
   box-sizing: border-box;
   margin: 0;
@@ -3385,13 +3392,19 @@ body.no-workspace #ctl-toggle {
   color: var(--warn-soft, #d9a400);
 }
 /* Find highlights: painted by the CSS Custom Highlight API, NOT by the document selection —
-   a selection would blur the find field and you could not type past the first match. */
+   a selection would blur the find field and you could not type past the first match.
+   The two colours are LITERALS because the `var(--find-hit, …)` / `var(--on-accent, …)` they used
+   to be named tokens NOTHING declares: the fallback was the shipped value, and the indirection
+   only claimed "tunable here" about a tuning point that did not exist. If the highlight ever has
+   to differ per theme it becomes a palette role (`find-hit`, with `on-accent` beside `accent`) —
+   a decision, not something to be discovered by grepping for a declaration. */
 ::highlight(harny-find) {
-  background-color: var(--find-hit, rgba(255, 196, 0, 0.35));
+  background-color: rgba(255, 196, 0, 0.35);
 }
 ::highlight(harny-find-current) {
   background-color: var(--accent);
-  color: var(--on-accent, #fff);
+  /* White on either terracotta: the same literal the switch's knob carries. */
+  color: #fff;
 }
 #find-bar button {
   padding: 0 6px;

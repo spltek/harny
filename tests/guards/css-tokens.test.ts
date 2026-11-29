@@ -1,0 +1,125 @@
+import { describe, it, expect } from "vitest";
+import { readFileSync } from "node:fs";
+import { FAMILIES, FONTS, PALETTES } from "../../src/chat/view-config";
+
+/**
+ * Guards the tokens the stylesheet READS — `var(--token)` — against the ones that exist.
+ *
+ * This is the one CSS mistake that costs nothing to make and nothing to notice: write a name
+ * that is not declared and the declaration is not an error, it is DROPPED ("invalid at
+ * computed-value time") and the property falls back to its default. `color` inherits,
+ * `border-color` becomes `currentColor`, `background` becomes transparent, `font-size` inherits.
+ * The stylesheet still LOOKS right in a diff, every rule-pinning test still passes (the text is
+ * there), and what is wrong is only the picture. No compiler, no linter and no reviewer sees it.
+ *
+ * Hence a guard rather than a convention. It found two on its first run:
+ *   · `::highlight(harny-find)` read `--find-hit` and `::highlight(harny-find-current)` read
+ *     `--on-accent`, neither declared in either palette nor anywhere else — the `var(--x, …)`
+ *     FALLBACK was the shipped value all along, wrapped in an indirection that said "tunable
+ *     here" while the tuning point did not exist. Both are literals now.
+ *   · the stylesheet's own header claimed `--fs-xs/sm/md/lg/xl` were "declared nowhere" and
+ *     that every one of those 165 rules silently rendered at 1rem. False: `renderViewConfig`
+ *     emits the whole scale into the page's `:root` from FAMILIES (b27e5e3), which is why
+ *     grepping THIS file for a declaration finds nothing. The note is corrected.
+ *
+ * FOUR SOURCES feed the declared set, and a token declared by any of them is live:
+ *   1. the palettes in src/chat/view-config.ts — `--role` (live) and `--dark-role` / `--light-role`;
+ *   2. FONTS / FAMILIES — `--font-*` and `--fs-*`, emitted in a TEMPLATE LITERAL and therefore
+ *      invisible to a grep for `--fs-xs:`: this is what makes the guard worth having;
+ *   3. literal declarations in the stylesheet (`:root` and per-component locals like `--mark-h`);
+ *   4. the runtime writers — `--fill` and `--pulse-delay` are set by view.ts on the elements.
+ *
+ * `--vscode-*` is the EDITOR's namespace, not ours: skipped by design.
+ *
+ * What this canNOT do: judge a VALUE. `--border` at 8% white, `--overlay-4` at 28% — which one
+ * reads as a dashed edge at rest is a question for eyes, not for assertions (see the
+ * `.is-pending` note in the stylesheet). This guard closes "the token does not exist", only that.
+ */
+
+/** Read from the repo root: vitest's `root` is the repo, and so is `npm test`'s cwd. */
+function read(path: string): string {
+  return readFileSync(path, "utf8");
+}
+
+/** Prose may NAME a token freely (`var(--fs-xs)` inside a comment is not a use). */
+function withoutComments(source: string): string {
+  return source.replace(/\/\*[\s\S]*?\*\//g, "");
+}
+
+/** Every `var(--x` the given stylesheet text reads, minus the editor's namespace. */
+function usedTokens(css: string): Set<string> {
+  const used = new Set<string>();
+  for (const match of withoutComments(css).matchAll(/var\(\s*(--[a-z0-9-]+)/gi)) {
+    if (!match[1].startsWith("--vscode-")) used.add(match[1]);
+  }
+  return used;
+}
+
+/** `--x: …` declarations in a stylesheet or in the page's inline `<style>` block. */
+function declaredIn(source: string, into: Set<string>): Set<string> {
+  for (const match of withoutComments(source).matchAll(/(--[a-z0-9-]+)\s*:/g)) into.add(match[1]);
+  return into;
+}
+
+const CONFIG = read("src/chat/view-config.ts");
+const PAGE = read("src/chat/view-html.ts");
+const VIEW_TS = read("src/chat/webview/view.ts");
+const SHEET = read("media/view.css");
+
+/** Sources 1–2: the config module, by import — a renamed role cannot drift past TypeScript. */
+function fromConfig(): string[] {
+  const out: string[] = [];
+  for (const theme of Object.keys(PALETTES) as (keyof typeof PALETTES)[]) {
+    for (const role of Object.keys(PALETTES[theme])) out.push(`--${role}`, `--${theme}-${role}`);
+  }
+  for (const name of Object.keys(FONTS)) out.push(`--font-${name}`);
+  for (const name of Object.keys(FAMILIES)) out.push(`--fs-${name}`);
+  return out;
+}
+
+/** Sources 3–4: literal declarations (sheet + inline `<style>`) and the runtime writers. */
+function fromText(): Set<string> {
+  const declared = new Set<string>(fromConfig());
+  declaredIn(SHEET, declared);
+  declaredIn(PAGE, declared);
+  // `el.style.setProperty("--fill", …)` in the view: the panel's own runtime tokens.
+  for (const match of VIEW_TS.matchAll(/setProperty\(\s*"(--[a-z0-9-]+)"/g)) declared.add(match[1]);
+  return declared;
+}
+
+describe("css tokens", () => {
+  const declared = fromText();
+  const used = usedTokens(SHEET);
+
+  it("declares every token the stylesheet reads", () => {
+    const missing = [...used].filter((token) => !declared.has(token)).sort();
+    expect(missing, `undeclared: ${missing.join(", ")}`).toEqual([]);
+  });
+
+  // A regex that silently matches nothing would make the assertion above pass for ever — the
+  // same failure mode as a mutation range that no longer finds its mutants. So the extractor
+  // is checked against tokens whose fate we already know.
+  it("keeps the extractor honest", () => {
+    expect(used.size).toBeGreaterThan(50);
+    for (const token of ["--overlay-4", "--fs-lg", "--font-mono", "--fill", "--knob-sphere"]) {
+      expect(used, `${token} should be read by the stylesheet`).toContain(token);
+    }
+    for (const token of ["--bg", "--dark-bg", "--light-bg", "--panel-min-width", "--fs-xs"]) {
+      expect([...declared], `${token} should be declared by one of the sources`).toContain(token);
+    }
+  });
+
+  // The two sources a grep CANNOT see are the ones that go stale unnoticed: the template
+  // literal in view-html.ts and the setProperty calls in view.ts. Named here so deleting
+  // either fails with a reason, not with a mysterious missing-token list.
+  it("still emits the scale and the runtime writers", () => {
+    expect(PAGE).toContain("--fs-${name}");
+    expect(PAGE).toContain("--${theme}-${role}");
+    expect(VIEW_TS).toContain('setProperty("--fill"');
+    expect(VIEW_TS).toContain('setProperty("--pulse-delay"');
+    // The scale is emitted from FAMILIES, so its names ARE the config's keys: a family renamed
+    // there is a token renamed in the page, with nothing to edit in the stylesheet.
+    expect(Object.keys(FAMILIES)).toContain("xs");
+    expect(CONFIG).toContain("export const PALETTES");
+  });
+});
