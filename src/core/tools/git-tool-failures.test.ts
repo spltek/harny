@@ -381,9 +381,9 @@ describe("GitTool — the NAME the caller gave is the one reported", () => {
     ["mergeBase b", { operation: "mergeBase", a: "HEAD", b: "nope" }, "b"],
     ["reflog", { operation: "reflog", ref: "nope" }, "ref"],
   ] as const)("names the parameter %s carries", async (_name, args, key) => {
-    const result = await tool(probeThen({ code: 128, stderr: `fatal: bad revision '${args[key as keyof typeof args]}'` })).execute(
-      args as never,
-    );
+    const result = await tool(
+      probeThen({ code: 128, stderr: `fatal: bad revision '${args[key as keyof typeof args]}'` }),
+    ).execute(args as never);
     expect(text(result)).toBe(NOT_A_REVISION(key, args[key as keyof typeof args] as string));
   });
 
@@ -428,9 +428,11 @@ describe("GitTool — the NAME the caller gave is the one reported", () => {
   });
 
   it("names `path` — the parameter blame really carries — when the revision resolved", async () => {
-    const result = await tool(
-      probeThen({ code: 128, stderr: "fatal: no such path 'nope.ts' in HEAD" }),
-    ).execute({ operation: "blame", rev: "HEAD", path: "nope.ts" });
+    const result = await tool(probeThen({ code: 128, stderr: "fatal: no such path 'nope.ts' in HEAD" })).execute({
+      operation: "blame",
+      rev: "HEAD",
+      path: "nope.ts",
+    });
     expect(text(result)).toBe(
       'Git: "path" names a path that does not exist at "HEAD": "nope.ts". ' +
         "Pass a path that `files` lists for that revision.",
@@ -478,9 +480,10 @@ describe("GitTool — the NAME the caller gave is the one reported", () => {
       const result = await tool(probeThen({ code: 128, stderr })).execute({ operation: "show", rev: "nope" });
       expect(text(result)).toBe(NOT_A_REVISION("rev", "nope"));
     }
-    const wrapped = await tool(
-      probeThen({ code: 128, stderr: "hooks/prepare: fatal: bad revision 'nope'" }),
-    ).execute({ operation: "show", rev: "nope" });
+    const wrapped = await tool(probeThen({ code: 128, stderr: "hooks/prepare: fatal: bad revision 'nope'" })).execute({
+      operation: "show",
+      rev: "nope",
+    });
     expect(text(wrapped)).toContain("Git: `git show` failed (exit 128).");
   });
 

@@ -1,6 +1,7 @@
 import type { FileSystem } from "./file-system";
 import { formatSize, resolvePath } from "./path-utils";
 import { detectBinary, describeBinary, isBinaryText, classifyContent } from "./binary";
+import { byteWindow, hexDump, hexFooter } from "./hex-view";
 import type { Tool, ToolDefinition, ToolResult } from "./tool";
 
 export class ReadTool implements Tool {
@@ -10,7 +11,10 @@ export class ReadTool implements Tool {
   readonly definition: ToolDefinition = {
     name: "Read",
     description:
-      "Reads a file from the local filesystem. This tool can also read image files when called with the appropriate path. Formats supported: jpeg/jpg, png, gif, webp.",
+      "Reads a file from the local filesystem. This tool can also read image files when called with the appropriate path. Formats supported: jpeg/jpg, png, gif, webp.\n\n" +
+      "A binary file is named, not displayed (a hex view of 1 KB of an ELF would be mostly padding). To see the BYTES, ask for a window: " +
+      '{"path": "x.bin", "byte_offset": 0, "byte_limit": 256} prints an xxd-shaped hex dump with an offset column and an ASCII gutter — ' +
+      "the projection that stands in for `xxd`, and the way to read a header field, a magic number or a section table at a known offset.",
     parameters: {
       type: "object",
       properties: {
@@ -23,6 +27,18 @@ export class ReadTool implements Tool {
         limit: {
           type: "integer",
           description: "The number of lines to read. Only provide if the file is too large to read at once.",
+        },
+        byte_offset: {
+          type: "integer",
+          minimum: 0,
+          description:
+            "Start of a BYTE window (hex view instead of lines). 0 or more, counted from the start of the file. Works on any file, including one Read would otherwise only name.",
+        },
+        byte_limit: {
+          type: "integer",
+          minimum: 1,
+          description:
+            "How many bytes the hex view shows: default 256, capped at 1024. Never combine with offset/limit, which count lines.",
         },
       },
       required: ["path"],
@@ -47,6 +63,15 @@ export class ReadTool implements Tool {
     if (!this.fs.exists(filePath)) {
       return { content: `File not found: ${filePath}`, isError: true };
     }
+    // A BYTE call is answered before any classification: the whole point of asking for bytes is the
+    // file Read would otherwise only name, so an escape hatch behind a refusal would be no hatch.
+    const window = byteWindow(args);
+    if (window && "error" in window) {
+      return { content: `Read: ${window.error}`, isError: true };
+    }
+    if (window) {
+      return this.hexView(filePath, window);
+    }
     try {
       // Content-based detection first: the magic bytes identify the type (so
       // the model knows WHAT it is) and stop binary garbage from being shown.
@@ -63,7 +88,9 @@ export class ReadTool implements Tool {
       const info = detectBinary(head);
       if (info.binary) {
         return {
-          content: `⚠️ ${describeBinary(info)} file (${formatSize(this.fs.size(filePath))}) — content not displayed.`,
+          content:
+            `⚠️ ${describeBinary(info)} file (${formatSize(this.fs.size(filePath))}) — content not displayed. ` +
+            'It is still readable as BYTES: call again with "byte_offset": 0 (and "byte_limit" for a longer window).',
           isError: false,
         };
       }
@@ -71,7 +98,9 @@ export class ReadTool implements Tool {
       // Fallback for a binary whose signature is beyond the sampled head.
       if (isBinaryText(content)) {
         return {
-          content: `⚠️ Binary file (${formatSize(this.fs.size(filePath))}) — content not displayed.`,
+          content:
+            `⚠️ Binary file (${formatSize(this.fs.size(filePath))}) — content not displayed. ` +
+            'It is still readable as BYTES: call again with "byte_offset": 0.',
           isError: false,
         };
       }
@@ -97,5 +126,27 @@ export class ReadTool implements Tool {
     } catch (err: any) {
       return { content: `Error reading file: ${err.message}`, isError: true };
     }
+  }
+
+  /**
+   * The byte view: a window of the file as hex.
+   *
+   * Kept out of `execute` so the text path stays what it was — this branch has its own failure mode
+   * (a window past the end) and its own footer, and mixing the two in one `try` would make a read
+   * error indistinguishable from a bad offset.
+   */
+  private hexView(filePath: string, window: { offset: number; length: number; asked: number }): ToolResult {
+    const total = this.fs.size(filePath);
+    if (window.offset >= total) {
+      return {
+        content:
+          `Read: byte_offset ${window.offset} is past the end — ${filePath} is ${total} ` +
+          `byte${total === 1 ? "" : "s"} (${formatSize(total)}).`,
+        isError: true,
+      };
+    }
+    const bytes = this.fs.readBytes(filePath, window.length, window.offset);
+    const footer = hexFooter({ offset: window.offset, shown: bytes.length, total, asked: window.asked });
+    return { content: `${hexDump(bytes, window.offset)}\n\n${footer}`, isError: false };
   }
 }

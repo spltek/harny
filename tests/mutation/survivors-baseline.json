@@ -939,6 +939,11 @@
           "count": 1
         }
       ]
+    },
+    "hex-view": {
+      "measured": "2026-12-03",
+      "mutants": 104,
+      "survivors": []
     }
   }
 }

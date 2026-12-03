@@ -20,9 +20,10 @@ function sleepSync(ms: number): void {
 
 export interface FileSystem {
   readText(path: string): string;
-  /** Read the first `maxBytes` bytes of a file (default 8192). Used to sniff
-   * the content TYPE (magic bytes) without loading a huge binary. */
-  readBytes(path: string, maxBytes?: number): Buffer;
+  /** Read up to `maxBytes` bytes of a file (default 8192) starting at `offset`. Used to sniff
+   * the content TYPE (magic bytes) without loading a huge binary, and for the hex view of a
+   * window a text read cannot reach. */
+  readBytes(path: string, maxBytes?: number, offset?: number): Buffer;
   writeText(path: string, content: string): void;
   exists(path: string): boolean;
   /** True when the path is an existing directory (false for files/missing). */
@@ -39,12 +40,14 @@ export interface FileSystem {
 
 export const nodeFileSystem: FileSystem = {
   readText: (p) => readFileSync(p, "utf-8"),
-  readBytes: (p, maxBytes = 8192) => {
+  readBytes: (p, maxBytes = 8192, offset = 0) => {
     const fd = openSync(p, "r");
     try {
-      const size = Math.max(0, Math.min(maxBytes, statSync(p).size));
+      // The window is clamped to what the file HAS past `offset`: a hex view at the last byte must
+      // come back one byte long, not padded with nulls that were never in the file.
+      const size = Math.max(0, Math.min(maxBytes, statSync(p).size - offset));
       const buf = Buffer.alloc(size);
-      const read = readSync(fd, buf, 0, size, 0);
+      const read = readSync(fd, buf, 0, size, offset);
       return buf.subarray(0, read);
     } finally {
       closeSync(fd);

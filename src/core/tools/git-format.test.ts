@@ -937,9 +937,12 @@ describe("formatStat — one `--stat` row, column by column", () => {
   it("keeps only the LAST summary, which is the one that closes the change", () => {
     // In a `log` every commit closes with its own total; the tail of the page is the total of the
     // whole answer, and a per-commit one left in its place would be read as that.
-    const raw = ["a.ts | 1 +", " 1 file changed, 1 insertion(+)", "b.ts | 2 ++", " 2 files changed, 2 insertions(+)"].join(
-      "\n",
-    );
+    const raw = [
+      "a.ts | 1 +",
+      " 1 file changed, 1 insertion(+)",
+      "b.ts | 2 ++",
+      " 2 files changed, 2 insertions(+)",
+    ].join("\n");
     expect(formatStat(raw, map).summary).toBe("2 files changed, 2 insertions(+)");
   });
 

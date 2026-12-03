@@ -147,6 +147,181 @@ describe("file tools", () => {
       expect(result.isError).toBe(false);
       expect(result.content).toBe("hello");
     });
+
+    describe("byte view (the projection that replaces `xxd`)", () => {
+      const dump = (name: string, bytes: Buffer | string): string => {
+        const p = join(dir, name);
+        writeFileSync(p, bytes);
+        return p;
+      };
+
+      it("prints an xxd-shaped row per 16 bytes, with the offset and the ASCII gutter", () => {
+        const p = dump("ascii.bin", "0123456789abcdef");
+        const tool = new ReadTool(nodeFileSystem, cwd);
+
+        const result = tool.execute({ path: p, byte_offset: 0, byte_limit: 16 });
+
+        expect(result.isError).toBe(false);
+        expect(result.content.split("\n")[0]).toBe(
+          "00000000  30 31 32 33 34 35 36 37  38 39 61 62 63 64 65 66  |0123456789abcdef|",
+        );
+      });
+
+      it("takes the window from where the caller says, and the offset column says so", () => {
+        // The number a reader compares against a header field is the FILE's position, not a row
+        // number renumbered from zero: a window at 0x3a0 must print 3a0.
+        const p = dump("window.bin", "0123456789abcdefXY");
+        const tool = new ReadTool(nodeFileSystem, cwd);
+
+        const result = tool.execute({ path: p, byte_offset: 16, byte_limit: 2 });
+        const row = result.content.split("\n")[0];
+
+        expect(row.startsWith("00000010  58 59")).toBe(true);
+        expect(row.endsWith("|XY|")).toBe(true);
+        expect(result.content).toContain("this is the end of the file");
+      });
+
+      it("shows a non-printable byte as a dot, never as itself", () => {
+        // A raw NUL in a tool result is invisible AND a defect: the gutter is the readable column.
+        const p = dump("nul.bin", Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x00, 0x41]));
+        const tool = new ReadTool(nodeFileSystem, cwd);
+
+        const result = tool.execute({ path: p, byte_offset: 0 });
+
+        expect(result.content).not.toContain("\u0000");
+        expect(result.content).toContain("|.ELF.A|");
+      });
+
+      it("answers the file Read would otherwise only NAME (an ELF header)", () => {
+        const p = dump("prog", Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00]));
+        const tool = new ReadTool(nodeFileSystem, cwd);
+
+        const named = tool.execute({ path: p });
+        expect(named.content).toContain("content not displayed");
+        // ...and the refusal teaches the hatch, or the model never learns it exists.
+        expect(named.content).toContain('readable as BYTES: call again with "byte_offset": 0');
+
+        const hexed = tool.execute({ path: p, byte_offset: 0, byte_limit: 8 });
+        expect(hexed.content.startsWith("00000000  7f 45 4c 46 02 01 01 00")).toBe(true);
+      });
+
+      it("defaults to 256 bytes and caps the window at 1024, SAYING it capped", () => {
+        const p = dump("big.bin", Buffer.alloc(4000, 0x41));
+        const tool = new ReadTool(nodeFileSystem, cwd);
+
+        const byDefault = tool.execute({ path: p, byte_offset: 0 }).content.split("\n");
+        expect(byDefault.length).toBe(256 / 16 + 2); // 16 rows + blank + footer
+
+        const capped = tool.execute({ path: p, byte_offset: 0, byte_limit: 5000 });
+        expect(capped.content).toContain("asked 5000, capped at 1024");
+        expect(capped.content).toContain("another `byte_offset` shows what follows");
+      });
+
+      it("refuses a window past the end by naming the size, not by returning nothing", () => {
+        const p = dump("small.bin", "abc");
+        const tool = new ReadTool(nodeFileSystem, cwd);
+
+        const result = tool.execute({ path: p, byte_offset: 99 });
+
+        expect(result.isError).toBe(true);
+        expect(result.content).toContain("byte_offset 99 is past the end");
+        expect(result.content).toContain("is 3 bytes (3B)");
+      });
+
+      it("refuses mixing LINE and BYTE parameters instead of guessing which one was meant", () => {
+        const p = dump("mixed.txt", "a\nb\n");
+        const tool = new ReadTool(nodeFileSystem, cwd);
+
+        const both = tool.execute({ path: p, offset: 1, byte_offset: 0 });
+        expect(both.isError).toBe(true);
+        expect(both.content).toContain("count LINES, `byte_offset`/`byte_limit` count BYTES");
+
+        expect(tool.execute({ path: p, byte_offset: -1 }).isError).toBe(true);
+        expect(tool.execute({ path: p, byte_limit: 0 }).content).toContain("must be at least 1");
+      });
+
+      it("reads a TEXT file as bytes too: the window is not a binary-only escape", () => {
+        const p = dump("plain.txt", "hi\n");
+        const tool = new ReadTool(nodeFileSystem, cwd);
+
+        const result = tool.execute({ path: p, byte_limit: 3 });
+
+        expect(result.content.split("\n")[0].startsWith("00000000  68 69 0a")).toBe(true);
+      });
+
+      it("numbers every row from the FILE's position, not from the window's start", () => {
+        const p = dump("rows.bin", "0123456789abcdef0123456789abcdef0123456789abcdef");
+        const tool = new ReadTool(nodeFileSystem, cwd);
+
+        const rows = tool.execute({ path: p, byte_offset: 16, byte_limit: 32 }).content.split("\n");
+
+        expect(rows[0].startsWith("00000010  ")).toBe(true);
+        expect(rows[1].startsWith("00000020  ")).toBe(true);
+        expect(rows[2]).toBe("");
+        expect(rows[3]).toBe("[bytes 0x10\u20130x2f of 48 (48B) \u2014 this is the end of the file]");
+      });
+
+      it("pads the last short row so the gutter stays a column, and prints space and ~ as themselves", () => {
+        // 0x20 and 0x7e are the two ENDS of printable ASCII: a strictly-greater or strictly-less
+        // comparison on either side turns a real space, or a tilde, into a dot. The padding is what
+        // keeps the ASCII gutter under itself from row to row.
+        const p = dump("short.bin", " ~");
+        const tool = new ReadTool(nodeFileSystem, cwd);
+
+        const row = tool.execute({ path: p, byte_offset: 0 }).content.split("\n")[0];
+
+        expect(row).toBe(`00000000  20 7e${" ".repeat(18)}  ${" ".repeat(23)}  | ~|`);
+      });
+
+      it("does not claim a cap it did not apply", () => {
+        // The footer's `capped` is about the CEILING (`asked > MAX_HEX_BYTES`), not about what came
+        // back: a window the file itself cut short is explained by the same line, on the right.
+        const p = dump("four.bin", "0123456789abcdef");
+        const tool = new ReadTool(nodeFileSystem, cwd);
+
+        const footer = tool.execute({ path: p, byte_offset: 0, byte_limit: 4 }).content.split("\n").at(-1);
+
+        expect(footer).toBe("[bytes 0x0\u20130x3 of 16 (16B) \u2014 another `byte_offset` shows what follows]");
+
+        // ...and a window asked for in full is not "capped" either, even when it ends at the cap.
+        const exact = tool.execute({ path: p, byte_offset: 0, byte_limit: 1024 }).content.split("\n").at(-1);
+        expect(exact).toBe("[bytes 0x0\u20130xf of 16 (16B) \u2014 this is the end of the file]");
+      });
+
+      it("allows a ONE-byte window: the smallest real question is still a question", () => {
+        const p = dump("one.bin", "MZ");
+        const tool = new ReadTool(nodeFileSystem, cwd);
+
+        const result = tool.execute({ path: p, byte_offset: 1, byte_limit: 1 });
+
+        expect(result.isError).toBe(false);
+        expect(result.content.split("\n")[0].startsWith("00000001  5a")).toBe(true);
+      });
+
+      it("treats a null byte parameter as absent, so a text read stays a text read", () => {
+        // A JSON `null` is how a model says "no value": `Number(null)` is 0, i.e. a byte view at
+        // offset 0, and answering a window nobody asked for would be the wrong kind of helpful.
+        const p = dump("null.txt", "hello\n");
+        const tool = new ReadTool(nodeFileSystem, cwd);
+
+        expect(tool.execute({ path: p, byte_offset: null, byte_limit: null }).content).toBe("hello");
+      });
+
+      it("refuses a LINE limit next to byte parameters, and names the negative offset", () => {
+        const p = dump("mix.txt", "a\nb\n");
+        const tool = new ReadTool(nodeFileSystem, cwd);
+
+        // `limit` alone (no `offset`) is the half of the pair a guard can forget to check.
+        const mixed = tool.execute({ path: p, limit: 1, byte_offset: 0 });
+        expect(mixed.isError).toBe(true);
+        expect(mixed.content).toContain("ask for one or the other");
+
+        const negative = tool.execute({ path: p, byte_offset: -1 });
+        expect(negative.content).toBe(
+          "Read: `byte_offset` must be 0 or more: a byte position is counted from the start of the file.",
+        );
+      });
+    });
   });
 
   describe("WriteTool", () => {
