@@ -1607,8 +1607,10 @@ function pinToBottom(): void {
   landOnEnd();
 }
 
-/** The end, unconditionally. Two callers only, and neither is a follow: a pin that already asked its
- * questions, and the PAINT of a fresh context (see `paintPin`). */
+/** The end, unconditionally. Three callers, and none of them is a follow that forgot to ask: a pin
+ * that already asked its questions, the PAINT of a fresh context (see `paintPin`), and the CLOSE of
+ * a turn (`endTurn`) — which asks the same two questions as `pinToBottom`, but cannot go through it,
+ * because the clock `pinToBottom` checks is stopped by the statement right after. */
 function landOnEnd(): void {
   const height = messagesEl.scrollHeight;
   const max = Math.max(0, height - messagesEl.clientHeight);
@@ -6198,6 +6200,19 @@ function followAndFocus(): void {
  * edge to fall when the flag was never true. Termination is not a transition to be observed — it is
  * a statement, so this release is unconditional. */
 function endTurn(): void {
+  // THE LAST PAINT OF A TURN BELONGS TO THE TURN. Whatever the run wrote is in the DOM by now and
+  // the browser has not laid it out yet: its geometry delivery arrives AFTER this handler returns,
+  // when `setStreaming(false)` below has already put the Follow out — and `pinToBottom` refuses off
+  // the clock, by design. So that delivery found a box that had grown and a guard that said no: the
+  // one growth that belonged to the turn was the one growth nobody took, the box kept its pixel
+  // offset while the ceiling rose, and the bar stopped halfway down its track. Only at the end of a
+  // turn, only when the last paint was still owed — which is exactly the reported "sometimes".
+  //
+  // Taking the end HERE costs ONE forced layout per turn (`landOnEnd` measures once; a pin always
+  // does) and it is the last moment the question has an honest answer. A reader who parked is not
+  // moved, and neither is one whose hand is ON the box: those are the net's own two refusals, and
+  // the pin asked for here is the same question.
+  if (autoScroll && !handHeld) landOnEnd();
   releaseActive();
   setStreaming(false);
 }
@@ -7596,10 +7611,12 @@ window.addEventListener("message", (e) => {
       flushStreamingMd();
       aborted = true;
       terminalShown = true;
-      endTurn();
       hideWorking();
       const stopEl = addMessage("assistant", "❌ ⏹ Processing interrupted.");
       stopEl.classList.add("error");
+      // The turn closes on the STOP line, not before it: `endTurn` takes the end, and a line written
+      // after the clock has stopped grows a box nobody is allowed to follow any more.
+      endTurn();
       focusPrompt();
       break;
     }
@@ -7700,9 +7717,9 @@ window.addEventListener("message", (e) => {
       // to take back (a mode the host will not store) can arrive while a run is LIVE — since the
       // mode is free to click in a run without Parallel — and tearing the streaming state down
       // there would kill the working bar of a session that is still working.
+      const live = optimisticUserEl !== null;
       if (optimisticUserEl) {
         flushStreamingMd();
-        endTurn();
         hideWorking();
         resetStreamState();
         optimisticUserEl.remove();
@@ -7713,12 +7730,14 @@ window.addEventListener("message", (e) => {
       }
       const whyEl = addMessage("assistant", "❌ " + (msg.reason || "The action was refused."));
       whyEl.classList.add("error");
+      // The turn closes on the REASON, not before it (see `endTurn`): a line written after the clock
+      // has stopped is a line nobody is allowed to follow.
+      if (live) endTurn();
       focusPrompt();
       break;
     }
     case "error": {
       flushStreamingMd();
-      endTurn();
       hideWorking();
       if (currentResultEl) {
         currentResultEl.classList.add("error");
@@ -7729,6 +7748,8 @@ window.addEventListener("message", (e) => {
         const errEl = addMessage("assistant", "❌ " + (msg.error || "error"));
         errEl.classList.add("error");
       }
+      // The turn closes on the ERROR, not before it (see `endTurn`).
+      endTurn();
       resetStreamState();
       // An error already produced a visible terminal bubble: suppress the
       // "(empty response)" fallback when `done` follows (it always does).

@@ -2804,6 +2804,61 @@ describe("view webview client", () => {
     }
   });
 
+  it("takes the end at the CLOSE of a turn, before the clock stops refusing the growth its last paint made", async () => {
+    // The reported defect: the bar stopped halfway, only sometimes, only when a turn ended. The last
+    // paint of the answer is committed to the DOM inside the `done` handler, and the geometry
+    // delivery for it arrives AFTER that handler — by which time the run is over, the Follow is out
+    // and `pinToBottom` refuses. So the one growth that belongs to the turn was the one growth nobody
+    // took: the box kept its pixel offset while the ceiling rose, and the bar sat mid-track.
+    await loadView();
+    const msgs = document.getElementById("messages") as HTMLElement;
+    Object.defineProperty(msgs, "scrollHeight", { configurable: true, value: 500 });
+    Object.defineProperty(msgs, "scrollTop", { configurable: true, value: 500, writable: true });
+    hostMessage({ type: "status", workingIds: ["a"], active: true });
+    hostMessage({ type: "textDelta", content: "the answer" });
+    // The final paint lands and the transcript is taller — measured HERE, because the browser would
+    // measure it just after this handler returned.
+    Object.defineProperty(msgs, "scrollHeight", { configurable: true, value: 900 });
+
+    hostMessage({ type: "done" });
+
+    expect(msgs.scrollTop).toBe(900);
+  });
+
+  it("…while a PARKED reader is left exactly where the close found them", async () => {
+    // The close is a pin, not an override: the permission is the same one every other pin asks for,
+    // so a reader who took the Follow back is not dragged to an end they refused — not even once.
+    await loadView();
+    const msgs = document.getElementById("messages") as HTMLElement;
+    Object.defineProperty(msgs, "scrollHeight", { configurable: true, value: 500 });
+    Object.defineProperty(msgs, "scrollTop", { configurable: true, value: 500, writable: true });
+    hostMessage({ type: "status", workingIds: ["a"], active: true });
+    (document.getElementById("autoscroll") as HTMLButtonElement).click(); // parked, mid-run
+    Object.defineProperty(msgs, "scrollHeight", { configurable: true, value: 900 });
+
+    hostMessage({ type: "done" });
+
+    expect(msgs.scrollTop).toBe(500);
+  });
+
+  it("closes on the LAST line of the turn: an interrupt's stop bubble is inside the end it takes", async () => {
+    // Why the terminal paths were reordered: `endTurn` is the pin, so a stop line written AFTER it
+    // is a line that grows a box nobody may follow any more — the same half-track bar, on the one
+    // message that tells the reader what happened.
+    await loadView();
+    const msgs = document.getElementById("messages") as HTMLElement;
+    Object.defineProperty(msgs, "scrollHeight", { configurable: true, value: 500 });
+    Object.defineProperty(msgs, "scrollTop", { configurable: true, value: 500, writable: true });
+    hostMessage({ type: "status", workingIds: ["a"], active: true });
+    hostMessage({ type: "textDelta", content: "half an ans" });
+    Object.defineProperty(msgs, "scrollHeight", { configurable: true, value: 900 });
+
+    hostMessage({ type: "interrupted" });
+
+    expect(msgs.querySelector(".msg.error")?.textContent).toContain("interrupted");
+    expect(msgs.scrollTop).toBe(900);
+  });
+
   it("applies a switchView in place: restores the working state and locks delete for working sessions", async () => {
     await loadView();
     const off = document.getElementById("thinking-off") as HTMLInputElement;

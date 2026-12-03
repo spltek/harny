@@ -72,6 +72,9 @@ const ANCHORS: Record<string, string[]> = {
     "if (!busy) followChoice = null;",
     "if (autoScroll && !wasLit) pinToBottom();",
     "function endTurn(): void {",
+    // …and the CLOSE takes the end BEFORE it stops the clock: the pin is the statement the whole
+    // half-track repair is, so a range that slides off it must fail here, not ratchet nothing
+    "if (autoScroll && !handHeld) landOnEnd();",
     "function releaseActive(): void {",
     "if (activeId) workingIds.delete(activeId);",
     "else if (msg.active === false) releaseActive();",
