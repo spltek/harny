@@ -2060,6 +2060,42 @@ describe("view webview client", () => {
     }
   });
 
+  it("the Compacting label rides the SAME clock as the Working bar and the play key", async () => {
+    await loadView();
+    const now = vi.spyOn(performance, "now");
+    try {
+      // The turn starts at t=1000. That instant IS the shared clock, and the two things already
+      // alive — the bar and the play key — start their cycle here.
+      now.mockReturnValue(1_000);
+      hostMessage({ type: "status", active: true });
+      const bar = document.getElementById("working-bar") as HTMLElement;
+      const key = document.getElementById("send-btn") as HTMLElement;
+      expect(bar.style.animationDelay).toBe("0ms");
+      expect(key.style.animationDelay).toBe(""); // the key IS the zero: its class starts the animation
+
+      // An auto-compaction lands 700ms into the beat. The label is BORN mid-cycle, so it must be
+      // seeked 700ms in — the point the bar and the key have already reached — or it would start
+      // its own cycle at zero and visibly disagree with the two clauses above it.
+      now.mockReturnValue(1_700);
+      hostMessage({ type: "compactStart" });
+      const bubble = document.querySelector("#messages .working") as HTMLElement;
+      expect(bubble.style.animationDelay).toBe("-700ms");
+
+      // The label is also in the selector list a clock RESET re-locks, so a run that restarts later
+      // drags it along instead of leaving it behind on the old cycle.
+      now.mockReturnValue(5_000);
+      hostMessage({ type: "status", active: false });
+      hostMessage({ type: "status", active: true });
+      expect(bar.style.animationDelay).toBe("0ms");
+      // CSS drops the sign of a zero offset on the delay, while the custom property keeps the
+      // string it was given — the halo inherits `-0ms`, which is the same point in the cycle.
+      expect(bubble.style.animationDelay).toBe("0ms");
+      expect(bubble.style.getPropertyValue("--pulse-delay")).toBe("-0ms");
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it("shows a red interrupted bubble on abort", async () => {
     await loadView();
     hostMessage({ type: "interrupted" });
