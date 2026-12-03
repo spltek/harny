@@ -1,6 +1,7 @@
 import type { FileSystem } from "./file-system";
 import { formatSize, resolvePath } from "./path-utils";
-import { isBinaryText } from "./binary";
+import { detectBinary, isBinaryText } from "./binary";
+import { printableRuns, matchContext, formatRunOffset, MIN_RUN } from "./printable-runs";
 import { globstarToRegex } from "./glob-tool";
 import { walkFiles } from "./walk";
 import { matchAll, RegexTimeoutError } from "./regex-worker";
@@ -16,6 +17,9 @@ const MAX_WALK_FILES = 20_000;
 const MAX_RESULT_CHARS = 30_000;
 /** Total bytes read per call before stopping early (OOM/hang guard). */
 const SCAN_BUDGET_BYTES = 64 * 1024 * 1024;
+/** Bytes sniffed to decide whether a NAMED target has lines at all. The same 8 KB as Read: the two
+ *  tools should not disagree about what counts as text. */
+const HEAD_SNIFF_BYTES = 8192;
 /** Hard cap on regex evaluation in the worker (anti-ReDoS). */
 const MATCH_TIMEOUT_MS = 5000;
 
@@ -105,6 +109,16 @@ function skippedNote(skipped: Skipped): string {
   return `\n\n[Not searched: ${parts.join(", ")} — a match can hide there.]`;
 }
 
+/** What a run search needs from the caller: the same knobs a line search has, and nothing of its own. */
+interface RunSearch {
+  pattern: string;
+  /** `i` / `s`, already assembled — the worker gets one string either way. */
+  flags: string;
+  outputMode: string;
+  args: Record<string, unknown>;
+  ctx?: ToolContext;
+}
+
 /**
  * Content search tool. The filesystem walk is pure Node (identical on every
  * OS) and the REGEX runs in a worker thread with a hard timeout, so a
@@ -119,9 +133,11 @@ export class GrepTool implements Tool {
     description:
       'A fast content search tool. Results are capped for responsiveness; when truncated, the results report "at least" counts, but are otherwise accurate.\n\n' +
       "DIRECTORY searches skip hidden (dot-)files by default — pass hidden: true to include them, or target " +
-      "the file path directly. Binary files are not displayed (a single binary target is flagged explicitly), " +
-      "and every directory search SAYS how many files it could not read (binary, oversized, unreadable): " +
-      "a match can hide in one of those.",
+      "the file path directly. A directory walk skips binary files, and every directory search SAYS how many " +
+      "it could not read (binary, oversized, unreadable): a match can hide in one of those. A BINARY FILE YOU " +
+      "NAME is searched anyway, through its printable ASCII runs of 4+ characters (like `strings`): the results " +
+      'are BYTE OFFSETS ("0x1a3f0") to open with Read\'s byte_offset, not line numbers, so "-A"/"-B"/"-C" do ' +
+      "not apply.",
     parameters: {
       type: "object",
       properties: {
@@ -184,21 +200,22 @@ export class GrepTool implements Tool {
     }
 
     const targetIsDir = this.fs.isDirectory(searchPath);
+    const flags = (ignoreCase ? "i" : "") + (multiline ? "s" : "");
 
-    // A single BINARY file target is flagged explicitly — and it names the way in, because the
-    // alternative it used to offer was silence: `skipped binary file: /path` and the search is over.
+    // A NAMED binary has no LINES to match, but it does have TEXT — the printable runs it is made of.
+    // So the search happens, in the unit the file actually has, instead of being refused: `strings`
+    // was never the answer in Analyze, and "find this string in this binary" is a question the model
+    // asks with the one tool that means find.
     if (args.path && !targetIsDir) {
-      try {
-        if (isBinaryText(this.fs.readText(searchPath))) {
-          return {
-            content:
-              `skipped binary file: ${searchPath} — it has no lines to match. ` +
-              'Its BYTES are readable: Read it with "byte_offset"/"byte_limit".',
-            isError: false,
-          };
+      const bytes = this.namedBinary(searchPath);
+      if (bytes) {
+        // `glob`/`type` filter a NAMED file too, as they do on the line path: a file excluded by the
+        // caller's own filter is not a file to search, whatever it is made of.
+        const norm = searchPath.replace(/\\/g, "/");
+        if ((globRe && !globRe.test(norm)) || (typeExts && !matchesType(norm, typeExts))) {
+          return { content: "No matches found", isError: false };
         }
-      } catch {
-        /* unreadable: fall through */
+        return await this.searchRuns(searchPath, bytes, { pattern, flags, outputMode, args, ctx });
       }
     }
 
@@ -244,10 +261,9 @@ export class GrepTool implements Tool {
       items.push({ path: file, text });
     }
 
-    const flags = (ignoreCase ? "i" : "") + (multiline ? "s" : "");
     let results: Array<{ path: string; hit?: number[]; at?: number }>;
     try {
-      const res = await matchAll(pattern, flags, multiline, items, MATCH_TIMEOUT_MS);
+      const res = await matchAll(pattern, flags, multiline ? "first" : "lines", items, MATCH_TIMEOUT_MS);
       if (res.error) return { content: `Grep error parsing regex: ${res.error}`, isError: true };
       results = res.results ?? [];
     } catch (e) {
@@ -341,6 +357,131 @@ export class GrepTool implements Tool {
       return { content: "No matches found" + hint + incomplete + note, isError: false };
     }
 
+    return this.assemble(raw, args, incomplete, note, ctx);
+  }
+
+  /**
+   * A NAMED target that has no lines: its bytes, capped at {@link MAX_FILE_BYTES}.
+   *
+   * `undefined` means "this one has lines" — the caller's line search handles it — or "unreadable",
+   * which the caller's own loop reports in the usual "Not searched" note.
+   */
+  private namedBinary(path: string): Buffer | undefined {
+    let head: Buffer;
+    try {
+      head = this.fs.readBytes(path, HEAD_SNIFF_BYTES);
+    } catch {
+      return undefined;
+    }
+    // Bytes for the magic, UTF-8 for the replacement-character ratio: the same pair Read uses, so a
+    // named file is classified the same way by both tools. The sniff is the HEAD and not the whole
+    // file because the whole file is what this method is about to read anyway — and a decode of it
+    // just to decide would cost the size of the binary.
+    const binary = isBinaryText(head.toString("utf8")) || detectBinary(head).binary;
+    return binary ? this.fs.readBytes(path, MAX_FILE_BYTES) : undefined;
+  }
+
+  /**
+   * Search the printable runs of a binary, and answer in BYTE OFFSETS.
+   *
+   * The unit is the run, not the line, because a binary has no lines: `path:12:text` over a Mach-O
+   * would be a line number nobody can open, while `0x1a3f0` is a place `Read` can open with
+   * `byte_offset`. Same question as a line search, same tool, the unit the file actually has.
+   */
+  private async searchRuns(path: string, bytes: Buffer, opts: RunSearch): Promise<ToolResult> {
+    const { pattern, flags, outputMode, args, ctx } = opts;
+
+    // A line-context parameter over a file with no lines: refusing is the only answer that is not a
+    // silent no-op, and the model that habitually passes -C learns the unit from the error.
+    if (args["-A"] !== undefined || args["-B"] !== undefined || args["-C"] !== undefined) {
+      return {
+        content: 'Grep: "-A"/"-B"/"-C" count LINES, and a binary has none. Drop them, or point Grep at a text file.',
+        isError: true,
+      };
+    }
+
+    const size = this.fs.exists(path) ? this.fs.size(path) : bytes.length;
+    const runs = printableRuns(bytes);
+    // The tail of the file, when the cap cut it: not a footnote — a "no matches" over the head of a
+    // 40 MB image is a false negative with a straight face, and in Analyze nothing contradicts it.
+    const covered =
+      bytes.length < size
+        ? `\n\n[searched the first ${formatSize(bytes.length)} of ${formatSize(size)} — the rest was not searched]`
+        : "";
+    const unit = `\n\n[searched ${runs.length} printable run${runs.length === 1 ? "" : "s"} of ${MIN_RUN}+ ASCII characters]`;
+    const noMatch = "No matches found" + covered + unit;
+
+    if (runs.length === 0) {
+      return { content: `No printable run of ${MIN_RUN}+ ASCII characters in ${path} ${covered}`, isError: false };
+    }
+
+    let results: Array<{ spans?: number[]; capped?: boolean }>;
+    try {
+      const res = await matchAll(
+        pattern,
+        flags,
+        "spans",
+        runs.map((r) => ({ path: String(r.offset), text: r.text })),
+        MATCH_TIMEOUT_MS,
+      );
+      if (res.error) return { content: `Grep error parsing regex: ${res.error}`, isError: true };
+      results = res.results ?? [];
+    } catch (e) {
+      if (e instanceof RegexTimeoutError) {
+        return {
+          content:
+            "Grep: the pattern took too long to evaluate (possible catastrophic backtracking). " +
+            "Simplify it — avoid nested quantifiers like (a+)+ and prefer anchors/literals.",
+          isError: true,
+        };
+      }
+      throw e;
+    }
+
+    const lines: string[] = [];
+    let matches = 0;
+    let countCapped = false;
+    for (let i = 0; i < runs.length; i++) {
+      const spans = results[i]?.spans ?? [];
+      if (spans.length === 0) continue;
+      if (results[i]?.capped) countCapped = true;
+      if (outputMode === "files_with_matches") {
+        lines.push(outPath(path));
+        break;
+      }
+      for (const s of spans) {
+        matches++;
+        // The offset printed is the MATCH's, not the run's: a run can be seven thousand characters
+        // of adjacent Go strings, so the run start would point at a neighbour.
+        if (outputMode === "content") {
+          lines.push(`${formatRunOffset(runs[i].offset + s)}  ${matchContext(runs[i].text, s)}`);
+        }
+      }
+    }
+
+    if (outputMode === "count") {
+      if (matches === 0) return { content: noMatch, isError: false };
+      const atLeast = countCapped ? "at least " : "";
+      return this.assemble([`${outPath(path)}:${atLeast}${matches}`], args, covered, unit, ctx);
+    }
+    if (lines.length === 0) return { content: noMatch, isError: false };
+    return this.assemble(lines, args, covered, unit, ctx);
+  }
+
+  /**
+   * One place shapes every answer: slice by `offset`/`head_limit`, say what was cut, apply the
+   * window-dependent cap, and append the note LAST.
+   *
+   * The note goes after the cap because it is the line that says the answer is partial: a cap that
+   * ate it would leave a complete-looking result over files that were never read.
+   */
+  private assemble(
+    raw: string[],
+    args: Record<string, unknown>,
+    incomplete: string,
+    note: string,
+    ctx?: ToolContext,
+  ): ToolResult {
     const offset = (args.offset as number | undefined) || 0;
     const headLimit = args.head_limit as number | undefined;
     const limit = headLimit ?? raw.length;
@@ -357,11 +498,21 @@ export class GrepTool implements Tool {
         ? `${joined}\n\n[Showing ${offset + 1}-${offset + sliced.length} of at least ${raw.length} matches]`
         : joined;
 
-    // Same rule as Shell: a fixed 30KB is ~7.5k tokens, i.e. the whole window of a
-    // small local model, and this is the NEWEST result (masking cannot touch it).
-    // The note goes AFTER the cap: it is the line that says the answer is partial, and a cap that
-    // ate it would leave a complete-looking result over files that were never read.
+    // Same rule as Shell: a fixed 30KB is ~7.5k tokens, i.e. the whole window of a small local
+    // model, and this is the NEWEST result (masking cannot touch it).
     const cap = toolOutputCapChars(MAX_RESULT_CHARS, ctx?.contextBudget);
-    return { content: (truncated + incomplete).slice(0, cap) + note, isError: false };
+    const body = truncated + incomplete;
+    if (body.length <= cap) return { content: body + note, isError: false };
+    // A cap that cuts silently is the same lie as a search that skipped files: the answer looks
+    // complete and the tail is gone. So it cuts on a LINE, and it says where.
+    const cut = body.slice(0, cap);
+    const lastNewline = cut.lastIndexOf("\n");
+    const kept = lastNewline > 0 ? cut.slice(0, lastNewline) : cut;
+    return {
+      content:
+        `${kept}\n\n[stopped at ${formatSize(cap)} of output — narrow the search (pattern, glob, head_limit) to see the rest]` +
+        note,
+      isError: false,
+    };
   }
 }

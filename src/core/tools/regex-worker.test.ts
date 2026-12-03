@@ -6,7 +6,7 @@ describe("regex worker (anti-ReDoS)", () => {
     const res = await matchAll(
       "foo",
       "i",
-      false,
+      "lines",
       [
         { path: "a", text: "x\nFOO\n" },
         { path: "b", text: "nothing\n" },
@@ -18,13 +18,36 @@ describe("regex worker (anti-ReDoS)", () => {
     expect(res.results?.[1]?.hit).toEqual([]);
   });
 
-  it("supports multiline mode (returns the match index)", async () => {
-    const res = await matchAll("foo\\nbar", "s", true, [{ path: "a", text: "x\nfoo\nbar\n" }], 1000);
+  it("supports first mode (returns the match index)", async () => {
+    const res = await matchAll("foo\\nbar", "s", "first", [{ path: "a", text: "x\nfoo\nbar\n" }], 1000);
     expect(res.results?.[0]?.at).toBe(2);
   });
 
+  it("returns EVERY match start in spans mode (a run has no lines to index)", async () => {
+    const res = await matchAll("ab", "", "spans", [{ path: "0", text: "abXXabab" }], 1000);
+    expect(res.results?.[0]?.spans).toEqual([0, 4, 6]);
+    expect(res.results?.[0]?.capped).toBe(false);
+  });
+
+  it("stops at its per-item span cap, and SAYS the count is a lower bound", async () => {
+    // 1 500 matches in one item: the caller prints "at least" only because `capped` came back true.
+    // Without the flag the answer would be a precise, wrong 1 000.
+    const res = await matchAll("ab", "", "spans", [{ path: "0", text: "ab".repeat(1500) }], 1000);
+    expect(res.results?.[0]?.spans).toHaveLength(1000);
+    expect(res.results?.[0]?.capped).toBe(true);
+  });
+
+  it("does not spin on a zero-length pattern in spans mode", async () => {
+    // `a*` matches the empty string at every index: without `lastIndex++` the loop never ends, and a
+    // hang in the worker is reported as a ReDoS timeout — a misleading error for a valid pattern.
+    const res = await matchAll("a*", "", "spans", [{ path: "0", text: "bab" }], 1000);
+    expect(res.error).toBeUndefined();
+    // Including the empty match at the very end: the point is that the loop TERMINATES, not the count.
+    expect(res.results?.[0]?.spans).toEqual([0, 1, 2, 3]);
+  });
+
   it("surfaces an invalid regex as an error (never throws)", async () => {
-    const res = await matchAll("(", "", false, [{ path: "a", text: "x" }], 1000);
+    const res = await matchAll("(", "", "lines", [{ path: "a", text: "x" }], 1000);
     expect(res.error).toBeTruthy();
   });
 

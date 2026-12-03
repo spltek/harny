@@ -940,10 +940,17 @@
         }
       ]
     },
-    "hex-view": {
+    "bytes": {
       "measured": "2026-12-03",
-      "mutants": 104,
-      "survivors": []
+      "mutants": 183,
+      "survivors": [
+        {
+          "file": "src/core/tools/printable-runs.ts",
+          "mutator": "EqualityOperator",
+          "replacement": "i <= bytes.length",
+          "count": 1
+        }
+      ]
     }
   }
 }

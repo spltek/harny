@@ -12,13 +12,32 @@ import { Worker } from "node:worker_threads";
  */
 const WORKER_SOURCE = `
 const { parentPort } = require("node:worker_threads");
+const MAX_SPANS = 1000;
 parentPort.on("message", (msg) => {
-  const { id, pattern, flags, multiline, items } = msg;
+  const { id, pattern, flags, mode, items } = msg;
   try {
     const re = new RegExp(pattern, flags);
     const results = items.map((it) => {
-      if (multiline) {
+      if (mode === "first") {
         return { path: it.path, at: it.text.search(re) };
+      }
+      if (mode === "spans") {
+        // Every match START, for text that has no lines to index: a printable run. The cap keeps a
+        // pattern like "." from turning one run into a hundred thousand results; \`capped\` says the
+        // count is a lower bound, so the caller can print "at least" instead of a wrong number.
+        const g = new RegExp(pattern, flags.indexOf("g") >= 0 ? flags : flags + "g");
+        const spans = [];
+        let capped = false;
+        let m;
+        while ((m = g.exec(it.text)) !== null) {
+          if (spans.length >= MAX_SPANS) {
+            capped = true;
+            break;
+          }
+          spans.push(m.index);
+          if (m[0] === "") g.lastIndex++;
+        }
+        return { path: it.path, spans, capped };
       }
       const lines = it.text.split(/\\r?\\n/);
       const hit = [];
@@ -40,9 +59,22 @@ interface MatchResult {
   path: string;
   /** Line indices that matched (lines mode). */
   hit?: number[];
-  /** Match start index, or -1 (multiline mode). */
+  /** Match start index, or -1 (first mode). */
   at?: number;
+  /** Every match start index, in order (spans mode). */
+  spans?: number[];
+  /** Spans mode stopped at its per-item cap: `spans.length` is then a lower bound. */
+  capped?: boolean;
 }
+
+/** What "matched" means for the text in question.
+ *
+ * - `lines`: which LINES matched — text with line breaks, i.e. a source file.
+ * - `first`: where the first match starts — context windows.
+ * - `spans`: every match start — text that has no lines, i.e. a printable run inside a binary,
+ *   where a line number would be a number nobody can open and a byte offset can be opened by Read.
+ */
+export type MatchMode = "lines" | "first" | "spans";
 
 export class RegexTimeoutError extends Error {
   constructor(message: string) {
@@ -91,7 +123,7 @@ function ensureWorker(): Worker {
 export function matchAll(
   pattern: string,
   flags: string,
-  multiline: boolean,
+  mode: MatchMode,
   items: MatchItem[],
   timeoutMs: number,
 ): Promise<Reply> {
@@ -113,6 +145,6 @@ export function matchAll(
       clearTimeout(timer);
       resolve(r);
     });
-    w.postMessage({ id, pattern, flags, multiline, items });
+    w.postMessage({ id, pattern, flags, mode, items });
   });
 }

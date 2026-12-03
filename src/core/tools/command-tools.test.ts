@@ -7,6 +7,7 @@ import { NodeCommandRunner } from "./command-runner";
 import { ShellTool } from "./shell-tool";
 import { safeSlice } from "./output-budget";
 import { GrepTool } from "./grep-tool";
+import { ReadTool } from "./read-tool";
 import { GlobTool, globstarToRegex } from "./glob-tool";
 import { nodeFileSystem, type FileSystem } from "./file-system";
 
@@ -39,7 +40,8 @@ function memFs(files: Record<string, string>, mtimes: Record<string, number> = {
       if (!(k in files)) throw new Error(`ENOENT: ${k}`);
       return files[k];
     },
-    readBytes: (p) => Buffer.from(files[norm(p)] ?? "", "utf-8"),
+    readBytes: (p, maxBytes = 8192, offset = 0) =>
+      Buffer.from(files[norm(p)] ?? "", "utf-8").subarray(offset, offset + maxBytes),
     writeText: () => {},
     exists: (p) => {
       const k = norm(p);
@@ -436,14 +438,224 @@ describe("GrepTool (pure Node, cross-platform)", () => {
     expect(result.content).toContain("Path not found");
   });
 
-  it("skips a single binary file explicitly (no fake 'No matches')", async () => {
-    const fs = memFs({ "/w/bin": "abc\u0000\u0001\u0002def" });
-    const tool = new GrepTool(fs, cwd);
+  describe("GrepTool — a binary target (printable runs, BYTE OFFSETS)", () => {
+    /** A file from parts joined by NULs. Every byte stays under 0x80, so the string form `memFs`
+     *  stores is byte-for-byte the file and the offsets in the assertions are the offsets in the file. */
+    const bin = (...parts: string[]): string => parts.join("\u0000");
+    const grep = (files: Record<string, string>): GrepTool => new GrepTool(memFs(files), cwd);
 
-    const result = await tool.execute({ pattern: "x", path: "/w/bin" });
+    it("searches a binary through its printable runs, in BYTE OFFSETS", async () => {
+      // It used to be `skipped binary file: /w/bin` — a true sentence that answered nothing, in a mode
+      // with no shell to fall back on. A binary has no lines, but it has text: `defg` starts at byte 7
+      // (four characters, then three control bytes).
+      const result = await grep({ "/w/bin": "abcd\u0000\u0001\u0002defg" }).execute({
+        pattern: "defg",
+        path: "/w/bin",
+      });
 
-    expect(result.isError).toBe(false);
-    expect(result.content).toContain("skipped binary file");
+      expect(result.isError).toBe(false);
+      expect(result.content.split("\n")[0]).toBe("0x000007  defg");
+    });
+
+    it("gives an offset Read can OPEN: find, then look", async () => {
+      // The point of answering in offsets: the number Grep prints is an argument Read accepts. If the
+      // two tools ever disagree about the unit, this is the test that says so.
+      const fs = memFs({ "/w/artifact.bin": "header\u0000\u0001\u0002SIGSEGV: segmentation violation" });
+      const found = await new GrepTool(fs, cwd).execute({ pattern: "SIGSEGV", path: "/w/artifact.bin" });
+      const offset = found.content.split("\n")[0].split("  ")[0];
+
+      const window = await new ReadTool(fs, cwd).execute({
+        path: "/w/artifact.bin",
+        byte_offset: offset,
+        byte_limit: 16,
+      });
+
+      expect(offset).toBe("0x000009");
+      // 16 bytes from 0x9 are "SIGSEGV: segment": the gutter of the row Read opens is the pattern.
+      expect(window.content).toContain("|SIGSEGV: segment|");
+    });
+
+    it("points at the MATCH inside a run, not at the start of the run", async () => {
+      // A run is not a string: on a real 10 MB Mach-O the longest is 7 039 characters of adjacent Go
+      // strings, so the run's start can sit dozens of strings away from what matched.
+      const result = await grep({ "/w/bin": "plenty of text before\u0000NEEDLE here" }).execute({
+        pattern: "NEEDLE",
+        path: "/w/bin",
+      });
+
+      expect(result.content.split("\n")[0]).toBe("0x000016  NEEDLE here");
+    });
+
+    it("clips a long run around the match, with an ellipsis on the side that lost text", async () => {
+      const long = "x".repeat(200) + "NEEDLE" + "y".repeat(200);
+      // The trailing `tail` is what makes the file BINARY: without a control byte it would be text,
+      // and this test would be measuring the line path by accident.
+      const result = await grep({ "/w/bin": bin(long, "tail") }).execute({ pattern: "NEEDLE", path: "/w/bin" });
+
+      // 16 characters before, and 64 from the START of the match — so 58 of the y's, not 64. The two
+      // ellipses say which sides lost text; neither of these runs was clipped mid-word.
+      expect(result.content.split("\n")[0]).toMatch(/^0x0000c8 {2}…x{16}NEEDLEy{58}…$/);
+    });
+
+    it("counts MATCHES inside one run, not runs, and places each hit on its own byte", async () => {
+      // `foo` twice in the first run, once in the second: 3 matches over 2 runs. And `fooo`, not
+      // `foo`: a three-character tail is below the run minimum and would not be searched at all.
+      const files = { "/w/bin": bin("foofoo", "fooo") };
+      const counted = await grep(files).execute({ pattern: "foo", path: "/w/bin", output_mode: "count" });
+      const listed = await grep(files).execute({ pattern: "foo", path: "/w/bin" });
+
+      expect(counted.content.split("\n")[0]).toBe("/w/bin:3");
+      // Two of the three are in the FIRST run, three bytes apart: the offsets have to say so.
+      expect(listed.content.split("\n").slice(0, 3)).toEqual([
+        "0x000000  foofoo",
+        "0x000003  foofoo",
+        "0x000007  fooo",
+      ]);
+    });
+
+    it("says 'at least' when one run holds more matches than the worker reports", async () => {
+      // 1 500 non-overlapping matches in a single 3 000-character run, against a per-run cap of 1 000
+      // spans: past that, any total is a lower bound and must be printed as one.
+      const result = await grep({ "/w/repeat.bin": bin("ab".repeat(1500), "tail") }).execute({
+        pattern: "ab",
+        path: "/w/repeat.bin",
+        output_mode: "count",
+      });
+
+      expect(result.content.split("\n")[0]).toBe("/w/repeat.bin:at least 1000");
+    });
+
+    it("answers files_with_matches with the path once, however many runs match", async () => {
+      const result = await grep({ "/w/bin": bin("alpha", "alpha", "alpha") }).execute({
+        pattern: "alpha",
+        path: "/w/bin",
+        output_mode: "files_with_matches",
+      });
+
+      expect(result.content.split("\n")[0]).toBe("/w/bin");
+      expect(result.content).not.toContain("alpha");
+    });
+
+    it("pages the hits with offset/head_limit, and still says how many there are", async () => {
+      const files = { "/w/bin": bin("aaa1", "aaa2", "aaa3", "aaa4", "aaa5") };
+      const result = await grep(files).execute({ pattern: "aaa", path: "/w/bin", offset: 1, head_limit: 2 });
+
+      expect(result.content).toContain("aaa2");
+      expect(result.content).toContain("aaa3");
+      expect(result.content).not.toContain("aaa1");
+      expect(result.content).toContain("[Showing 2-3 of at least 5 matches]");
+    });
+
+    it("honours ignore_case and a real regex over the runs", async () => {
+      const files = { "/w/bin": bin("SIGSEGV: segmentation fault", "sigbus: bus error") };
+      const result = await grep(files).execute({
+        pattern: "^sig(segv|bus):",
+        path: "/w/bin",
+        "-i": true,
+        output_mode: "count",
+      });
+
+      expect(result.content.split("\n")[0]).toBe("/w/bin:2");
+    });
+
+    it("still respects a glob or a type that excludes the named file", async () => {
+      // The caller's own filter, applied to a NAMED file as the line path applies it: a file the
+      // caller excluded is not a file to search, whatever it is made of.
+      const files = { "/w/bin": bin("alpha", "alpha") };
+
+      const byGlob = await grep(files).execute({ pattern: "alpha", path: "/w/bin", glob: "*.ts" });
+      const byType = await grep(files).execute({ pattern: "alpha", path: "/w/bin", type: "ts" });
+
+      expect(byGlob.content).toBe("No matches found");
+      expect(byType.content).toBe("No matches found");
+    });
+
+    it("reports a binary it could not READ instead of pretending it searched it", async () => {
+      const fs = memFs({ "/w/locked.bin": bin("alpha", "alpha") });
+      fs.readBytes = () => {
+        throw new Error("EACCES");
+      };
+      fs.readText = () => {
+        throw new Error("EACCES");
+      };
+
+      const result = await new GrepTool(fs, cwd).execute({ pattern: "alpha", path: "/w/locked.bin" });
+
+      expect(result.content).toContain("No matches found");
+      expect(result.content).toContain("1 unreadable file (locked.bin)");
+    });
+
+    it("says there is no printable run at all, instead of 'no matches'", async () => {
+      // Two 2-character runs, under the four-character minimum: the file has no text to search, and
+      // that is a different sentence from "the text I searched does not contain it".
+      const short = await grep({ "/w/bin": bin("ab", "cd") }).execute({ pattern: "ab", path: "/w/bin" });
+      // An EMPTY file is not binary (there is nothing to sniff) and stays on the line path, where
+      // `No matches found` is the whole truth: no text, no runs, no tail left unread.
+      const empty = await grep({ "/w/bin": "" }).execute({ pattern: "x", path: "/w/bin" });
+
+      expect(short.content).toContain("No printable run of 4+ ASCII characters in /w/bin");
+      expect(empty.content).toBe("No matches found");
+    });
+
+    it("says which unit a binary search used when nothing matches", async () => {
+      // Without this line `No matches found` reads as an absolute: the pattern is not in the file. It
+      // is not in the RUNS — printable, ASCII, four characters or more — and only the note says so.
+      const result = await grep({ "/w/bin": "abcd\u0000\u0001\u0002defg" }).execute({
+        pattern: "zzz",
+        path: "/w/bin",
+      });
+
+      expect(result.content).toContain("No matches found");
+      expect(result.content).toContain("[searched 2 printable runs of 4+ ASCII characters]");
+    });
+
+    it("refuses -A/-B/-C on a binary instead of ignoring them", async () => {
+      // Line context over a file with no lines: silently dropping the knob teaches the model nothing
+      // and makes the answer look like it honoured a request it never read.
+      const result = await grep({ "/w/bin": "abcd\u0000defg" }).execute({
+        pattern: "defg",
+        path: "/w/bin",
+        "-C": 2,
+      });
+
+      expect(result.isError).toBe(true);
+      expect(result.content).toContain('"-A"/"-B"/"-C" count LINES, and a binary has none');
+    });
+
+    it("says the rest of a binary was NOT searched when the size cap cuts it", async () => {
+      // A 40 MB image is read up to MAX_FILE_BYTES: a `No matches found` over the head of it would be
+      // a false negative with a straight face, and in Analyze there is no `strings` to contradict it.
+      const big = "a\u0000" + "x".repeat(11 * 1024 * 1024);
+      const result = await grep({ "/w/big.bin": big }).execute({ pattern: "qqq", path: "/w/big.bin" });
+
+      expect(result.content).toContain("the rest was not searched");
+    });
+
+    it("uses the same 8 KB sniff as Read: a NUL past it does not make the file binary", async () => {
+      // The classification had to be the one Read makes (head + magic) or the two tools disagree about
+      // what counts as text — and a 12 KB source file with a stray NUL at the very end would be
+      // searched as runs by one tool and as lines by the other.
+      const late = "alpha\n".repeat(2000) + "\u0000";
+      const result = await grep({ "/w/late.txt": late }).execute({
+        pattern: "alpha",
+        path: "/w/late.txt",
+        head_limit: 1,
+      });
+
+      expect(result.content.split("\n")[0]).toBe("/w/late.txt:1:alpha");
+    });
+
+    it("does not let the 30 KB output cap eat the notes that say it is partial", async () => {
+      const runs = Array.from({ length: 3000 }, (_, i) => `needle ${String(i).padStart(5, "0")}`);
+      const result = await grep({ "/w/many.bin": bin(...runs) }).execute({ pattern: "needle", path: "/w/many.bin" });
+
+      expect(result.content).toContain("[stopped at");
+      expect(result.content).toContain("[searched 3000 printable runs of 4+ ASCII characters]");
+      // Cut on a LINE, never mid-character: every surviving line is a whole hit with a whole offset.
+      for (const line of result.content.split("\n\n")[0].split("\n")) {
+        expect(line).toMatch(/^0x[0-9a-f]{6} {2}needle \d{5}$/);
+      }
+    });
   });
 
   it("surfaces a bad regex as an error instead of 'no matches'", async () => {
@@ -702,22 +914,16 @@ describe("GrepTool (pure Node, cross-platform)", () => {
     expect(result.content).toContain("1 unreadable file (locked.ts)");
   });
 
-  it("keeps the single-binary-target answer free of the walk note, but names the way in", async () => {
-    // A file the caller NAMED is not a file the walk passed over: the answer is already about that
-    // one file, and a second sentence repeating it would be a footer over a one-line answer. What
-    // that leaves out is different — where to go NEXT. Dogfooding a real 10 MB Mach-O showed the
-    // plain `skipped` line as a dead end: the model had asked the only tool that means "find" and
-    // got neither a result nor an alternative, so it retried the same command or gave up.
-    const fs = memFs({ "/w/bin.dat": "a\u0000foo" });
+  it("keeps a directory walk from reading binaries, and says how many it skipped", async () => {
+    // The walk keeps its economics: a 10 MB artifact inside `node_modules` is not read on the chance
+    // that something matches it. That is what the "Not searched" note is for.
+    const fs = memFs({ "/w/bin.dat": "a\u0000foo", "/w/a.ts": "nomatch\n" });
     const tool = new GrepTool(fs, cwd);
 
-    const result = await tool.execute({ pattern: "foo", path: "/w/bin.dat" });
+    const result = await tool.execute({ pattern: "foo", path: "/w" });
 
-    expect(result.content).not.toContain("Not searched");
-    expect(result.content).toBe(
-      "skipped binary file: /w/bin.dat — it has no lines to match. " +
-        'Its BYTES are readable: Read it with "byte_offset"/"byte_limit".',
-    );
+    expect(result.content).toContain("No matches found");
+    expect(result.content).toContain("1 binary file (bin.dat)");
   });
 
   it("errors when the pattern is missing", async () => {
