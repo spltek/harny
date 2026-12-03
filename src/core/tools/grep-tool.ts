@@ -1,5 +1,5 @@
 import type { FileSystem } from "./file-system";
-import { resolvePath } from "./path-utils";
+import { formatSize, resolvePath } from "./path-utils";
 import { isBinaryText } from "./binary";
 import { globstarToRegex } from "./glob-tool";
 import { walkFiles } from "./walk";
@@ -9,6 +9,8 @@ import { toolOutputCapChars } from "./output-budget";
 
 /** Max file size read while grepping (perf guard). */
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
+/** Files one directory walk may return before it stops (see the note in {@link GrepTool.execute}). */
+const MAX_WALK_FILES = 20_000;
 /** Ceiling for one Grep result, in characters: the cap scales DOWN with the
  * model's window from here (see output-budget.ts). */
 const MAX_RESULT_CHARS = 30_000;
@@ -66,6 +68,43 @@ function matchesType(file: string, exts: readonly string[]): boolean {
 /** Output paths with `/` on every OS: same result on macOS/Linux/Windows. */
 const outPath = (p: string): string => p.replace(/\\/g, "/");
 
+/** The last segment of a path, for a note that says WHAT was skipped without a wall of paths. */
+const baseName = (p: string): string => outPath(p).split("/").pop() ?? p;
+
+/** Everything one directory walk read and could NOT search. A count nobody prints is a false
+ * negative with a clean conscience: `No matches found` over a `.bin` holding the string reads
+ * exactly like a real answer, and in Analyze there is no `strings` to contradict it. */
+interface Skipped {
+  binary: string[];
+  oversized: string[];
+  unreadable: string[];
+  /** The walk hit {@link MAX_WALK_FILES}: files past it were never even listed. */
+  walkCapped: boolean;
+}
+
+/**
+ * What the search did NOT see, in one line.
+ *
+ * Names the first three (a build folder can hold two hundred artifacts, and three is enough to
+ * recognise the KIND of file that was skipped) and counts the rest. Appended to EVERY answer of a
+ * directory search — a match found is still an incomplete answer when a neighbour was skipped.
+ */
+function skippedNote(skipped: Skipped): string {
+  const parts: string[] = [];
+  const say = (paths: readonly string[], one: string, many: string): void => {
+    if (paths.length === 0) return;
+    const names = paths.length <= 3 ? ` (${paths.map(baseName).join(", ")})` : "";
+    parts.push(`${paths.length} ${paths.length === 1 ? one : many}${names}`);
+  };
+  say(skipped.binary, "binary file", "binary files");
+  const over = `over ${formatSize(MAX_FILE_BYTES)}`;
+  say(skipped.oversized, `file ${over}`, `files ${over}`);
+  say(skipped.unreadable, "unreadable file", "unreadable files");
+  if (skipped.walkCapped) parts.push(`only the first ${MAX_WALK_FILES} files were listed`);
+  if (parts.length === 0) return "";
+  return `\n\n[Not searched: ${parts.join(", ")} — a match can hide there.]`;
+}
+
 /**
  * Content search tool. The filesystem walk is pure Node (identical on every
  * OS) and the REGEX runs in a worker thread with a hard timeout, so a
@@ -80,7 +119,9 @@ export class GrepTool implements Tool {
     description:
       'A fast content search tool. Results are capped for responsiveness; when truncated, the results report "at least" counts, but are otherwise accurate.\n\n' +
       "DIRECTORY searches skip hidden (dot-)files by default — pass hidden: true to include them, or target " +
-      "the file path directly. Binary files are not displayed (a single binary target is flagged explicitly).",
+      "the file path directly. Binary files are not displayed (a single binary target is flagged explicitly), " +
+      "and every directory search SAYS how many files it could not read (binary, oversized, unreadable): " +
+      "a match can hide in one of those.",
     parameters: {
       type: "object",
       properties: {
@@ -156,8 +197,10 @@ export class GrepTool implements Tool {
     }
 
     const allFiles = targetIsDir
-      ? walkFiles(this.fs, searchPath, { skipHidden: !args.hidden, maxFiles: 20000 })
+      ? walkFiles(this.fs, searchPath, { skipHidden: !args.hidden, maxFiles: MAX_WALK_FILES })
       : [searchPath];
+    const skipped: Skipped = { binary: [], oversized: [], unreadable: [], walkCapped: false };
+    if (targetIsDir && allFiles.length >= MAX_WALK_FILES) skipped.walkCapped = true;
     const files = allFiles.filter((f) => {
       const norm = f.replace(/\\/g, "/");
       if (globRe && !globRe.test(norm)) return false;
@@ -178,13 +221,20 @@ export class GrepTool implements Tool {
       let text: string;
       try {
         const sz = this.fs.exists(file) ? this.fs.size(file) : 0;
-        if (sz > MAX_FILE_BYTES) continue;
+        if (sz > MAX_FILE_BYTES) {
+          skipped.oversized.push(file);
+          continue;
+        }
         scannedBytes += sz;
         text = this.fs.readText(file);
       } catch {
+        skipped.unreadable.push(file);
         continue;
       }
-      if (isBinaryText(text)) continue;
+      if (isBinaryText(text)) {
+        skipped.binary.push(file);
+        continue;
+      }
       items.push({ path: file, text });
     }
 
@@ -264,6 +314,7 @@ export class GrepTool implements Tool {
     }
 
     const incomplete = budgetHit ? "\n\n[Scan stopped early: size budget reached — results may be incomplete.]" : "";
+    const note = skippedNote(skipped);
     const raw = outputMode === "files_with_matches" ? matchedFiles : outputMode === "count" ? counts : contentLines;
 
     if (raw.length === 0) {
@@ -281,7 +332,7 @@ export class GrepTool implements Tool {
           /* not a directory or list unsupported: no hint */
         }
       }
-      return { content: "No matches found" + hint + incomplete, isError: false };
+      return { content: "No matches found" + hint + incomplete + note, isError: false };
     }
 
     const offset = (args.offset as number | undefined) || 0;
@@ -290,7 +341,7 @@ export class GrepTool implements Tool {
     const sliced = raw.slice(offset, offset + limit);
     if (sliced.length === 0) {
       return {
-        content: `[Showing 0 of at least ${raw.length} matches — adjust offset/head_limit]`,
+        content: `[Showing 0 of at least ${raw.length} matches — adjust offset/head_limit]` + note,
         isError: false,
       };
     }
@@ -302,7 +353,9 @@ export class GrepTool implements Tool {
 
     // Same rule as Shell: a fixed 30KB is ~7.5k tokens, i.e. the whole window of a
     // small local model, and this is the NEWEST result (masking cannot touch it).
+    // The note goes AFTER the cap: it is the line that says the answer is partial, and a cap that
+    // ate it would leave a complete-looking result over files that were never read.
     const cap = toolOutputCapChars(MAX_RESULT_CHARS, ctx?.contextBudget);
-    return { content: (truncated + incomplete).slice(0, cap), isError: false };
+    return { content: (truncated + incomplete).slice(0, cap) + note, isError: false };
   }
 }

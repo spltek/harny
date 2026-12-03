@@ -634,14 +634,83 @@ describe("GrepTool (pure Node, cross-platform)", () => {
     expect(result.content).toContain("/w/a.ts:2:two");
   });
 
-  it("skips binary files encountered during a directory walk", async () => {
+  it("says WHICH binary file it did not search, instead of answering as if it were not there", async () => {
+    // The bug this pins: `No matches found` over a `.bin` that holds the string reads exactly like
+    // a real answer. In Analyze there is no `strings` to contradict it, so the tool has to admit the
+    // hole itself — and a found match does not close it either, because the skipped neighbour could
+    // hold the OTHER place the name appears.
     const fs = memFs({ "/w/a.ts": "foo\n", "/w/bin.dat": "a\u0000foo" });
     const tool = new GrepTool(fs, cwd);
 
     const result = await tool.execute({ pattern: "foo", path: "/w" });
 
-    expect(result.content).toContain("a.ts");
-    expect(result.content).not.toContain("bin.dat");
+    expect(result.content).toContain("/w/a.ts:1:foo");
+    expect(result.content).not.toContain("bin.dat:1");
+    expect(result.content).toContain("[Not searched: 1 binary file (bin.dat) — a match can hide there.]");
+  });
+
+  it("carries the note onto `No matches found`, the answer that needs it most", async () => {
+    const fs = memFs({ "/w/a.ts": "bar\n", "/w/bin.dat": "baz\u0000" });
+    const tool = new GrepTool(fs, cwd);
+
+    const result = await tool.execute({ pattern: "baz", path: "/w" });
+
+    expect(result.content).toBe(
+      "No matches found\n\n[Not searched: 1 binary file (bin.dat) — a match can hide there.]",
+    );
+  });
+
+  it("counts past three and stops naming them", async () => {
+    const fs = memFs({
+      "/w/a.ts": "foo\n",
+      "/w/one.bin": "\u0000",
+      "/w/two.bin": "\u0000",
+      "/w/three.bin": "\u0000",
+      "/w/four.bin": "\u0000",
+    });
+    const tool = new GrepTool(fs, cwd);
+
+    const result = await tool.execute({ pattern: "foo", path: "/w" });
+
+    expect(result.content).toContain("[Not searched: 4 binary files — a match can hide there.]");
+  });
+
+  it("names the size limit instead of passing a too-large file by in silence", async () => {
+    const huge = "x".repeat(10 * 1024 * 1024 + 1);
+    const fs = memFs({ "/w/a.ts": "foo\n", "/w/huge.log": huge });
+    const tool = new GrepTool(fs, cwd);
+
+    const result = await tool.execute({ pattern: "foo", path: "/w" });
+
+    expect(result.content).toContain("1 file over 10.0MB (huge.log)");
+  });
+
+  it("counts a file it could not READ as one it did not search", async () => {
+    const inner = memFs({ "/w/a.ts": "foo\n", "/w/locked.ts": "foo\n" });
+    const fs: FileSystem = {
+      ...inner,
+      readText: (p) => {
+        if (p === "/w/locked.ts") throw new Error("EACCES");
+        return inner.readText(p);
+      },
+    };
+    const tool = new GrepTool(fs, cwd);
+
+    const result = await tool.execute({ pattern: "foo", path: "/w" });
+
+    expect(result.content).toContain("/w/a.ts:1:foo");
+    expect(result.content).toContain("1 unreadable file (locked.ts)");
+  });
+
+  it("keeps the single-binary-target answer free of the walk note", async () => {
+    // A file the caller NAMED is not a file the walk passed over: the answer is already about that
+    // one file, and a second sentence repeating it would be a footer over a one-line answer.
+    const fs = memFs({ "/w/bin.dat": "a\u0000foo" });
+    const tool = new GrepTool(fs, cwd);
+
+    const result = await tool.execute({ pattern: "foo", path: "/w/bin.dat" });
+
+    expect(result.content).toBe("skipped binary file: /w/bin.dat");
   });
 
   it("errors when the pattern is missing", async () => {
