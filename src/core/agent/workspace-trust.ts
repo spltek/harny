@@ -10,8 +10,8 @@
  *     bar loses Harny entirely and the user is left guessing — the field report was "Harny does not
  *     appear in the panel", never "Harny refused to build";
  *   · the WORK is read-only until the folder is trusted. The session runs as Analyze — the contract
- *     the whole stack already honours (file tools prepare VALIDATED previews, Shell keeps to the
- *     read allowlist, tools without a read-only policy are refused) — and the workspace's own
+ *     the whole stack already honours (file tools prepare VALIDATED previews, the tools that could
+ *     change something else are refused, and the Shell tool is not offered at all) — and the workspace's own
  *     skills are not loaded, because a repo's `SKILL.md` is workspace content like any other.
  *
  * These strings are the single source for the sentences that explain WHY Build is missing: the

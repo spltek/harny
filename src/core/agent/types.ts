@@ -63,6 +63,11 @@ export type AgentEvent =
   /** Analyze finished with prepared changes that are NOT applied: the UI
    * shows a highlighted "Switch to Build" call to action. */
   | { type: "preview_ready" }
+  /** Analyze finished WITHOUT being able to do the work: the mode REFUSED it (a tool it cannot
+   * run, a Shell command it cannot validate). Nothing was prepared because nothing could be, so
+   * the CTA is not "apply these" but "this step needs Build" — same note, same one-shot
+   * prompt, different words. */
+  | { type: "build_required" }
   /** The policies the run is ACTUALLY using (see Agent.runMode / Agent.runParallel): posted when
    * the run starts and whenever a turn boundary adopts a mode switch, so the panel can paint the
    * mode pill from the truth instead of from the choice on screen — which is what let the pill

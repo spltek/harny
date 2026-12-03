@@ -6,6 +6,7 @@ import { DeleteTool } from "./delete-tool";
 import { EditTool } from "./edit-tool";
 import type { DiagnosticsProvider } from "./diagnostics-provider";
 import type { FileSystem } from "./file-system";
+import { GitTool } from "./git-tool";
 import { GlobTool } from "./glob-tool";
 import { GrepTool } from "./grep-tool";
 import { ReadLintsTool } from "./read-lints-tool";
@@ -46,6 +47,9 @@ export function createDefaultTools(deps: DefaultToolsDeps): Tool[] {
     new ShellTool(deps.runner, deps.cwd, deps.scratch),
     new GrepTool(deps.fs, deps.cwd),
     new GlobTool(deps.fs, deps.cwd),
+    // Read-only, and the reason Shell stays out of Analyze: `git` reached through a fixed argv
+    // template is inspectable, while `git <anything>` through a shell is a guess.
+    new GitTool(deps.runner, deps.cwd),
     new SkillTool(deps.skills),
     new WebSearchTool(deps.http),
     new WebFetchTool(deps.http, deps.scratch),

@@ -265,12 +265,23 @@ export class Agent implements ChatController {
   /** Analyze mode: changes PREPARED as dry-run previews, keyed by path (so the
    * "switch to Build" notice can say exactly WHAT still needs Build). */
   private readonly preparedChanges = new Map<string, string>();
+  /** Tools this run's MODE refused (not their arguments): Analyze cannot do this work at all,
+   * as opposed to preparing it. Remembered so the end of the turn can offer the switch — the
+   * same call to action a preview raises — even when nothing was prepared because nothing
+   * COULD be. */
+  private readonly modeBlocked = new Set<string>();
   /** Parallel ON + Analyze: changes a SUB-AGENT prepared as a preview, keyed by
    * path (its own Agent tracks them; they bubble up so the orchestrator can
    * show the CTA AND list exactly WHAT still needs Build). */
   private readonly subAgentChanges = new Map<string, string>();
   /** Per-attachment parts of the CURRENT user message, forwarded to sub-agents. */
   private currentAttachmentParts: AttachmentPart[] = [];
+  /** Which of the two "switch to Build" calls to action this run has already raised. The run
+   * asks again at its END (see raiseCta): the turn that prepares a preview and the turn that ends
+   * the run are usually the same, but a run can also end without one — max turns, a model that
+   * goes quiet, a loop the guard broke — and that is precisely the end where the reader is left
+   * with no next step. The latch is what lets both call sites exist without asking twice. */
+  private ctaRaised: { preview: boolean; blocked: boolean } = { preview: false, blocked: false };
   /** Delegate tool-call ids the user aborted from the UI. A running one is
    * aborted through `abortSubAgent`; a QUEUED one is recorded here so it is
    * skipped when its turn comes and reported to the orchestrator as
@@ -473,12 +484,18 @@ export class Agent implements ChatController {
     this.emitRunPolicy();
     this.guard.reset();
     this.preparedChanges.clear();
+    this.modeBlocked.clear();
+    this.ctaRaised = { preview: false, blocked: false };
     this.subAgentChanges.clear();
     this.forcedFinalReport = false;
     this.abortedDelegates.clear();
     this.pendingSteers = [];
     try {
       await this.runTurns(0);
+      // The run can end WITHOUT a turn of its own (max turns, a quiet model, a loop the guard
+      // broke). Raising the CTA only from a final ANSWER would leave exactly those runs silent —
+      // and they are the ones where the reader has nothing else to go on.
+      this.raiseCta();
       this.deps.events.emit({ type: "done" });
     } catch (err: any) {
       if (err.name === "AbortError") {
@@ -640,6 +657,9 @@ export class Agent implements ChatController {
     // condition (a preview is still unapplied), not by a marker in the text — the
     // model's own "switch to Build" line is not a reliable signal.
     const previewPrepared = toolCalls.length === 0 && this.showsSwitchToBuild();
+    // Nothing could be prepared because the MODE refused the work: the reader still has to know
+    // that the next step is the switch, and it is the same one-shot prompt a preview raises.
+    const buildRequired = toolCalls.length === 0 && this.showsBuildRequired();
     const turnMessage: ChatMessage = {
       role: "assistant",
       content: finalContent,
@@ -648,6 +668,7 @@ export class Agent implements ChatController {
       ...(thinking.trim() ? { thinking } : {}),
       ...(reasoningDetails && reasoningDetails.length > 0 ? { reasoningDetails } : {}),
       ...(previewPrepared ? { previewPrepared: true } : {}),
+      ...(buildRequired ? { buildRequired: true } : {}),
       meta,
     };
     // A turn that asks for TOOLS is NOT committed here: it is appended together
@@ -664,10 +685,9 @@ export class Agent implements ChatController {
     // show the badge as soon as it is done instead of only on the end-of-run
     // refresh.
     this.deps.events.emit({ type: "turn_meta", meta });
-    // Changes prepared as previews: highlight the "Switch to Build" CTA in the UI.
-    if (previewPrepared) {
-      this.deps.events.emit({ type: "preview_ready" });
-    }
+    // Changes prepared as previews, or work the mode refused: either way the reader's next step
+    // is the switch, and it is ONE prompt — see raiseCta.
+    this.raiseCta();
 
     if (toolCalls.length === 0) {
       // A no-tool turn is the FINAL answer. The parallel decision is
@@ -1502,11 +1522,8 @@ export class Agent implements ChatController {
     let dryRun = false;
     if (isAnalyzeMode(this.turnMode)) {
       if (policy === "refuse") {
+        this.modeBlocked.add(tc.name);
         return { content: analyzeRefusalMessage(tool), isError: true };
-      }
-      if (policy === "guarded") {
-        const why = tool.guardAnalyze?.(tc.arguments);
-        if (why) return { content: why, isError: true };
       }
       dryRun = policy === "preview";
     }
@@ -1583,12 +1600,49 @@ export class Agent implements ChatController {
     return merged;
   }
 
+  /**
+   * Raise the caller's next step, AT MOST ONCE per run and at most once per kind.
+   *
+   * Called from two places on purpose: the turn that prepares/refuses (so a panel that only
+   * rebuilds on turn boundaries still gets it early) and the END of the run (so a run that ends
+   * without a final answer still gets it at all). The latch in `ctaRaised` is what keeps the two
+   * from becoming two prompts.
+   *
+   * The PREVIEW prompt wins when both apply — a prepared change is something to apply, while the
+   * refusal only says the wall exists — and `showsBuildRequired` enforces that in one place.
+   */
+  private raiseCta(): void {
+    if (!this.ctaRaised.preview && this.showsSwitchToBuild()) {
+      this.ctaRaised.preview = true;
+      this.deps.events.emit({ type: "preview_ready" });
+    }
+    if (!this.ctaRaised.blocked && this.showsBuildRequired()) {
+      this.ctaRaised.blocked = true;
+      this.deps.events.emit({ type: "build_required" });
+    }
+  }
+
   /** Does the final answer get the "Switch to Build" call to action? It is a call to ACTION, so
    * it needs a run that Analyze is still governing: a run that already flipped to Build is there,
    * and offering the switch would be the panel sending the reader where they already are. The
    * FILES still pending are reported either way, in prose (see withPreviewFooter). */
   private showsSwitchToBuild(): boolean {
     return this.mayDelegate && isAnalyzeMode(this.turnMode) && this.unappliedPreviews().size > 0;
+  }
+
+  /** Does this run end pointing at a step ONLY Build can take, with nothing to apply? It is the
+   * case a preview cannot cover: the mode refused the work itself (Shell in Analyze, a tool that
+   * cannot be previewed), so there is no artefact to show and no file to write — only a wall.
+   *
+   * The evidence is a refusal, which is a FACT about the run, not a guess about intent: a request
+   * that needed Build got one. If the model then found another route and said so, the prompt is
+   * still only a QUESTION — declining costs a click and leaves no state behind. */
+  private showsBuildRequired(): boolean {
+    if (!this.mayDelegate || !isAnalyzeMode(this.turnMode)) return false;
+    // Previews are the stronger signal and carry their own CTA: they exist, and applying them is
+    // what the reader has to do. Offering a second prompt would ask the same question twice.
+    if (this.unappliedPreviews().size > 0) return false;
+    return this.modeBlocked.size > 0;
   }
 
   /**

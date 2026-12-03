@@ -88,7 +88,7 @@
           "Parallel sub-agents behind one orchestrator",
           "Loop guard that nudges a looping model instead of only stopping it",
           "Automatic context compaction on long sessions",
-          "13 built-in tools: Read, Write, StrReplace, Edit, Delete, Shell, Grep, Glob, Skill, WebSearch, WebFetch, ReadLints, Delegate",
+          "14 built-in tools: Read, Write, StrReplace, Edit, Delete, Shell, Grep, Glob, Git, Skill, WebSearch, WebFetch, ReadLints, Delegate",
           "MCP servers, scoped per session",
           "Agent skills loaded on demand",
           "Local LLM support through Ollama, LM Studio, llama.cpp and MLX",
@@ -1328,10 +1328,9 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
           <p class="sect__lede">
             Every tool is a class in its own file behind a small interface. Adding one is registering it — the agent
             and the providers never change. MCP servers arrive as <code>mcp__&lt;server&gt;__&lt;tool&gt;</code>. In
-            Analyze the Shell is allowlist-first, and the list knows how to <b>look at a binary</b>: <code>xxd</code>,
-            <code>od</code>, <code>hexdump</code>, <code>strings</code>, <code>nm</code>, <code>readelf</code>,
-            <code>objdump</code>, <code>otool</code> and <code>base64</code> read and print text, while the spellings
-            that write stay refused. Output that is not text is never decoded: it is kept as bytes, counted, and
+            Analyze there is no Shell at all: a command line cannot be declared read-only one call at a time, so the
+            capability is left out instead of filtered, and inspection belongs to Read, Grep, Glob and the argv-only
+            <code>Git</code> tool. Output that is not text is never decoded: it is kept as bytes, counted, and
             handed over with the projection that reads it.
           </p>
         </div>
@@ -1345,6 +1344,7 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
           <span class="tool"><b>Shell</b><i>commands</i></span>
           <span class="tool"><b>Grep</b><i>search</i></span>
           <span class="tool"><b>Glob</b><i>search</i></span>
+          <span class="tool"><b>Git</b><i>history</i></span>
           <span class="tool"><b>Skill</b><i>skills</i></span>
           <span class="tool"><b>WebSearch</b><i>web</i></span>
           <span class="tool"><b>WebFetch</b><i>web</i></span>

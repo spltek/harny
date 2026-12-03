@@ -91,6 +91,9 @@ interface ChatMsg {
   /** Analyze prepared previews that are NOT applied: show the "Switch to Build"
    * CTA after this message. */
   previewPrepared?: boolean;
+  /** Analyze was BLOCKED by the mode (nothing could be prepared): same CTA, different words —
+   * the step itself needs Build. */
+  buildRequired?: boolean;
   /** REAL per-turn usage + timings (assistant messages): shown as a badge. */
   meta?: MessageMeta;
 }
@@ -2012,7 +2015,7 @@ function appendTurnBadge(meta: MessageMeta | undefined): void {
  * in-panel modal when the previews are created (host side), so no stale button
  * lingers in the transcript or can be clicked on an old turn.
  */
-function addSwitchToBuildBanner(): void {
+function addSwitchToBuildBanner(reason: "preview" | "blocked"): void {
   // The user may have switched to Build WHILE this run worked: the switch is PENDING (it
   // lands on the next run), so the previews are still not on disk — but "switch to Build"
   // would name a step they have already taken, and the pill already says Build.
@@ -2021,7 +2024,13 @@ function addSwitchToBuildBanner(): void {
   el.className = "build-cta build-cta-static";
   const text = document.createElement("span");
   text.className = "build-cta-text";
-  text.textContent = "Prepared as previews in Analyze — switch to Build to apply.";
+  // Two situations, one note. A preview says "apply these"; a BLOCKED step says "Analyze
+  // could not run this at all", which is the opposite of a file waiting on disk — and naming
+  // the wrong one would send the reader looking for a change that does not exist.
+  text.textContent =
+    reason === "blocked"
+      ? "This step needs Build — Analyze can only read. Switch to Build and send the request again."
+      : "Prepared as previews in Analyze — switch to Build to apply.";
   el.appendChild(text);
   messagesEl.appendChild(el);
 }
@@ -3203,7 +3212,10 @@ function renderMessages(msgs: ChatMsg[]): boolean {
         // Prepared-but-not-applied changes: re-render the static note from the
         // message FLAG (reliable on reload). The ACTION is the one-shot host
         // modal; the transcript keeps only the informational note.
-        if (m.previewPrepared) addSwitchToBuildBanner();
+        if (m.previewPrepared) addSwitchToBuildBanner("preview");
+        // Blocked by the mode instead: nothing was prepared because nothing COULD be, so the
+        // note names the step, not a file.
+        if (m.buildRequired) addSwitchToBuildBanner("blocked");
       }
       if (m.toolCalls && m.toolCalls.length > 0) {
         for (const tc of m.toolCalls) {
@@ -7615,7 +7627,9 @@ window.addEventListener("message", (e) => {
     case "previewReady": {
       // Analyze prepared changes that are not applied: prominent CTA. It is a NOTE, not a
       // segment: the answer keeps streaming in the same bubble across it (`atLiveEdge`).
-      addSwitchToBuildBanner();
+      // `reason: "blocked"` is the same note for the case where nothing could be prepared
+      // because the mode refused the work.
+      addSwitchToBuildBanner(msg.reason === "blocked" ? "blocked" : "preview");
       break;
     }
     case "runPolicy": {

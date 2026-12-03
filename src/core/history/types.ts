@@ -77,6 +77,9 @@ export interface ChatMessage {
    * highlighted "Switch to Build" call to action. Driven by the real condition
    * (a preview was prepared), not by a marker in the text. */
   previewPrepared?: boolean;
+  /** Analyze was BLOCKED by the mode (nothing could be prepared): the same CTA, worded for the
+   * step that needs Build rather than for changes waiting to be applied. */
+  buildRequired?: boolean;
   /** A HARNESS-injected prompt (loop guard / delegation / budget), NOT the user
    * typing: rendered with the Harny robot at the start. */
   harness?: boolean;

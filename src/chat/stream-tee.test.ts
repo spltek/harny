@@ -31,6 +31,7 @@ function makeTee() {
     onPost: vi.fn(),
     onUsage: vi.fn(),
     onSteerApplied: vi.fn(),
+    onPreviewReady: vi.fn(),
   };
   const tee = new StreamTee(deps);
   return { tee, deps };
@@ -189,6 +190,32 @@ describe("StreamTee", () => {
     tee.attach(a.rt);
     a.emit({ type: "preview_ready" });
     expect(deps.onPost).toHaveBeenCalledWith({ type: "previewReady", sessionId: "a" });
+    // The host prompt is asked ONCE, and without a reason it is about previews to apply.
+    expect(deps.onPreviewReady).toHaveBeenCalledWith("a");
+  });
+
+  it("turns build_required into a BLOCKED note, not a preview one", () => {
+    const { tee, deps } = makeTee();
+    const a = fakeRuntime("a");
+    tee.attach(a.rt);
+    a.emit({ type: "build_required" });
+    // Nothing was prepared, so BOTH ends of the chain have to know which situation they are in:
+    // the transcript note (which would otherwise describe a preview) and the one-shot modal (whose
+    // "apply these changes" wording would promise a file that does not exist).
+    expect(deps.onPost).toHaveBeenCalledWith({ type: "previewReady", reason: "blocked", sessionId: "a" });
+    expect(deps.onPreviewReady).toHaveBeenCalledWith("a", "blocked");
+  });
+
+  it("keeps a BLOCKED note of a background session off the view, without losing it", () => {
+    const { tee, deps } = makeTee();
+    deps.isActive.mockReturnValue(false);
+    const a = fakeRuntime("a");
+    tee.attach(a.rt);
+    a.emit({ type: "build_required" });
+    // The panel is showing another session: no note, no modal. The run's own MESSAGE carries the
+    // flag (`buildRequired`, set by the agent), so the note comes back on the next refresh.
+    expect(deps.onPost).not.toHaveBeenCalled();
+    expect(deps.onPreviewReady).not.toHaveBeenCalled();
   });
 
   it("forwards subagent_start to the view when the session is active", () => {

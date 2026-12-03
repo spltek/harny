@@ -49,6 +49,8 @@ import skill from "../../media/icons/skill.svg";
 import websearch from "../../media/icons/websearch.svg";
 import webfetch from "../../media/icons/webfetch.svg";
 import readlints from "../../media/icons/readlints.svg";
+// The read-only mark of the repository: a node on a line, not a second `branch` (see the file).
+import git from "../../media/icons/git.svg";
 import mcp from "../../media/icons/mcp.svg";
 import thinking from "../../media/icons/thinking.svg";
 // The four states of a todo: one box, four baffi.
@@ -96,6 +98,7 @@ const ARTWORK = {
   websearch,
   webfetch,
   readlints,
+  git,
   mcp,
   thinking,
   subagent,
@@ -136,6 +139,7 @@ const TOOL_ARTWORK: Record<string, IconName> = {
   websearch: "websearch",
   webfetch: "webfetch",
   readlints: "readlints",
+  git: "git",
   delegate: "subagent",
 };
 

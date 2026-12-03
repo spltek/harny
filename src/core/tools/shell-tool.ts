@@ -1,5 +1,4 @@
 import type { CommandRunner } from "./command-runner";
-import { ANALYZE_BLOCKED_SHELL_MESSAGE, SHELL_READ_ONLY_NOTE, isSafeReadCommand } from "./mode-policy";
 import { safeSlice, toolOutputCapChars, truncationNote } from "./output-budget";
 import { formatSize, resolvePath } from "./path-utils";
 import { MAX_SCRATCH_BYTES, notSavedLines, saveScratch, scratchLines, scratchName, scratchRoot } from "./scratch";
@@ -69,19 +68,16 @@ function textStream(text: string, cap: number): string {
 
 export class ShellTool implements Tool {
   readonly name = "Shell";
-  /** Not classifiable from the outside: a command may be `ls` or `rm -rf`, and only the
-   * ARGUMENTS say which. So it is `guarded` — the allowlist below decides, per call. */
-  readonly analyzePolicy = "guarded" as const;
-  /** What the model is told about this tool IN ANALYZE ONLY. */
-  readonly analyzeNote = SHELL_READ_ONLY_NOTE;
-
-  /** Analyze (read-only) check for ONE command: undefined = allowed. This lives HERE,
-   * with the tool, so the agent needs no `tc.name === "Shell"` special case. */
-  guardAnalyze(args: Record<string, unknown>): string | undefined {
-    const command = String(args.command ?? "");
-    if (isSafeReadCommand(command)) return undefined;
-    return ANALYZE_BLOCKED_SHELL_MESSAGE(command);
-  }
+  /** A command line cannot be declared read-only: `ls` and `rm -rf` are the same tool call, and only
+   * the ARGUMENTS say which. Deciding per invocation means a denylist of flags, and that filter had
+   * holes (`sort -o`, `less -o`, `xxd <in> <out>`, `file -C`, `curl -c`, `date -s`) while git keeps
+   * adding flags that write. So Analyze does not offer this tool at all — the absence is the promise. */
+  readonly analyzePolicy = "refuse" as const;
+  readonly analyzeHidden = true;
+  readonly analyzeRefusal =
+    "Shell is not available in Analyze: one command can change anything, and no allowlist can " +
+    "promise otherwise. Use Read/Grep/Glob for files and the Git tool for history and state; " +
+    "switch to Build to run a command.";
 
   readonly definition: ToolDefinition = {
     name: "Shell",

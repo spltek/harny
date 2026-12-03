@@ -35,6 +35,14 @@ const ANCHORS: Record<string, string[]> = {
     "phaseLockPulse(autoscrollBtn);",
     "if (!autoScroll || !sessionBusy()) return;",
     "const max = Math.max(0, height - messagesEl.clientHeight);",
+    // the STATIC switch-to-Build banner: one note for two opposite situations (previews waiting
+    // vs a step Analyze could not run), and the early return that keeps it off the screen when
+    // the switch is already pending
+    'function addSwitchToBuildBanner(reason: "preview" | "blocked"): void {',
+    'if (currentMode === "agent") return;',
+    'el.className = "build-cta build-cta-static";',
+    "el.appendChild(text);",
+    "messagesEl.appendChild(el);",
     // the LEDGER: the two numbers that are the only thing allowed to tell a hand from a reflow
     "let lastOffset = messagesEl.scrollTop;",
     // …and OUR own restructures re-read it: a node that moves is not a hand either

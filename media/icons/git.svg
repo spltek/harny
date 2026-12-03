@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Git: the Lucide `git-commit-horizontal` — one node on a line, i.e. a point in the
+       history this tool reads. Chosen over the two obvious alternatives on purpose:
+       `git-branch` would be a SECOND drawing of the same idea as media/icons/branch.svg
+       (that one already owns "a branch", filled nodes and weight 2), and `git-merge`
+       reuses the very same 9-unit arc, so the two marks would read as one. This shape
+       shares no curve with anything in the family and survives 13 px: three elements,
+       symmetric, and the widest thing in the box is still a straight line.
+       Geometry verbatim from lucide-static (git-commit-horizontal, 2024-04-24 pass);
+       only the paint changed — root-level stroke, weight 2 → the family's 1.5, and no
+       width/height, because the caller owns the size. -->
+  <circle cx="12" cy="12" r="3"/>
+  <path d="M3 12h6"/>
+  <path d="M15 12h6"/>
+</svg>

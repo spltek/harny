@@ -65,7 +65,7 @@ READ-ONLY MODE (Analyze) — PREVIEW RULES:
 - NEVER claim a change was applied: it was only prepared. ONLY if you actually PREPARED changes (you ran Write/Edit/StrReplace/Delete and got a preview), END your reply with this exact line on its own:
   "${BUILD_SWITCH_HINT}"
 - If the request needs no code change (a pure question, research or explanation), just answer: do NOT prepare edits and do NOT mention Build or applying changes — there is nothing to apply.${delegateReadOnlyRule}
-- The Shell tool runs read-only: any command that would write, delete, move, rename, create, install or build files is refused before it runs. Do not try to work around it (no redirection, no scripts that write). Prefer the Read/Grep/Glob tools for inspection.`
+- There is NO Shell tool in this mode: no command runs, so nothing can be executed, built, tested or installed. Inspect with Read/Grep/Glob and read history, diffs and state with the Git tool. When a task genuinely needs a command, say what has to run and END with the switch line above — never invent the output of a command you did not run.`
       : "";
 
     const orchestratorIntro = hasDelegate

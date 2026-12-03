@@ -13,8 +13,9 @@ interface StreamTeeDeps {
    * drops them all from the session's pending list. Called for EVERY session. */
   onSteerApplied: (sessionId: string, ids: string[]) => void;
   /** Analyze prepared previews that are NOT applied (ACTIVE session only): the
-   * host asks ONCE whether to switch to Build. */
-  onPreviewReady?: (sessionId: string) => void;
+   * host asks ONCE whether to switch to Build. `blocked` says the mode refused the work
+   * instead of preparing it, so the question is worded for the step, not for the files. */
+  onPreviewReady?: (sessionId: string, reason?: "preview" | "blocked") => void;
 }
 
 /**
@@ -104,6 +105,15 @@ export class StreamTee {
           if (active) {
             post({ type: "previewReady" });
             this.deps.onPreviewReady?.(rt.sessionId);
+          }
+          break;
+        case "build_required":
+          // Analyze could not do the work AT ALL (the mode refused it): the same static note and
+          // the same one-shot prompt, worded for "this step needs Build". Nothing was prepared,
+          // so there is no preview to describe — only the wall the reader has to go around.
+          if (active) {
+            post({ type: "previewReady", reason: "blocked" });
+            this.deps.onPreviewReady?.(rt.sessionId, "blocked");
           }
           break;
         case "loop_intervention":

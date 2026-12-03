@@ -21,10 +21,8 @@ export { WebFetchTool } from "./web-fetch-tool";
 export { ReadLintsTool } from "./read-lints-tool";
 export {
   DEFAULT_CHAT_MODE,
-  ANALYZE_BLOCKED_SHELL_MESSAGE,
   FILE_PREVIEW_NOTE,
   isAnalyzeMode,
-  isSafeReadCommand,
   toolDefinitionsForMode,
   toolsForMode,
   type ChatMode,

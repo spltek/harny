@@ -1,8 +1,8 @@
 {
   "configs": {
     "default": {
-      "measured": "2026-11-28",
-      "mutants": 2184,
+      "measured": "2026-12-03",
+      "mutants": 1448,
       "survivors": [
         {
           "file": "src/core/agent/loop-guard.ts",
@@ -241,92 +241,14 @@
         {
           "file": "src/core/tools/mode-policy.ts",
           "mutator": "ConditionalExpression",
-          "replacement": "case \"tree\":",
-          "count": 1
-        },
-        {
-          "file": "src/core/tools/mode-policy.ts",
-          "mutator": "ConditionalExpression",
-          "replacement": "default:",
-          "count": 1
-        },
-        {
-          "file": "src/core/tools/mode-policy.ts",
-          "mutator": "ConditionalExpression",
-          "replacement": "false",
-          "count": 6
-        },
-        {
-          "file": "src/core/tools/mode-policy.ts",
-          "mutator": "ConditionalExpression",
           "replacement": "true",
-          "count": 4
-        },
-        {
-          "file": "src/core/tools/mode-policy.ts",
-          "mutator": "EqualityOperator",
-          "replacement": "args.length >= 0",
           "count": 1
-        },
-        {
-          "file": "src/core/tools/mode-policy.ts",
-          "mutator": "EqualityOperator",
-          "replacement": "i <= text.length",
-          "count": 2
         },
         {
           "file": "src/core/tools/mode-policy.ts",
           "mutator": "EqualityOperator",
           "replacement": "opts.exclude.length >= 0",
           "count": 1
-        },
-        {
-          "file": "src/core/tools/mode-policy.ts",
-          "mutator": "MethodExpression",
-          "replacement": "command",
-          "count": 1
-        },
-        {
-          "file": "src/core/tools/mode-policy.ts",
-          "mutator": "MethodExpression",
-          "replacement": "s",
-          "count": 1
-        },
-        {
-          "file": "src/core/tools/mode-policy.ts",
-          "mutator": "Regex",
-          "replacement": "/(?<![=\\-])>(?!>)(?!\\s*(?:&\\s*(?:\\d+|-)|=\\s*|\\/dev\\/(?:null|stdout|stderr|fd\\/\\d+|tty)\\b|nul\\b))/i",
-          "count": 1
-        },
-        {
-          "file": "src/core/tools/mode-policy.ts",
-          "mutator": "Regex",
-          "replacement": "/(?<![=\\-])>+(?!>)(?!\\s*(?:&\\s*(?:\\d+|-)|=\\S*|\\/dev\\/(?:null|stdout|stderr|fd\\/\\d+|tty)\\b|nul\\b))/i",
-          "count": 1
-        },
-        {
-          "file": "src/core/tools/mode-policy.ts",
-          "mutator": "Regex",
-          "replacement": "/(?<![=\\-])>+(?!>)(?!\\s*(?:&\\s*(?:\\d+|-)|=\\s|\\/dev\\/(?:null|stdout|stderr|fd\\/\\d+|tty)\\b|nul\\b))/i",
-          "count": 1
-        },
-        {
-          "file": "src/core/tools/mode-policy.ts",
-          "mutator": "Regex",
-          "replacement": "/(?<![=\\-])>+(?!>)(?!\\s*(?:&\\s*(?:\\d|-)|=\\s*|\\/dev\\/(?:null|stdout|stderr|fd\\/\\d+|tty)\\b|nul\\b))/i",
-          "count": 1
-        },
-        {
-          "file": "src/core/tools/mode-policy.ts",
-          "mutator": "StringLiteral",
-          "replacement": "\"\"",
-          "count": 14
-        },
-        {
-          "file": "src/core/tools/mode-policy.ts",
-          "mutator": "StringLiteral",
-          "replacement": "\"Stryker was here!\"",
-          "count": 3
         },
         {
           "file": "src/core/tools/tool-scope.ts",
@@ -690,92 +612,20 @@
       ]
     },
     "mode-policy": {
-      "measured": "2026-11-13",
-      "mutants": 753,
+      "measured": "2026-12-03",
+      "mutants": 38,
       "survivors": [
         {
           "file": "src/core/tools/mode-policy.ts",
           "mutator": "ConditionalExpression",
-          "replacement": "default:",
-          "count": 1
-        },
-        {
-          "file": "src/core/tools/mode-policy.ts",
-          "mutator": "ConditionalExpression",
-          "replacement": "false",
-          "count": 6
-        },
-        {
-          "file": "src/core/tools/mode-policy.ts",
-          "mutator": "ConditionalExpression",
           "replacement": "true",
-          "count": 4
-        },
-        {
-          "file": "src/core/tools/mode-policy.ts",
-          "mutator": "EqualityOperator",
-          "replacement": "args.length >= 0",
           "count": 1
-        },
-        {
-          "file": "src/core/tools/mode-policy.ts",
-          "mutator": "EqualityOperator",
-          "replacement": "i <= text.length",
-          "count": 2
         },
         {
           "file": "src/core/tools/mode-policy.ts",
           "mutator": "EqualityOperator",
           "replacement": "opts.exclude.length >= 0",
           "count": 1
-        },
-        {
-          "file": "src/core/tools/mode-policy.ts",
-          "mutator": "MethodExpression",
-          "replacement": "command",
-          "count": 1
-        },
-        {
-          "file": "src/core/tools/mode-policy.ts",
-          "mutator": "MethodExpression",
-          "replacement": "s",
-          "count": 1
-        },
-        {
-          "file": "src/core/tools/mode-policy.ts",
-          "mutator": "Regex",
-          "replacement": "/(?<![=\\-])>(?!>)(?!\\s*(?:&\\s*(?:\\d+|-)|=\\s*|\\/dev\\/(?:null|stdout|stderr|fd\\/\\d+|tty)\\b|nul\\b))/i",
-          "count": 1
-        },
-        {
-          "file": "src/core/tools/mode-policy.ts",
-          "mutator": "Regex",
-          "replacement": "/(?<![=\\-])>+(?!>)(?!\\s*(?:&\\s*(?:\\d+|-)|=\\S*|\\/dev\\/(?:null|stdout|stderr|fd\\/\\d+|tty)\\b|nul\\b))/i",
-          "count": 1
-        },
-        {
-          "file": "src/core/tools/mode-policy.ts",
-          "mutator": "Regex",
-          "replacement": "/(?<![=\\-])>+(?!>)(?!\\s*(?:&\\s*(?:\\d+|-)|=\\s|\\/dev\\/(?:null|stdout|stderr|fd\\/\\d+|tty)\\b|nul\\b))/i",
-          "count": 1
-        },
-        {
-          "file": "src/core/tools/mode-policy.ts",
-          "mutator": "Regex",
-          "replacement": "/(?<![=\\-])>+(?!>)(?!\\s*(?:&\\s*(?:\\d|-)|=\\s*|\\/dev\\/(?:null|stdout|stderr|fd\\/\\d+|tty)\\b|nul\\b))/i",
-          "count": 1
-        },
-        {
-          "file": "src/core/tools/mode-policy.ts",
-          "mutator": "StringLiteral",
-          "replacement": "\"\"",
-          "count": 14
-        },
-        {
-          "file": "src/core/tools/mode-policy.ts",
-          "mutator": "StringLiteral",
-          "replacement": "\"Stryker was here!\"",
-          "count": 3
         }
       ]
     },
@@ -888,6 +738,204 @@
           "file": "src/core/tools/scratch.ts",
           "mutator": "Regex",
           "replacement": "/^data:[^;,]*;base64,([\\S\\S]+)$/",
+          "count": 1
+        }
+      ]
+    },
+    "git": {
+      "measured": "2026-12-03",
+      "mutants": 2075,
+      "survivors": [
+        {
+          "file": "src/core/tools/git-args.ts",
+          "mutator": "StringLiteral",
+          "replacement": "\"\"",
+          "count": 1
+        },
+        {
+          "file": "src/core/tools/git-format.ts",
+          "mutator": "ArithmeticOperator",
+          "replacement": "ctx.maxChars - head.join(\"\\n\").length + 1",
+          "count": 1
+        },
+        {
+          "file": "src/core/tools/git-format.ts",
+          "mutator": "ArrayDeclaration",
+          "replacement": "[]",
+          "count": 2
+        },
+        {
+          "file": "src/core/tools/git-format.ts",
+          "mutator": "BooleanLiteral",
+          "replacement": "false",
+          "count": 1
+        },
+        {
+          "file": "src/core/tools/git-format.ts",
+          "mutator": "ConditionalExpression",
+          "replacement": "false",
+          "count": 10
+        },
+        {
+          "file": "src/core/tools/git-format.ts",
+          "mutator": "ConditionalExpression",
+          "replacement": "true",
+          "count": 6
+        },
+        {
+          "file": "src/core/tools/git-format.ts",
+          "mutator": "EqualityOperator",
+          "replacement": "end <= lines.length",
+          "count": 1
+        },
+        {
+          "file": "src/core/tools/git-format.ts",
+          "mutator": "EqualityOperator",
+          "replacement": "i <= records.length",
+          "count": 1
+        },
+        {
+          "file": "src/core/tools/git-format.ts",
+          "mutator": "EqualityOperator",
+          "replacement": "out.length >= max",
+          "count": 2
+        },
+        {
+          "file": "src/core/tools/git-format.ts",
+          "mutator": "EqualityOperator",
+          "replacement": "row.length >= 1",
+          "count": 1
+        },
+        {
+          "file": "src/core/tools/git-format.ts",
+          "mutator": "EqualityOperator",
+          "replacement": "slice.length <= 1",
+          "count": 1
+        },
+        {
+          "file": "src/core/tools/git-format.ts",
+          "mutator": "EqualityOperator",
+          "replacement": "slice.length >= 1",
+          "count": 1
+        },
+        {
+          "file": "src/core/tools/git-format.ts",
+          "mutator": "LogicalOperator",
+          "replacement": "asked || DIFF_FORMATS.includes(asked)",
+          "count": 1
+        },
+        {
+          "file": "src/core/tools/git-format.ts",
+          "mutator": "LogicalOperator",
+          "replacement": "ctx.maxChars && Number.POSITIVE_INFINITY",
+          "count": 1
+        },
+        {
+          "file": "src/core/tools/git-format.ts",
+          "mutator": "MethodExpression",
+          "replacement": "blocks.map(block => block.replace(/\\n+$/, \"\"))",
+          "count": 1
+        },
+        {
+          "file": "src/core/tools/git-format.ts",
+          "mutator": "MethodExpression",
+          "replacement": "lines[end]",
+          "count": 1
+        },
+        {
+          "file": "src/core/tools/git-format.ts",
+          "mutator": "MethodExpression",
+          "replacement": "raw",
+          "count": 1
+        },
+        {
+          "file": "src/core/tools/git-format.ts",
+          "mutator": "Regex",
+          "replacement": "/[0-9a-f]{7}\\t\\d{4}-\\d{2}-\\d{2}\\t/",
+          "count": 1
+        },
+        {
+          "file": "src/core/tools/git-format.ts",
+          "mutator": "StringLiteral",
+          "replacement": "\"\"",
+          "count": 7
+        },
+        {
+          "file": "src/core/tools/git-format.ts",
+          "mutator": "StringLiteral",
+          "replacement": "\"Stryker was here!\"",
+          "count": 3
+        },
+        {
+          "file": "src/core/tools/git-format.ts",
+          "mutator": "UnaryOperator",
+          "replacement": "+1",
+          "count": 1
+        },
+        {
+          "file": "src/core/tools/git-patch.ts",
+          "mutator": "Regex",
+          "replacement": "/^(---|\\+\\+\\+) ([ab])\\/(.+)/",
+          "count": 1
+        },
+        {
+          "file": "src/core/tools/git-patch.ts",
+          "mutator": "Regex",
+          "replacement": "/^(rename from|rename to|copy from|copy to) (.+)/",
+          "count": 1
+        },
+        {
+          "file": "src/core/tools/git-patch.ts",
+          "mutator": "Regex",
+          "replacement": "/^diff --git a\\/(.+) b\\/(.+)/",
+          "count": 1
+        },
+        {
+          "file": "src/core/tools/git-tool.ts",
+          "mutator": "ArrayDeclaration",
+          "replacement": "[\"Stryker was here\"]",
+          "count": 1
+        },
+        {
+          "file": "src/core/tools/git-tool.ts",
+          "mutator": "ConditionalExpression",
+          "replacement": "false",
+          "count": 2
+        },
+        {
+          "file": "src/core/tools/git-tool.ts",
+          "mutator": "MethodExpression",
+          "replacement": "content",
+          "count": 1
+        },
+        {
+          "file": "src/core/tools/git-tool.ts",
+          "mutator": "MethodExpression",
+          "replacement": "unresolved[1]",
+          "count": 1
+        },
+        {
+          "file": "src/core/tools/git-tool.ts",
+          "mutator": "Regex",
+          "replacement": "/^(?:fatal|error): *(?:Not a valid object name|bad revision|unknown revision|invalid object name|bad object|Invalid revision range|ambiguous argument) ['\"]?([^'\"\\n]*?)['\"]?(?::|$)/im",
+          "count": 1
+        },
+        {
+          "file": "src/core/tools/git-tool.ts",
+          "mutator": "StringLiteral",
+          "replacement": "\"\"",
+          "count": 1
+        },
+        {
+          "file": "src/core/tools/git-tool.ts",
+          "mutator": "StringLiteral",
+          "replacement": "\"Stryker was here!\"",
+          "count": 1
+        },
+        {
+          "file": "src/core/tools/paging.ts",
+          "mutator": "EqualityOperator",
+          "replacement": "out.length >= max",
           "count": 1
         }
       ]

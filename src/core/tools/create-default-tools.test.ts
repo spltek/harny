@@ -20,6 +20,7 @@ const fakeFs: FileSystem = {
 };
 const fakeRunner: CommandRunner = {
   run: async () => ({ stdout: "", stderr: "", code: 0, timedOut: false }),
+  runArgv: async () => ({ stdout: "", stderr: "", code: 0, timedOut: false }),
 };
 const fakeDiagnostics: DiagnosticsProvider = { getDiagnostics: () => [] };
 const fakeSkills = new SkillRegistry(fakeFs, () => []);
@@ -47,8 +48,9 @@ describe("createDefaultTools", () => {
       StrReplace: "preview",
       Edit: "preview",
       Delete: "preview",
-      // A command may be `ls` or `rm -rf`: only the arguments say which.
-      Shell: "guarded",
+      // A command may be `ls` or `rm -rf`: only the arguments say which, so Analyze does not
+      // OFFER it at all (and refuses it if called by name) instead of filtering invocations.
+      Shell: "refuse",
       // Inspect only: nothing outside the conversation is touched.
       Delegate: "read-only",
       Read: "read-only",
@@ -56,6 +58,8 @@ describe("createDefaultTools", () => {
       Glob: "read-only",
       ReadLints: "read-only",
       Skill: "read-only",
+      // A fixed argv template per operation: inspectable, unlike `git <anything>` in a shell.
+      Git: "read-only",
       WebSearch: "read-only",
       WebFetch: "read-only",
     });
@@ -65,11 +69,14 @@ describe("createDefaultTools", () => {
       .map((t) => t.name)
       .sort();
     expect(cacheable).toEqual(["Glob", "Grep", "Read", "ReadLints", "Skill"]);
-    // And the two tools whose behavior in Analyze needs explaining DO explain it.
+    // And the one tool that is NOT offered in Analyze says why, instead of pretending to work.
     expect(tools.find((t) => t.name === "Write")!.analyzeNote).toContain("PREVIEW MODE (Analyze)");
-    expect(tools.find((t) => t.name === "Shell")!.analyzeNote).toContain("READ-ONLY MODE");
-    // A guarded tool carries its own per-call check, so the agent needs no name list.
-    expect(typeof tools.find((t) => t.name === "Shell")!.guardAnalyze).toBe("function");
+    const shell = tools.find((t) => t.name === "Shell")!;
+    expect(shell.analyzeHidden).toBe(true);
+    expect(shell.analyzeRefusal).toContain("not available in Analyze");
+    expect(shell.analyzeNote).toBeUndefined();
+    // …and it is the ONLY tool hidden there: every other capability stays offered.
+    expect(tools.filter((t) => t.analyzeHidden).map((t) => t.name)).toEqual(["Shell"]);
   });
 
   it("registers the standard tool set in a stable order", () => {
@@ -92,6 +99,7 @@ describe("createDefaultTools", () => {
       "Shell",
       "Grep",
       "Glob",
+      "Git",
       "Skill",
       "WebSearch",
       "WebFetch",

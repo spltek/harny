@@ -3322,6 +3322,20 @@ describe("view webview client", () => {
     expect(document.querySelector(".build-cta")).toBeTruthy();
   });
 
+  it("previewReady `reason: blocked` names the STEP, not a file waiting to be applied", async () => {
+    await loadView();
+    hostMessage({ type: "previewReady", reason: "blocked" });
+    const cta = document.querySelector(".build-cta") as HTMLElement;
+    expect(cta).toBeTruthy();
+    expect(cta.querySelector(".build-cta-text")?.textContent).toContain("This step needs Build");
+    // The two notes describe OPPOSITE situations — "apply these" vs "nothing could run" — so
+    // naming a preview over a blocked step sends the reader looking for a change that is not
+    // there. Same element, same non-action: still a static note, never a button.
+    expect(cta.querySelector(".build-cta-text")?.textContent).not.toContain("Prepared as previews");
+    expect(cta.classList.contains("build-cta-static")).toBe(true);
+    expect(document.querySelector(".build-cta-btn")).toBeFalsy();
+  });
+
   it("ignores a STALE config push (out-of-order async responses)", async () => {
     await loadView();
     hostMessage({ type: "config", config: { mode: "agent" }, configSeq: 5 });
@@ -3372,6 +3386,22 @@ describe("view webview client", () => {
     });
     expect(document.querySelector(".build-cta-static")).toBeTruthy();
     expect(document.querySelector(".build-cta-btn")).toBeFalsy();
+  });
+
+  it("re-renders the BLOCKED note on refresh from the message flag", async () => {
+    await loadView();
+    hostMessage({
+      type: "refresh",
+      messages: [
+        { role: "user", content: "create the file", timestamp: 1 },
+        // A blocked step leaves no preview and no tool call — only the answer and the flag, so
+        // the reload has to rebuild the note from the FLAG or the wall disappears on reload.
+        { role: "assistant", content: "I cannot create files in Analyze.", buildRequired: true, timestamp: 2 },
+      ],
+    });
+    const cta = document.querySelector(".build-cta-static") as HTMLElement;
+    expect(cta).toBeTruthy();
+    expect(cta.querySelector(".build-cta-text")?.textContent).toContain("This step needs Build");
   });
 
   it("does NOT show the CTA from the text alone (no preview flag)", async () => {

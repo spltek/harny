@@ -87,8 +87,8 @@ function previewTool(name: string, result: ToolResult = { content: "PROPOSED (pr
   return { ...makeTool(name, result, { analyzePolicy: "preview" }), analyzeNote: FILE_PREVIEW_NOTE };
 }
 
-/** The REAL Shell tool with a fake runner: its Analyze allowlist lives in the tool, so a
- * test about that gate must use it rather than re-implement the rule. */
+/** The REAL Shell tool with a fake runner: what Analyze does with it (not offered, and refused
+ * by name) is the tool's own declaration, so a test about that gate uses it rather than a stub. */
 function shellTool(run: (command: string, opts: unknown) => Promise<unknown>) {
   return new ShellTool({ run: run as never }, () => "/workspace");
 }
@@ -2172,9 +2172,9 @@ describe("Analyze (read-only) mode", () => {
     expect(seen[2].sort()).toEqual(["Read", "Shell", "mcp__files__read", "mcp__git__log"]);
   });
 
-  it("advertises the SAME tool set in both modes; Analyze tags Shell read-only and writers as previews", async () => {
-    // Built as the REAL tools declare themselves: the notes come from the declarations
-    // (Shell's from the real tool), not from a name list in the policy module.
+  it("advertises every tool Analyze can keep its promise with — and no Shell", async () => {
+    // Built as the REAL tools declare themselves: Shell opts out of Analyze (`analyzeHidden`), the
+    // writers stay as validated previews. The policy module holds no name list either way.
     const tools: Tool[] = [
       makeTool("Read"),
       previewTool("Write"),
@@ -2187,9 +2187,10 @@ describe("Analyze (read-only) mode", () => {
     const { agent, seenDefinitions } = capturingHarness(tools);
 
     await agent.send("analyze this"); // default mode = analyze
+    const offered = seenDefinitions[0].map((d) => d.name);
+    expect(offered).not.toContain("Shell");
     // Writers are NOT hidden: they are available as validated previews.
-    expect(seenDefinitions[0].map((d) => d.name).sort()).toEqual([...tools.map((t) => t.name)].sort());
-    expect(seenDefinitions[0].find((d) => d.name === "Shell")!.description).toContain("READ-ONLY");
+    expect(offered.sort()).toEqual(["Delete", "Edit", "Grep", "Read", "StrReplace", "Write"]);
     expect(seenDefinitions[0].find((d) => d.name === "Write")!.description).toContain("PREVIEW MODE");
 
     agent.setMode("agent");
@@ -2244,25 +2245,20 @@ describe("Analyze (read-only) mode", () => {
     expect(history.all().find((m) => m.role === "tool")?.content).toBe("wrote");
   });
 
-  it("refuses a write shell command in analyze without running it, but allows read-only commands", async () => {
-    // The REAL tool: the Analyze allowlist is part of it (guardAnalyze), so nothing is
-    // re-implemented here — the fake runner is the only stand-in.
+  it("refuses a shell command in analyze without running it — whatever the command is", async () => {
+    // The REAL tool with a fake runner: in Analyze a command line is not offered at all and is
+    // refused even when called by name, so neither `rm -rf` nor `ls` reaches the runner.
     const run = vi.fn(async () => ({ stdout: "ran", stderr: "", code: 0, timedOut: false }));
     const shell = new ShellTool({ run }, () => "/workspace");
-    const { agent } = capturingHarness(
-      [shell],
-      [toolCallChunksFromJson("c1", "Shell", '{"command":"rm -rf /tmp/x"}'), [{ type: "text", content: "ok" }]],
-    );
-    await agent.send("delete temp");
+    for (const command of ["rm -rf /tmp/x", "ls -la"]) {
+      const { agent, history } = capturingHarness(
+        [shell, makeTool("Read")],
+        [toolCallChunksFromJson("c1", "Shell", JSON.stringify({ command })), [{ type: "text", content: "ok" }]],
+      );
+      await agent.send(`run: ${command}`);
+      expect(history.all().find((m) => m.role === "tool")?.content).toContain("not available in Analyze");
+    }
     expect(run).not.toHaveBeenCalled(); // refused BEFORE running anything
-
-    const { agent: agent2, history: history2 } = capturingHarness(
-      [shell, makeTool("Read")],
-      [toolCallChunksFromJson("c1", "Shell", '{"command":"ls -la"}'), [{ type: "text", content: "ok" }]],
-    );
-    await agent2.send("list files");
-    expect(run).toHaveBeenCalledTimes(1); // the read-only command DID run
-    expect(history2.all().find((m) => m.role === "tool")?.content).toBe("ran");
   });
 
   it("keeps read tools fully functional in analyze mode", async () => {
@@ -2412,7 +2408,7 @@ describe("Analyze (read-only) mode", () => {
     expect(seenSystemPrompts[1]).not.toContain("READ-ONLY MODE (Analyze)");
   });
 
-  it("switching back to analyze re-tags the tool definitions as read-only previews", async () => {
+  it("switching back to analyze re-tags the tool definitions and drops Shell again", async () => {
     const tools: Tool[] = [
       makeTool("Read"),
       previewTool("Write"),
@@ -2422,12 +2418,12 @@ describe("Analyze (read-only) mode", () => {
 
     await agent.send("full mode");
     expect(seenDefinitions[0].find((d) => d.name === "Write")!.description).not.toContain("PREVIEW MODE");
-    expect(seenDefinitions[0].find((d) => d.name === "Shell")!.description).not.toContain("READ-ONLY");
+    expect(seenDefinitions[0].map((d) => d.name)).toContain("Shell");
 
     agent.setMode("analyze"); // back to read-only preview
     await agent.send("analyze again");
     expect(seenDefinitions[1].find((d) => d.name === "Write")!.description).toContain("PREVIEW MODE");
-    expect(seenDefinitions[1].find((d) => d.name === "Shell")!.description).toContain("READ-ONLY");
+    expect(seenDefinitions[1].map((d) => d.name)).not.toContain("Shell");
   });
 });
 

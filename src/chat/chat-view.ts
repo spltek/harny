@@ -1228,12 +1228,15 @@ export class ChatViewProvider implements WebviewViewProvider {
   }
 
   /**
-   * Analyze just prepared previews (nothing written): ask ONCE whether to switch
-   * to Build. This replaces the old persistent in-chat button, so the action can
-   * never be clicked on a stale turn. Declining is fine — the mode button in the
-   * header still switches later.
+   * Ask ONCE whether to switch to Build, either because Analyze prepared previews that are not
+   * applied or because the mode BLOCKED the work outright. One question, two reasons for it:
+   * the first is "apply these", the second is "this step needs Build".
+   *
+   * It is the SAME prompt in both cases — a blocked operation must not be a dead end the reader
+   * has to work out on their own — and the same single path to the switch. Declining leaves no
+   * state behind: no pending marker, no half-applied change, and the mode button still works.
    */
-  private async promptSwitchToBuild(sessionId: string): Promise<void> {
+  private async promptSwitchToBuild(sessionId: string, reason: "preview" | "blocked" = "preview"): Promise<void> {
     const before = this.registry.get(sessionId);
     if (!before || before.mode === "agent") return; // already in Build (or gone)
     // Restricted Mode: the CTA offers a mode the host will not run. Asking a question whose
@@ -1247,11 +1250,16 @@ export class ChatViewProvider implements WebviewViewProvider {
       kind: "confirm",
       title: "Switch to Build?",
       message:
-        "Changes were prepared as previews — nothing has been written to disk yet.\n\n" +
-        "Switch to Build to apply them.\n\n" +
-        "Tip: restart the chat — start a NEW session and repeat your request. Applying the " +
-        "changes from a clean Build context is more reliable than continuing this Analyze " +
-        "transcript, where the previews can make the model think the work is already done.",
+        reason === "blocked"
+          ? "This step needs Build: Analyze can only read, so it could not run it.\n\n" +
+            "Switching now keeps this conversation — no file was changed and nothing was " +
+            "prepared as a preview, so there is nothing to lose by continuing here.\n\n" +
+            "Send the request again once you are in Build."
+          : "Changes were prepared as previews — nothing has been written to disk yet.\n\n" +
+            "Switch to Build to apply them.\n\n" +
+            "Tip: restart the chat — start a NEW session and repeat your request. Applying the " +
+            "changes from a clean Build context is more reliable than continuing this Analyze " +
+            "transcript, where the previews can make the model think the work is already done.",
       confirmText: "Switch to Build",
     });
     if (!ok) return;
@@ -3792,7 +3800,7 @@ export class ChatViewProvider implements WebviewViewProvider {
       if (this.activeId === sessionId) this.pushConfigSoon();
     },
     onSteerApplied: (sessionId, ids) => this.pendingQueue.onSteerApplied(sessionId, ids),
-    onPreviewReady: (sessionId) => void this.promptSwitchToBuild(sessionId),
+    onPreviewReady: (sessionId, reason) => void this.promptSwitchToBuild(sessionId, reason),
   });
 
   private resubscribe(): void {

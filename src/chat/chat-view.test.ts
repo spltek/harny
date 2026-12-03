@@ -2049,6 +2049,69 @@ describe("ChatViewProvider", () => {
     expect(rt.mode).toBe("analyze");
   });
 
+  it("a BLOCKED build prompt promises NO preview — and its confirm IS the switch", async () => {
+    // The CTA of a step Analyze REFUSED: nothing was written and nothing was prepared as a
+    // preview. The static note has no button, so this modal is the only action on screen, and
+    // its wording is the whole difference between "apply these files" and "go around the wall".
+    const { provider, registry } = buildHarness();
+    const { handler, view } = resolveWith(provider);
+    await provider.createNew(); // s1
+    const rt = registry.get("s1")!;
+    await handler({ type: "setMode", mode: "analyze" });
+    // `createNew` asks for a NAME through a modal of its own: only the ALERT ones are ours.
+    const alertModals = () =>
+      view.webview.postMessage.mock.calls
+        .map((c) => c[0] as any)
+        .filter((m) => m.type === "modal" && m.kind === "alert");
+
+    const pending = (provider as any).promptSwitchToBuild("s1", "blocked");
+    await vi.waitFor(() => expect(alertModals()).toHaveLength(1));
+    const [modal] = alertModals();
+    expect(modal.message).toContain("This step needs Build");
+    expect(modal.message).not.toContain("prepared as previews");
+    expect(modal.confirmText).toBe("Switch to Build");
+
+    await handler({ type: "modalResponse", id: modal.modalId, value: true });
+    await pending;
+    expect(rt.mode).toBe("agent");
+    expect(rt.agent.setMode).toHaveBeenCalledWith("agent");
+  });
+
+  it("asks NOTHING about a blocked step once the session is in Build", async () => {
+    // The banner is hidden in Build (`currentMode === "agent"`), the modal has to agree: a step
+    // that already has the mode it needs must not be asked about, on a note nobody can see.
+    const { provider, registry } = buildHarness();
+    const { handler, view } = resolveWith(provider);
+    await provider.createNew(); // s1
+    await handler({ type: "setMode", mode: "agent" });
+    const rt = registry.get("s1")!;
+    (rt.agent as any).setMode.mockClear();
+
+    await (provider as any).promptSwitchToBuild("s1", "blocked");
+    expect(
+      view.webview.postMessage.mock.calls
+        .map((c) => c[0] as any)
+        .filter((m) => m.type === "modal" && m.kind === "alert"),
+    ).toHaveLength(0);
+    expect(rt.agent.setMode).not.toHaveBeenCalled();
+  });
+
+  it("a blocked switch in Restricted Mode says WHY instead of asking", async () => {
+    const { provider, registry } = buildHarness({ workspaceTrusted: () => false });
+    const { handler, view } = resolveWith(provider);
+    await provider.createNew(); // s1
+    const rt = registry.get("s1")!;
+    await handler({ type: "setMode", mode: "analyze" });
+
+    await (provider as any).promptSwitchToBuild("s1", "blocked");
+    // Offering a mode the host will not run is worse than saying no: the answer cannot be
+    // honoured, so the user is sent to the trust prompt that CAN change it.
+    const posts = view.webview.postMessage.mock.calls.map((c) => c[0] as any);
+    expect(posts.filter((m) => m.type === "modal" && m.kind === "alert")).toHaveLength(0);
+    expect(posts).toContainEqual(expect.objectContaining({ type: "denied", action: "setMode" }));
+    expect(rt.mode).toBe("analyze");
+  });
+
   it("setMode propagates to the agent and persists — while the session works too", async () => {
     // The UI used to lock the Mode button during a run, so a click never arrived; the
     // host itself has no such gate: the change lands in the agent immediately and the

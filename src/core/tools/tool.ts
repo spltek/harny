@@ -74,11 +74,13 @@ export interface ToolContext {
  *
  *   · `"read-only"` — cannot change anything (files, databases, the world): runs normally.
  *   · `"preview"`   — changes files and WE own it: runs DRY (validated diff, nothing written).
- *   · `"guarded"`   — not classifiable on its own: the tool validates each call itself via
- *                     {@link Tool.guardAnalyze} (Shell: a read-only allowlist).
  *   · `"refuse"`    — may change something we can neither preview nor validate: never runs.
+ *
+ * There is no fourth answer meaning "it depends on the arguments": a command line cannot be
+ * declared read-only one invocation at a time, so Shell is not offered in Analyze at all
+ * ({@link Tool.analyzeHidden}) instead of being filtered call by call.
  */
-export type AnalyzePolicy = "read-only" | "preview" | "guarded" | "refuse";
+export type AnalyzePolicy = "read-only" | "preview" | "refuse";
 
 /** The policy that applies when a tool does not declare one: NOT harmless. */
 export const DEFAULT_ANALYZE_POLICY: AnalyzePolicy = "refuse";
@@ -88,16 +90,16 @@ export interface Tool {
   readonly definition: ToolDefinition;
   /** How this tool keeps Analyze's promise (see {@link AnalyzePolicy}). */
   readonly analyzePolicy?: AnalyzePolicy;
-  /** For `analyzePolicy: "guarded"`: validate ONE call against Analyze. Returns the
-   * refusal message (shown to the model, and in the transcript) or undefined to allow.
-   * Living HERE, next to the tool, is what keeps the agent free of tool-name lists. */
-  guardAnalyze?(args: Record<string, unknown>): string | undefined;
   /** Appended to this tool's description in Analyze only, so the model knows the contract
-   * it is working under ("this write is a PROPOSAL", "only read-only commands run"). */
+   * it is working under ("this write is a PROPOSAL"). */
   readonly analyzeNote?: string;
   /** What the model is told when this tool is refused in Analyze. Optional: a tool that
    * knows how to unblock itself (an MCP server) says it better than any generic text. */
   readonly analyzeRefusal?: string;
+  /** Left OUT of the tool list in Analyze, and still refused if called by name — so a stale
+   * transcript or a hallucinated call cannot reach it. For a tool whose safety depends on its
+   * arguments: the absence of the capability is the guarantee, not a filter over the calls. */
+  readonly analyzeHidden?: boolean;
   /** True when an identical call may be REUSED verbatim (loop guard cache). A tool that
    * is read-only may still be time-varying (WebSearch), so this is a separate fact from
    * {@link Tool.analyzePolicy}. Default: never cached. */
