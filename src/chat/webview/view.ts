@@ -2584,7 +2584,7 @@ const SPINNER = '<span class="harny-spinner" aria-hidden="true"></span>';
 
 /** What the sub-agent's chip SAYS: the MODE it runs in, in the same words as the chat's own mode
  * button. `read` IS the analyze mode (the host maps it that way — file tools run as previews and
- * Shell is read-only), and both writing accesses run in Build. This is the fix for a chip that
+ * Shell is not available), and both writing accesses run in Build. This is the fix for a chip that
  * used to print the raw `read`/`write`/`create` of the tool arguments: the panel spent two
  * vocabularies on one concept, and `write` vs `create` — the same mode, the same colour — read as
  * two different kinds of sub-agent. The precise access is NOT lost: it is the chip's tooltip, and
@@ -2597,7 +2597,7 @@ function subAgentModeLabel(access: string): string {
 
 /** The chip's tooltip: the exact permission behind the mode name. */
 function subAgentAccessTitle(access: string): string {
-  if (access === "read") return "read-only: the file tools run as PREVIEWS and Shell is read-only";
+  if (access === "read") return "read-only: the file tools run as PREVIEWS and no Shell";
   if (access === "write") return "may MODIFY the resources it was given (and nothing else)";
   if (access === "create") return "may CREATE files in the resources it was given (and nothing else)";
   return access;
