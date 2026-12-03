@@ -30,9 +30,8 @@ export class ReadTool implements Tool {
         },
         byte_offset: {
           type: "integer",
-          minimum: 0,
           description:
-            "Start of a BYTE window (hex view instead of lines). 0 or more, counted from the start of the file. Works on any file, including one Read would otherwise only name.",
+            'Start of a BYTE window (hex view instead of lines). 0 or more, counted from the start of the file; a hex string such as "0x3a0" is accepted too (so no numeric `minimum` here: it would reject the string the schema has to allow). Works on any file, including one Read would otherwise only name.',
         },
         byte_limit: {
           type: "integer",

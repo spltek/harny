@@ -702,15 +702,22 @@ describe("GrepTool (pure Node, cross-platform)", () => {
     expect(result.content).toContain("1 unreadable file (locked.ts)");
   });
 
-  it("keeps the single-binary-target answer free of the walk note", async () => {
+  it("keeps the single-binary-target answer free of the walk note, but names the way in", async () => {
     // A file the caller NAMED is not a file the walk passed over: the answer is already about that
-    // one file, and a second sentence repeating it would be a footer over a one-line answer.
+    // one file, and a second sentence repeating it would be a footer over a one-line answer. What
+    // that leaves out is different — where to go NEXT. Dogfooding a real 10 MB Mach-O showed the
+    // plain `skipped` line as a dead end: the model had asked the only tool that means "find" and
+    // got neither a result nor an alternative, so it retried the same command or gave up.
     const fs = memFs({ "/w/bin.dat": "a\u0000foo" });
     const tool = new GrepTool(fs, cwd);
 
     const result = await tool.execute({ pattern: "foo", path: "/w/bin.dat" });
 
-    expect(result.content).toBe("skipped binary file: /w/bin.dat");
+    expect(result.content).not.toContain("Not searched");
+    expect(result.content).toBe(
+      "skipped binary file: /w/bin.dat — it has no lines to match. " +
+        'Its BYTES are readable: Read it with "byte_offset"/"byte_limit".',
+    );
   });
 
   it("errors when the pattern is missing", async () => {

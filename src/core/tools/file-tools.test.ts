@@ -307,6 +307,19 @@ describe("file tools", () => {
         expect(tool.execute({ path: p, byte_offset: null, byte_limit: null }).content).toBe("hello");
       });
 
+      it("accepts a HEX STRING offset, which is what a model types after reading 0x3a0 elsewhere", () => {
+        // Found by dogfooding a real Mach-O: the header says `0x10` and the next call says
+        // `byte_offset: "0x10"`. `Number("0x10")` is 16, so the coercion already worked — it is
+        // pinned here so it keeps working, and declared in the schema so it can be relied on.
+        const p = dump("hexstr.bin", "0123456789abcdefXY");
+        const tool = new ReadTool(nodeFileSystem, cwd);
+
+        const result = tool.execute({ path: p, byte_offset: "0x10", byte_limit: 2 });
+
+        expect(result.isError).toBe(false);
+        expect(result.content.split("\n")[0].startsWith("00000010  58 59")).toBe(true);
+      });
+
       it("refuses a LINE limit next to byte parameters, and names the negative offset", () => {
         const p = dump("mix.txt", "a\nb\n");
         const tool = new ReadTool(nodeFileSystem, cwd);

@@ -185,11 +185,17 @@ export class GrepTool implements Tool {
 
     const targetIsDir = this.fs.isDirectory(searchPath);
 
-    // A single BINARY file target is flagged explicitly.
+    // A single BINARY file target is flagged explicitly — and it names the way in, because the
+    // alternative it used to offer was silence: `skipped binary file: /path` and the search is over.
     if (args.path && !targetIsDir) {
       try {
         if (isBinaryText(this.fs.readText(searchPath))) {
-          return { content: `skipped binary file: ${searchPath}`, isError: false };
+          return {
+            content:
+              `skipped binary file: ${searchPath} — it has no lines to match. ` +
+              'Its BYTES are readable: Read it with "byte_offset"/"byte_limit".',
+            isError: false,
+          };
         }
       } catch {
         /* unreadable: fall through */
