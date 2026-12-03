@@ -6149,22 +6149,65 @@ providersModal.querySelector(".providers-backdrop")?.addEventListener("click", c
 let streamingActive = false;
 let thinkingCapable = false; // provider declares thinking control (bool/effort)
 
-// Pulse clock: the play button + Working bar beat on harny-pulse from the
-// moment the turn starts. The active areas (answer bubble / thinking block)
-// start their border pulse LATER (when the first chunk arrives) — a plain
-// CSS animation would then begin mid-cycle and stay permanently out of sync
-// with the play key. phaseLockPulse() aligns each area to the SAME clock with
-// a negative animation-delay, so every border beats together with the button.
+// THE ONE CLOCK. `harny-pulse` (1.2s, view.css) is the panel's only beat, and `pulseClockStart` is
+// the single reference every pulsing surface measures itself against. It is an ORIGIN, not a
+// per-run start, and it is `const` so that no edge can move it.
+//
+// An origin is only worth anything if it can be READ AGAIN, and that is the whole difference
+// between the two levers that exist for putting an animation in phase:
+//   · `animation-delay` is RELATIVE — a style WRITE, so it is free (no read, no forced recalc), and
+//     it places an animation correctly at the one moment it is created. It cannot fix anything
+//     later: the value that would put a surface back on the beat depends on when it started.
+//   · `Animation.startTime` is ABSOLUTE — where the animation sits on the document timeline, which
+//     is the clock the browser is already running. Pointing it at the origin puts a surface in
+//     phase BY CONSTRUCTION whatever it was doing before, and pointing it there twice changes
+//     nothing.
+//
+// Reading the absolute lever is what costs: `getAnimations()` updates style, and this panel renders
+// streaming deltas, so a read per pulsing surface would be a forced recalc per bubble. So the
+// cheap lever is used where the cheap lever is enough and the expensive one is used ONCE, on the
+// turn start: `rebasePulse` adopts every surface on the page onto the origin and clears the
+// relative offsets behind it, so nothing is ever shifted twice. There is no timer, no animation
+// frame loop and no observer anywhere in this: while the panel pulses, this code does NOTHING —
+// the compositor runs the beat — and a turn start costs exactly one style read.
+//
+// Re-dating the clock at each turn (what this used to do) needed every surface ALREADY pulsing to
+// be found and re-seeked in the same tick by a selector string — a memory, not a rule — and the
+// seek itself was a visible jump for everything that did not need moving.
 const PULSE_MS = 1200; // must match harny-pulse (1.2s) — the panel has ONE beat, see view.css
-let pulseClockStart = performance.now();
+const pulseClockStart = performance.now();
+
+/** ADOPT every pulsing surface onto the absolute clock — the attach, and the heal.
+ *
+ * The search is `document.getAnimations()` and not a selector: the engine already knows every
+ * animation it is running, so a surface nobody remembered to list is still found, and one that
+ * restarted (a bubble that settled and streamed again, a class toggled twice inside one style
+ * update, an animation the engine started a frame late) is put back rather than left behind.
+ *
+ * The relative offsets written at birth are CLEARED here, per target, because a delay on top of an
+ * anchor would shift the beat it was just pinned to — the fix turning into a second desync. After
+ * this sweep the page is on the absolute lever only, and re-running it changes nothing. */
+function rebasePulse(): void {
+  if (typeof document.getAnimations !== "function") return;
+  for (const anim of document.getAnimations()) {
+    if ((anim as CSSAnimation).animationName !== "harny-pulse") continue;
+    const target = (anim.effect as KeyframeEffect | null)?.target;
+    if (target instanceof HTMLElement) {
+      target.style.animationDelay = "";
+      target.style.removeProperty("--pulse-delay");
+    }
+    anim.startTime = pulseClockStart;
+  }
+}
 
 function phaseLockPulse(el: HTMLElement): void {
   const elapsed = (performance.now() - pulseClockStart) % PULSE_MS;
-  // Two mechanisms, one clock. The OPACITY pulses (`.working`, the play key) animate the element
+  // Write-only, so it stays free: the OPACITY pulses (`.working`, the play key) animate the element
   // itself and take the inline delay; the streaming HALO beats on the element's `::after`, and a
   // pseudo-element cannot be given an inline style — so the same offset travels as a custom
-  // property the pseudo inherits (`animation-delay: var(--pulse-delay)` in view.css). Without
-  // this, every working area would drift out of phase with the button by up to a full cycle.
+  // property the pseudo inherits (`animation-delay: var(--pulse-delay)` in view.css). Without this,
+  // every working area would drift out of phase with the button by up to a full cycle. Both go
+  // away at the next `rebasePulse`, which anchors instead of shifting.
   el.style.animationDelay = "-" + elapsed + "ms";
   el.style.setProperty("--pulse-delay", "-" + elapsed + "ms");
 }
@@ -6263,29 +6306,16 @@ function setStreaming(active: boolean): void {
     // own click): the choice on screen, which IS what the host will use on its first turn.
     runModeAtStart = runModeAtStart ?? currentMode;
     runParallelAtStart = runParallelAtStart ?? parallelOn;
-    // The play button + Working bar start harny-pulse now: this becomes the
-    // shared clock the area border pulses lock onto.
-    pulseClockStart = performance.now();
-    // …and everything ALREADY pulsing must re-join this cycle. The Working bar is created a
-    // line before this call (addWorking) and was locked against the PREVIOUS clock, so
-    // without this the bar and a bubble born later beat on different phases — exactly what
-    // "compacting and working pulse out of sync" looked like.
-    //
-    // `#autoscroll` is in the list for completeness and is safe there ONLY because a clock reset
-    // cannot happen while the pill is lit: a run starting means the panel's own flag was false,
-    // which is what darkens the pill (`syncFollowToWork`) — so this write lands on a pill with no
-    // animation to seek, and the light that follows locks itself against the new clock.
-    for (const el of document.querySelectorAll<HTMLElement>(
-      ".working, #working-bar, #autoscroll, .msg.assistant.streaming, .thinking-block.streaming, .subagent-running",
-    )) {
-      phaseLockPulse(el);
-    }
     // Nothing grants the Follow HERE any more: the grant belongs to `syncFollowToWork`, which sees
     // the working state itself (this flag is only one of the two it reads, the other being the
     // host's `workingIds`) and acts on its EDGES. One owner for "a run is live, so the Follow is
     // on", instead of a grant per call site — the class of bug this rule exists to delete.
   }
   sendBtn.classList.toggle("blinking", active);
+  // The play key joins the ONE beat here, on this edge: its class above starts the animation, and
+  // `phaseLockPulse` places it — a delay is right at birth, and free, because writing a style is
+  // not reading one.
+  if (rising) phaseLockPulse(sendBtn);
   // The prompt STAYS usable while working: Enter queues, Ctrl/Cmd+Enter steers.
   sendBtn.disabled = !activeId;
   abortBtn.disabled = !active;
@@ -6325,6 +6355,14 @@ function setStreaming(active: boolean): void {
   for (const b of document.querySelectorAll<HTMLButtonElement>(".branch-at, .truncate-at")) {
     b.disabled = active;
   }
+  // ONE SWEEP, LAST — after every surface this turn start has created or toggled (the play key, the
+  // working bar, the locks, the pill) is in the DOM. It is the single style READ the beat costs,
+  // per turn: it adopts them all onto the absolute clock and drops the offsets they were born with
+  // (a delay on top of an anchor would shift the beat it was just pinned to), and it picks up
+  // anything that restarted unnoticed since the last turn — a bubble that settled and streamed
+  // again, a class toggled twice inside one style update, a surface the stylesheet alone added.
+  // Nothing per frame, nothing on a delta, and nothing at all while the panel pulses.
+  if (rising) rebasePulse();
 }
 
 // ── Mode button + dropdown (Analyze / Agent) ──

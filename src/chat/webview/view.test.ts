@@ -2040,57 +2040,156 @@ describe("view webview client", () => {
     expect(bubble.style.getPropertyValue("--pulse-delay")).toMatch(/^-\d+(\.\d+)?ms$/);
   });
 
-  it("the Working bar re-joins the cycle when the run starts (it used to keep the old one)", async () => {
-    await loadView();
+  it("the Working bar and the play key land on the ONE clock, not on their own zero", async () => {
     const now = vi.spyOn(performance, "now");
     try {
-      // Five seconds after load. The bar is created a line BEFORE the clock is reset, so with
-      // the stale clock it locks some way INTO the cycle, while every bubble born later locks
-      // to the new one — the two beat out of phase, and everything else stays in sync.
+      // The clock is the module's ORIGIN, taken when the panel is built: here 5.000ms — the same
+      // reference every surface measures itself against, for the life of the page.
       now.mockReturnValue(5_000);
+      await loadView();
+      // The turn starts 600ms into a cycle.
+      now.mockReturnValue(5_600);
       const prompt = document.getElementById("user-input") as HTMLTextAreaElement;
       prompt.value = "hello";
       prompt.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
       const bar = document.getElementById("working-bar") as HTMLElement;
-      // send() -> addWorking() -> setStreaming(true) resets the clock and re-locks what is
-      // already pulsing: the bar sits at the START of the cycle, with everything else.
-      expect(Math.abs(parseFloat(bar.style.animationDelay))).toBe(0);
+      const key = document.getElementById("send-btn") as HTMLElement;
+      // send() -> addWorking() -> setStreaming(true): the bar is born here and the key's class starts
+      // here, and BOTH are seeked 600ms into the beat — not to zero, which is where a clock re-dated
+      // on each turn would have put them and where they would have jumped to a peak mid-cycle.
+      expect(bar.style.animationDelay).toBe("-600ms");
+      expect(key.style.animationDelay).toBe("-600ms");
     } finally {
       now.mockRestore();
     }
   });
 
-  it("the Compacting label rides the SAME clock as the Working bar and the play key", async () => {
-    await loadView();
+  it("every pulsing surface rides the ONE clock, whenever it was born", async () => {
     const now = vi.spyOn(performance, "now");
     try {
-      // The turn starts at t=1000. That instant IS the shared clock, and the two things already
-      // alive — the bar and the play key — start their cycle here.
+      const PULSE = 1_200; // must match harny-pulse
+      /** Where an element sits in the beat: the time since its animation started, plus the offset it
+       *  carries, modulo the cycle. This is the browser's own arithmetic, so two surfaces are "in
+       *  sync" exactly when these numbers are equal — the assertion does not care HOW the offset
+       *  was computed, only that every surface ends up on the same phase. */
+      const phase = (el: HTMLElement, bornAt: number, at: number): number => {
+        const offset = -parseFloat(el.style.animationDelay || "0");
+        return (((at - bornAt + offset) % PULSE) + PULSE) % PULSE;
+      };
+
       now.mockReturnValue(1_000);
+      await loadView(); // the clock's origin: 1.000
+      // A turn starts 700ms into a cycle: the bar is born there, the key's class starts there.
+      now.mockReturnValue(1_700);
       hostMessage({ type: "status", active: true });
       const bar = document.getElementById("working-bar") as HTMLElement;
       const key = document.getElementById("send-btn") as HTMLElement;
-      expect(bar.style.animationDelay).toBe("0ms");
-      expect(key.style.animationDelay).toBe(""); // the key IS the zero: its class starts the animation
-
-      // An auto-compaction lands 700ms into the beat. The label is BORN mid-cycle, so it must be
-      // seeked 700ms in — the point the bar and the key have already reached — or it would start
-      // its own cycle at zero and visibly disagree with the two clauses above it.
-      now.mockReturnValue(1_700);
+      // An auto-compaction lands 800ms later: the label is born mid-cycle and is seeked onto it.
+      now.mockReturnValue(2_500);
       hostMessage({ type: "compactStart" });
-      const bubble = document.querySelector("#messages .working") as HTMLElement;
-      expect(bubble.style.animationDelay).toBe("-700ms");
+      const label = document.querySelector("#messages .working") as HTMLElement;
+      expect(label.style.animationDelay).toBe("-300ms"); // (2500 - 1000) % 1200
 
-      // The label is also in the selector list a clock RESET re-locks, so a run that restarts later
-      // drags it along instead of leaving it behind on the old cycle.
+      // THREE births at three different moments, ONE phase at any instant.
+      for (const at of [2_500, 3_100, 4_400]) {
+        expect(phase(bar, 1_700, at), `bar vs key @${at}`).toBe(phase(key, 1_700, at));
+        expect(phase(label, 2_500, at), `label vs bar @${at}`).toBe(phase(bar, 1_700, at));
+      }
+
+      // A run that STOPS AND STARTS does not re-date the clock: the key re-joins on its own edge
+      // (its class restarts, so the offset is recomputed), the bar and the label are not touched
+      // at all — and the three still agree, which is the whole point of a fixed origin.
       now.mockReturnValue(5_000);
       hostMessage({ type: "status", active: false });
       hostMessage({ type: "status", active: true });
-      expect(bar.style.animationDelay).toBe("0ms");
-      // CSS drops the sign of a zero offset on the delay, while the custom property keeps the
-      // string it was given — the halo inherits `-0ms`, which is the same point in the cycle.
-      expect(bubble.style.animationDelay).toBe("0ms");
-      expect(bubble.style.getPropertyValue("--pulse-delay")).toBe("-0ms");
+      expect(bar.style.animationDelay).toBe("-700ms"); // untouched: still (1700 - 1000)
+      expect(label.style.animationDelay).toBe("-300ms"); // untouched too
+      expect(phase(label, 2_500, 5_500)).toBe(phase(bar, 1_700, 5_500));
+      expect(phase(key, 5_000, 5_500)).toBe(phase(bar, 1_700, 5_500));
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  // jsdom has no timeline, so the two tests below give the panel one. What they pin is the lever
+  // the SHIPPED engine ends up on: an absolute anchor on the clock's origin, applied ONCE per turn
+  // start over every animation in the page — not a read per pulsing surface, which would force a
+  // style recalculation on the streaming path.
+  const fakeTimeline = (target: object, anims: () => object[]) => {
+    const had = Object.getOwnPropertyDescriptor(target, "getAnimations");
+    Object.defineProperty(target, "getAnimations", { configurable: true, value: anims });
+    return () => {
+      if (had) Object.defineProperty(target, "getAnimations", had);
+      else delete (target as { getAnimations?: unknown }).getAnimations;
+    };
+  };
+
+  it("adopts every pulsing surface onto the ORIGIN at the turn start, and drops the delay", async () => {
+    const now = vi.spyOn(performance, "now");
+    try {
+      now.mockReturnValue(1_000);
+      await loadView(); // the clock's origin: 1.000
+      const bar = document.getElementById("working-bar") as HTMLElement;
+      // A surface born on its own zero, 4.3s away from the beat it has to join.
+      const beats = [{ animationName: "harny-pulse", startTime: 3_300, effect: { target: bar } }];
+      const restore = fakeTimeline(document as unknown as object, () => beats);
+      try {
+        now.mockReturnValue(5_600);
+        hostMessage({ type: "status", active: true });
+        // startTime is WHERE the animation sits on the timeline, so pointing it at the origin IS the
+        // phase — whatever the animation was doing a moment ago, in one statement, with no
+        // arithmetic about where it was. The bar is off by 4.3s and lands exactly on the clock.
+        expect(beats[0].startTime).toBe(1_000);
+        // …and the relative lever is DROPPED, not stacked: a delay on top of an anchor would shift
+        // the beat it was just pinned to, which is how a fix becomes a second desync.
+        expect(bar.style.animationDelay).toBe("");
+        expect(bar.style.getPropertyValue("--pulse-delay")).toBe("");
+      } finally {
+        restore();
+      }
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("puts a drifted animation back on the beat at the turn start, and leaves the others alone", async () => {
+    const now = vi.spyOn(performance, "now");
+    try {
+      now.mockReturnValue(1_000);
+      await loadView();
+      const bar = document.getElementById("working-bar") as HTMLElement;
+      // Two animations in the page: the panel's beat, out of step, and something else entirely —
+      // on ANOTHER element, so "the beat is adopted" and "everything is touched" cannot be the same
+      // answer. Detached on purpose: the panel never writes to it, so its offset is only ours.
+      const other = document.createElement("div");
+      other.style.animationDelay = "-42ms";
+      const beats = [
+        { animationName: "harny-pulse", startTime: 9_999, effect: { target: bar } },
+        { animationName: "spin", startTime: 42, effect: { target: other } },
+      ];
+      const restore = fakeTimeline(document as unknown as object, () => beats);
+      try {
+        now.mockReturnValue(5_000);
+        // The sweep runs where the old clock RESET used to: the moment a turn starts. It needs no
+        // selector list, because the engine already knows every animation it is running — which is
+        // how a surface that restarted on its own (a settled bubble streaming again, a class
+        // toggled twice in one style update) is found without anybody having had to remember it.
+        hostMessage({ type: "status", active: true });
+        expect(beats[0].startTime).toBe(1_000);
+        expect(beats[1].startTime).toBe(42); // not ours: not touched
+        expect(other.style.animationDelay).toBe("-42ms"); // …and neither is its offset
+        // A TURN START is when this may cost a style read — not every status message. The falling
+        // edge is the same message going the other way, and the beat has nothing to say about it.
+        beats[0].startTime = 7_000; // as if something had moved it
+        hostMessage({ type: "status", active: false });
+        expect(beats[0].startTime).toBe(7_000);
+        // Idempotent, so running it again is free — the property that makes it safe to run on every
+        // turn start instead of only where a surface is born.
+        hostMessage({ type: "status", active: true });
+        expect(beats[0].startTime).toBe(1_000);
+      } finally {
+        restore();
+      }
     } finally {
       now.mockRestore();
     }

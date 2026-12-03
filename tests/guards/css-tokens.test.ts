@@ -122,4 +122,80 @@ describe("css tokens", () => {
     expect(Object.keys(FAMILIES)).toContain("xs");
     expect(CONFIG).toContain("export const PALETTES");
   });
+
+  /** Every selector whose rule starts the panel's ONE beat (see "THE ONE BEAT" in view.css). */
+  function pulsingSelectors(css: string): string[] {
+    const out = new Set<string>();
+    for (const rule of withoutComments(css).matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      if (!/animation(-name)?\s*:[^;]*harny-pulse/.test(rule[2])) continue;
+      for (const selector of rule[1].split(",")) out.add(selector.trim().replace(/\s+/g, " "));
+    }
+    return [...out].sort();
+  }
+
+  describe("the one beat", () => {
+    // The panel beats on ONE clock: `harny-pulse` and the origin in view.ts (`pulseClockStart`, a
+    // const). A surface can only join it where its animation is CREATED — `phaseLockPulse` writes
+    // the offset there, and writing it later SEEKS a running animation instead of re-phasing it.
+    //
+    // Which makes this list a checklist, not trivia: every selector here is a promise that
+    // SOMETHING in view.ts phase-locks the element it matches. A new pulsing surface added to the
+    // stylesheet alone is a surface that beats on its own phase — the defect that came back three
+    // times (the Follow pill, the Compacting label, the Working bar). Making the addition fail
+    // here is the only way that decision cannot be taken by accident.
+    it("has exactly the consumers we have phase-locked, and no others", () => {
+      expect(pulsingSelectors(SHEET)).toEqual([
+        "#send-btn.blinking",
+        '#transcript-actions > #autoscroll[aria-pressed="true"]',
+        "#working-bar",
+        ".msg.assistant.streaming::after",
+        ".msg.tool.subagent.subagent-running::after",
+        ".thinking-block.streaming::after",
+        ".working",
+      ]);
+    });
+
+    // The extractor above is only worth the green it reports if it FINDS the rules: a beat that
+    // stopped being visible to it would list nothing and pin nothing.
+    it("sees the beat it pins", () => {
+      const selectors = pulsingSelectors(SHEET);
+      expect(selectors).toContain(".working"); // the Compacting label
+      expect(selectors).toContain("#send-btn.blinking"); // the play key
+      expect(selectors).toContain(".msg.assistant.streaming::after"); // the answer halo
+      // One beat means one set of keyframes: a second `@keyframes` with a different dip is how the
+      // pill once looked out of step with the key at the same clock and the same duration.
+      expect(withoutComments(SHEET).match(/@keyframes\s+harny-pulse/g)?.length).toBe(1);
+    });
+
+    // The beat has to be something a surface is ATTACHED to, not something polled. Two properties
+    // make that true, and both are cheap to lose by accident:
+    //   · the clock is READ in exactly one place (`rebasePulse`), because `getAnimations()` updates
+    //     style — a read per pulsing surface would be a forced recalculation per bubble, on the
+    //     path that renders every streamed chunk;
+    //   · it is read ONCE per turn start, not from a timer, a frame loop or an observer — each of
+    //     which would turn the cheapest thing in the panel into a per-delta cost.
+    // Three ways to check this by eye and none of them visible in a diff; one assertion is.
+    it("reads the clock in ONE place, once per turn — never on a timer or a frame", () => {
+      const view = read("src/chat/webview/view.ts");
+      // The read site: the sweep's loop header, and no other call anywhere in the panel.
+      expect(view.match(/for \(const anim of document\.getAnimations\(\)\)/g)?.length).toBe(1);
+      // …and one caller: the turn start.
+      expect(view.match(/rebasePulse\(\);/g)?.length).toBe(1);
+      // The beat's own machinery, from its comment block to the end of `phaseLockPulse`: nothing in
+      // it may schedule work. (The panel DOES use rAF elsewhere, for paint scheduling, which is why
+      // this is scoped to the block and not to the file.)
+      const start = view.indexOf("// THE ONE CLOCK.");
+      const end = view.indexOf("/** Return keyboard focus to the prompt");
+      expect(start).toBeGreaterThan(-1);
+      expect(end).toBeGreaterThan(start);
+      const beat = view.slice(start, end);
+      for (const scheduling of ["setTimeout", "setInterval", "requestAnimationFrame", "MutationObserver"]) {
+        expect(beat, `${scheduling} would make the beat a poller`).not.toContain(scheduling);
+      }
+      // …and it does still hold the two halves it is supposed to: the origin, and the write that
+      // places a surface born mid-cycle.
+      expect(beat).toContain("const pulseClockStart");
+      expect(beat).toContain("function phaseLockPulse");
+    });
+  });
 });
