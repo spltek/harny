@@ -37,6 +37,18 @@ afterEach(() => {
   for (const d of created.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
+/**
+ * Whether a MODE can refuse anything here.
+ *
+ * It cannot for uid 0, which bypasses the permission bits (CAP_DAC_OVERRIDE), and it cannot on
+ * Windows, where the bits are advisory and the ACL decides. A test that expects `0500` to stop a
+ * write therefore holds only on an account the mode can stop — the verdict belongs to this predicate
+ * and not to whichever machine runs the suite. A root container, which is how a good part of the
+ * world runs a test suite, was the environment that found it: the write succeeded, the assertion
+ * failed, and no code had changed.
+ */
+const MODE_CANNOT_DENY = process.platform === "win32" || process.getuid?.() === 0;
+
 describe("scratchRoot", () => {
   it("is per USER: two accounts on one machine never share the directory", () => {
     const root = scratchRoot();
@@ -93,16 +105,25 @@ describe("saveScratch", () => {
     expect(saveScratch(undefined, "a.bin", Buffer.from([1]))).toBeUndefined();
     expect(saveScratch(dir(), "a.bin", Buffer.alloc(0))).toBeUndefined();
 
-    // Somewhere that cannot be created: the caller must declare the bytes, not crash the tool.
+    // Somewhere that cannot be created — a FILE where a directory would have to be (ENOTDIR, and
+    // portable to every account): the caller must declare the bytes, not crash the tool.
     const unreadable = join(dir(), "ro");
     writeFileSync(unreadable, "not a directory");
     expect(saveScratch(join(unreadable, "sub"), "a.bin", Buffer.from([1]))).toBeUndefined();
+  });
 
-    if (process.platform !== "win32") {
-      const locked = dir();
+  // The same `catch` as the case above, entered through EACCES instead of ENOTDIR: worth a test where
+  // a mode can refuse, and not a reason to paint the suite red where it cannot. The cleanup is in
+  // `finally` because the restore used to sit AFTER the assertion — a failure there left the folder
+  // `0500`, the `afterEach` could not remove it either, and the log reported the cleanup error on top
+  // of the one that mattered.
+  it.skipIf(MODE_CANNOT_DENY)("gives up on a directory the process cannot write to", () => {
+    const locked = dir();
+    try {
       chmodSync(locked, 0o500);
       expect(saveScratch(locked, "a.bin", Buffer.from([1]))).toBeUndefined();
-      chmodSync(locked, 0o700); // so afterEach can remove it
+    } finally {
+      chmodSync(locked, 0o700);
     }
   });
 

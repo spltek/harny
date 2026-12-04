@@ -41,7 +41,28 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      # A contributor's shell exports what a test must never depend on. Measured: a proxy that
+      # exports `GIT_CONFIG_COUNT=3` with its own `KEY_2` made `git-tool.test.ts` assert on the
+      # caller's environment instead of the tool's, and the suite was RED on that machine while green
+      # here — the external review of 2.3.1 found it, no gate did. Cheap, and it closes the class.
+      - name: the environment this suite must not depend on
+        if: runner.os == 'Linux'
+        run: |
+          GIT_CONFIG_COUNT=3 \
+          GIT_CONFIG_KEY_2='url.https://github.com/.insteadOf' \
+          GIT_CONFIG_VALUE_2='https://proxy.local/' \
+          npm test -- src/core/tools/git-tool.test.ts
       # The webview runs the COMMITTED `media/view.js`, not `src`, so a stale bundle is a green
       # suite over code the panel never loads. `bundle-fresh.test.ts` catches the drift; this step
       # keeps the build itself working on all three OSes.
       - run: npm run build
+      # The same suite as UID 0 — the account a good part of the world runs it as. `scratch.test.ts`
+      # expected `chmod 0500` to refuse a write and root bypasses the bits (CAP_DAC_OVERRIDE): the
+      # write succeeded, the assertion failed, and no code had changed. Red in every container, green
+      # here — the 2.3.1 review found it, no gate did. LAST on purpose: whatever it leaves in the tree
+      # is owned by root, so a step after this one could not write; and in the `test` job on purpose,
+      # because a second job would be a second definition of the suite, which `workflows.test.ts`
+      # refuses and for good reason.
+      - name: the account this suite must not depend on
+        if: runner.os == 'Linux'
+        run: sudo --preserve-env=PATH,HOME npm test
