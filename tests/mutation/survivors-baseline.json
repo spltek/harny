@@ -743,8 +743,8 @@
       ]
     },
     "git": {
-      "measured": "2026-12-03",
-      "mutants": 2075,
+      "measured": "2026-12-04",
+      "mutants": 2149,
       "survivors": [
         {
           "file": "src/core/tools/git-args.ts",
@@ -888,6 +888,12 @@
           "file": "src/core/tools/git-patch.ts",
           "mutator": "Regex",
           "replacement": "/^diff --git a\\/(.+) b\\/(.+)/",
+          "count": 1
+        },
+        {
+          "file": "src/core/tools/git-redact.ts",
+          "mutator": "Regex",
+          "replacement": "/https?:\\/\\//i",
           "count": 1
         },
         {

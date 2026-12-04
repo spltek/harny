@@ -617,7 +617,11 @@ function commandsFor(operation: GitOperation, args: Record<string, unknown>): st
       const get = value(args, "get", MAX_TAG_CHARS, "a config key, e.g. user.name");
       if (get) return ["config", "--local", get];
       if (!flag(args, "list")) fail('"config" needs "list": true (every setting) or "get": "user.name" (one key).');
-      return ["config", "--local", "--list"];
+      // `-z`: a VALUE may contain a newline, and the line-shaped output cannot say where a secret
+      // ends — the second line of a multi-line `extraheader` arrives as a bare line, which no
+      // line-based redactor can recognise as the same secret. NUL records make the boundary git's
+      // statement instead of our guess (`git-redact.ts` reads them).
+      return ["config", "--local", "--list", "-z"];
     }
 
     case "reflog": {

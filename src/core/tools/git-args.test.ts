@@ -1123,7 +1123,7 @@ describe("buildGitCommands — the operations that answer without a listing", ()
 
   it("lists the remotes, and the LOCAL config only", () => {
     expect(argv({ operation: "remotes" })).toEqual(["--no-pager", "remote", "-v"]);
-    expect(argv({ operation: "config", list: true })).toEqual(["--no-pager", "config", "--local", "--list"]);
+    expect(argv({ operation: "config", list: true })).toEqual(["--no-pager", "config", "--local", "--list", "-z"]);
     expect(argv({ operation: "config", get: "user.name" })).toEqual(["--no-pager", "config", "--local", "user.name"]);
     expect(refusal({ operation: "config" })).toMatch(/needs "list": true/);
     // A key that looks like an option is refused before git reads it as one.

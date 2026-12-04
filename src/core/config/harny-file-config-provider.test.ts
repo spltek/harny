@@ -1,9 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdirSync, rmSync, writeFileSync, readFileSync, mkdtempSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, statSync, writeFileSync, readFileSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HarnyFileConfigProvider } from "./harny-file-config-provider";
-import { nodeFileSystem } from "../tools/file-system";
+import { nodeFileSystem, type FileSystem } from "../tools/file-system";
 
 describe("HarnyFileConfigProvider", () => {
   let dir: string;
@@ -1034,5 +1034,52 @@ describe("HarnyFileConfigProvider MCP servers", () => {
 
     expect(provider.saveMcpServers({})).toBe(true);
     expect("mcpServers" in JSON.parse(readFileSync(join(dir, "config.json"), "utf8"))).toBe(false);
+  });
+
+  /**
+   * The file these writers produce holds the API key IN PLAINTEXT — no keychain, no encryption, the
+   * value that is sent — so the only thing standing between it and every other account on the
+   * machine is the mode. Two assertions, because they fail for different reasons: that every writer
+   * ASKS for `0600` (portable, so it also runs on Windows where the bits are advisory), and that the
+   * bits really land (POSIX only, `it.skipIf`).
+   */
+  describe("the mode of the file that holds the key", () => {
+    const writeProviders = (provider: HarnyFileConfigProvider): void => {
+      provider.saveModelSelection("m", "p");
+      provider.saveProvidersEditor({ activeProvider: "p", providers: { p: { baseUrl: "http://x", apiKey: "sk-x" } } });
+      provider.saveMcpServers({ s: { command: "node" } });
+      provider.importProviders({ provider: "p", providers: { p: { baseUrl: "http://x" } } }, "merge");
+    };
+
+    it("is asked for on EVERY write, not only on the first", () => {
+      const modes: (number | undefined)[] = [];
+      const spyFs: FileSystem = {
+        ...nodeFileSystem,
+        writeText: (p, c, mode) => {
+          modes.push(mode);
+          nodeFileSystem.writeText(p, c, mode);
+        },
+      };
+      const provider = new HarnyFileConfigProvider(() => dir, spyFs);
+      writeProviders(provider);
+      expect(modes.length).toBeGreaterThanOrEqual(4); // the four writers, none silently skipped
+      expect(modes).toEqual(modes.map(() => 0o600));
+    });
+
+    it.skipIf(process.platform === "win32")("is 0600 on disk, and repairs a file an older version left at 0644", () => {
+      const bits = (): string => (statSync(join(dir, "config.json")).mode & 0o777).toString(8);
+      // Fresh install: created by the writer, with the mode.
+      writeProviders(new HarnyFileConfigProvider(() => dir, nodeFileSystem));
+      expect(bits()).toBe("600");
+      // The upgrade path: the key is already on disk at 0644, and the next SAVE must fix it —
+      // otherwise the fix only ever reaches new installs.
+      chmodSync(join(dir, "config.json"), 0o644);
+      expect(bits()).toBe("644");
+      new HarnyFileConfigProvider(() => dir, nodeFileSystem).saveProvidersEditor({
+        activeProvider: "p",
+        providers: { p: { baseUrl: "http://x", apiKey: "sk-x" } },
+      });
+      expect(bits()).toBe("600");
+    });
   });
 });

@@ -25,10 +25,7 @@
     <meta property="og:url" content="https://harny.dev/" />
     <meta property="og:site_name" content="Harny" />
     <meta property="og:locale" content="en_US" />
-    <meta
-      property="og:image"
-      content="https://harny.dev/assets/img/harny_wall.jpg"
-    />
+    <meta property="og:image" content="https://harny.dev/assets/img/harny_wall.jpg" />
     <meta property="og:image:alt" content="Harny — AI coding harness for VSCodium and VS Code" />
     <meta property="og:image:width" content="1600" />
     <meta property="og:image:height" content="643" />
@@ -39,13 +36,7 @@
       content="Preview, then apply. A local LLM or any OpenAI-compatible cloud model. Real parallelism. Never locked out."
     />
     <meta name="twitter:image" content="https://harny.dev/assets/img/harny_wall.jpg" />
-    <link
-      rel="preload"
-      href="assets/fonts/chakra-petch-700.woff2"
-      as="font"
-      type="font/woff2"
-      crossorigin
-    />
+    <link rel="preload" href="assets/fonts/chakra-petch-700.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="assets/fonts/inter-var.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="assets/fonts/fonts.css" />
     <link
@@ -206,7 +197,7 @@
             "name": "Where do my chats and API keys live?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Outside the project. Sessions go into a central SQLite database, keys into Harny's configuration — neither is readable by the agent's tools, and deleting a repository never deletes the history."
+              "text": "Outside the project. Sessions go into a central SQLite database and keys into Harny's configuration; the agent's tools cannot write either, and deleting a repository never deletes the history. They are files on your disk, not a vault: Read can open them the way it opens anything your account can open, and the key sits in that file as plaintext."
             }
           },
           {
@@ -300,30 +291,26 @@
     <!-- ============ HERO ============ -->
     <main id="top">
       <section class="hero">
-        <div class="hud hud--tl" aria-hidden="true">
-          <span class="hud__dot"></span> SYS.HARNY_CORE // ONLINE
-        </div>
+        <div class="hud hud--tl" aria-hidden="true"><span class="hud__dot"></span> SYS.HARNY_CORE // ONLINE</div>
         <div class="hud hud--tr" aria-hidden="true">DEVELOPED BY SPLTEK</div>
         <div class="hud hud--bl" aria-hidden="true">CORR_HARVESTER · ACTIVE</div>
         <div class="hud hud--br" aria-hidden="true"><span id="hudClock">--:--:--</span> LOCAL</div>
 
         <div class="hero__grid">
           <div class="hero__copy">
-            <p class="eyebrow">
-              <span class="tick"></span>SPLTEK · LLM AI HARNESS
-            </p>
+            <p class="eyebrow"><span class="tick"></span>SPLTEK · LLM AI HARNESS</p>
 
             <h1 class="wordmark" data-glitch="HARNY">HARNY</h1>
             <p class="hero__sub">AI CODING AGENT</p>
 
             <p class="hero__lede">
-              A full <strong>AI coding agent for VS Code and VSCodium</strong> that lives in your Activity Bar. It
-              reads your project, edits files, runs commands, searches the web and keeps one persistent
-              conversation per folder — with tool calling and live streaming.
+              A full <strong>AI coding agent for VS Code and VSCodium</strong> that lives in your Activity Bar. It reads
+              your project, edits files, runs commands, searches the web and keeps one persistent conversation per
+              folder — with tool calling and live streaming.
             </p>
             <p class="hero__lede hero__lede--dim">
-              Bring your own model. Cloud, or a <strong>local LLM</strong> on your laptop through Ollama, LM Studio
-              or llama.cpp. One protocol: the <code>OpenAI Chat Completions</code> API.
+              Bring your own model. Cloud, or a <strong>local LLM</strong> on your laptop through Ollama, LM Studio or
+              llama.cpp. One protocol: the <code>OpenAI Chat Completions</code> API.
             </p>
 
             <div class="hero__cta">
@@ -369,10 +356,22 @@
             </div>
 
             <dl class="hero__stats">
-              <div><dt>Tools</dt><dd data-count="14">14</dd></div>
-              <div><dt>Providers</dt><dd data-count="8">8</dd></div>
-              <div><dt>Unit tests</dt><dd data-count="3500" data-suffix="+">3500+</dd></div>
-              <div><dt>License</dt><dd>MIT</dd></div>
+              <div>
+                <dt>Tools</dt>
+                <dd data-count="14">14</dd>
+              </div>
+              <div>
+                <dt>Providers</dt>
+                <dd data-count="8">8</dd>
+              </div>
+              <div>
+                <dt>Unit tests</dt>
+                <dd data-count="3500" data-suffix="+">3500+</dd>
+              </div>
+              <div>
+                <dt>License</dt>
+                <dd>MIT</dd>
+              </div>
             </dl>
           </div>
 
@@ -419,14 +418,14 @@
                 <span class="pn-keys" aria-hidden="true"><i>?</i><i>+</i><i>⚙</i></span>
               </div>
 
-              <div class="pn-tabs"><span class="pn-tab">Harny Dev <b>×</b></span></div>
+              <div class="pn-tabs">
+                <span class="pn-tab">Harny Dev <b>×</b></span>
+              </div>
 
               <div class="pn-term" id="term" aria-live="polite">
                 <div class="pn-turn">
                   <div class="pn-user-wrap">
-                    <div class="pn-user">
-                      Retry-with-backoff in <code>src/llm/http.ts</code>, then run the suite.
-                    </div>
+                    <div class="pn-user">Retry-with-backoff in <code>src/llm/http.ts</code>, then run the suite.</div>
                     <svg class="pn-avatar" viewBox="0 0 24 17.6" aria-hidden="true">
                       <path
                         d="M 1.91 0 H 16.09 Q 18 0 18 1.91 V 12.11 Q 18 14.02 16.09 14.02 H 8.78 L 4.15 17.45 Q 3.44 17.89 3.41 17.02 V 14.02 H 1.91 Q 0 14.02 0 12.11 V 1.91 Q 0 0 1.91 0 Z"
@@ -434,16 +433,16 @@
                     </svg>
                   </div>
                   <div class="pn-meta">
-                    <span class="pn-mode">Build</span> · deepseek-v4.1-flash · 6.9k in · 74 out · ⚡ 6.1k ·
-                    elapsed 2.3s · first token 676ms
+                    <span class="pn-mode">Build</span> · deepseek-v4.1-flash · 6.9k in · 74 out · ⚡ 6.1k · elapsed 2.3s
+                    · first token 676ms
                   </div>
                 </div>
 
                 <div class="pn-foldblock is-open" data-fold>
                   <div class="pn-fold"><span class="pn-chev">▸</span> Thinking…</div>
                   <div class="pn-fold-body">
-                    No retry on this path: a 429 or a 5xx goes straight back to the user. The loop has to
-                    stay on the client so the budget is ours, and it has to stop before the turn's deadline.
+                    No retry on this path: a 429 or a 5xx goes straight back to the user. The loop has to stay on the
+                    client so the budget is ours, and it has to stop before the turn's deadline.
                   </div>
                 </div>
 
@@ -461,7 +460,9 @@
   <span class="t-prop">"limit"</span><span class="t-op">:</span> <span class="t-num">9</span>
 <span class="t-op">}</span></pre>
                     <div class="pn-label">Output</div>
-                    <pre class="pn-pre">  <span class="t-kw">async</span> <span class="t-fn">request</span>(url: <span class="t-cls">string</span>, init: <span class="t-cls">RequestInit</span>) {
+                    <pre
+                      class="pn-pre"
+                    >  <span class="t-kw">async</span> <span class="t-fn">request</span>(url: <span class="t-cls">string</span>, init: <span class="t-cls">RequestInit</span>) {
     <span class="t-kw">for</span> (<span class="t-kw">let</span> attempt = <span class="t-num">0</span>; ; attempt++) {
       <span class="t-kw">const</span> res = <span class="t-kw">await</span> <span class="t-fn">fetch</span>(url, init);
       <span class="t-kw">if</span> (res.ok || !<span class="t-fn">isRetryable</span>(res.status)) <span class="t-kw">return</span> res;
@@ -476,7 +477,9 @@
                     <span class="pn-tool-path">npm test</span>
                   </div>
                   <div class="pn-fold-body">
-                    <pre class="pn-pre">Test Files  <span class="t-num">133</span> passed (<span class="t-num">133</span>)
+                    <pre
+                      class="pn-pre"
+                    >Test Files  <span class="t-num">133</span> passed (<span class="t-num">133</span>)
      Tests  <span class="t-num">2988</span> passed (<span class="t-num">2988</span>)
   Duration  <span class="t-num">20.39</span>s</pre>
                   </div>
@@ -485,9 +488,7 @@
                   <span class="pn-mode">Build</span> · 257.4k in · 775 out · ⚡ 257.3k · elapsed 9.8s
                 </div>
 
-                <div class="pn-pills">
-                  <span class="is-on">Focus</span><span>Collapse all</span><span>Follow</span>
-                </div>
+                <div class="pn-pills"><span class="is-on">Focus</span><span>Collapse all</span><span>Follow</span></div>
               </div>
 
               <div class="pn-hint">Insert prompt in <b>QUEUE</b></div>
@@ -495,24 +496,64 @@
               <div class="pn-composer">
                 <div class="pn-inputrow">
                   <span class="pn-attach" aria-hidden="true">
-                    <svg viewBox="0 0 24 24"><path d="M4 17V7a3 3 0 0 1 6 0v11a5 5 0 0 1-10 0V8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" /></svg>
+                    <svg viewBox="0 0 24 24">
+                      <path
+                        d="M4 17V7a3 3 0 0 1 6 0v11a5 5 0 0 1-10 0V8"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.7"
+                        stroke-linecap="round"
+                      />
+                    </svg>
                   </span>
-                  <span class="pn-input"><span class="pn-ph">Ask Harny… <i>(Enter to send, Esc to abort)</i></span><span class="pn-typed"></span><span class="pn-caret"></span></span>
+                  <span class="pn-input"
+                    ><span class="pn-ph">Ask Harny… <i>(Enter to send, Esc to abort)</i></span
+                    ><span class="pn-typed"></span><span class="pn-caret"></span
+                  ></span>
                   <span class="pn-send" aria-hidden="true"><i></i></span>
                   <span class="pn-stop is-off" aria-hidden="true"><i></i></span>
                 </div>
                 <div class="pn-controls">
                   <span class="pn-modebtn is-build">
-                    <svg class="pn-ico pn-ico-analyze" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M15.5 15.5 21 21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-                    <svg class="pn-ico pn-ico-build" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5 14 9l6.5 2-6.5 2-2 6.5-2-6.5L3.5 11 10 9z" fill="currentColor"/></svg>
+                    <svg class="pn-ico pn-ico-analyze" viewBox="0 0 24 24" aria-hidden="true">
+                      <circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2" />
+                      <path
+                        d="M15.5 15.5 21 21"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                      />
+                    </svg>
+                    <svg class="pn-ico pn-ico-build" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M12 2.5 14 9l6.5 2-6.5 2-2 6.5-2-6.5L3.5 11 10 9z" fill="currentColor" />
+                    </svg>
                     <span data-pn-mode>Build</span>
                     <b class="pn-chev-down">⌄</b>
                   </span>
                   <span class="pn-parallel">
-                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v6a4 4 0 0 0 4 4h8M6 20v-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M15 11l3 3-3 3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path
+                        d="M6 4v6a4 4 0 0 0 4 4h8M6 20v-6"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                      />
+                      <path
+                        d="M15 11l3 3-3 3"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      />
+                    </svg>
                     Parallel
                   </span>
-                  <span class="pn-model"><i>AI Model:</i><em>deepseek-v4.1-flash · 1M · out 32k</em><b class="pn-chev-down">⌄</b></span>
+                  <span class="pn-model"
+                    ><i>AI Model:</i><em>deepseek-v4.1-flash · 1M · out 32k</em><b class="pn-chev-down">⌄</b></span
+                  >
                   <span class="pn-gear">⚙</span>
                 </div>
               </div>
@@ -549,17 +590,19 @@
         <div class="reel__head">
           <div>
             <p class="reel__kicker"><span>DEMO</span> / ONE SESSION</p>
-            <h2 class="reel__title">
-              The site you are reading,<br /><span class="grad">built by the agent.</span>
-            </h2>
+            <h2 class="reel__title">The site you are reading,<br /><span class="grad">built by the agent.</span></h2>
           </div>
           <p class="reel__note">
-            <b>“Harny creates its own website”</b> — the session that produced this page, recorded
-            end to end.
+            <b>“Harny creates its own website”</b> — the session that produced this page, recorded end to end.
           </p>
         </div>
 
-        <figure class="reel__frame reveal" data-reveal data-video="DKJm4pCaEIs" data-title="Harny creates its own website">
+        <figure
+          class="reel__frame reveal"
+          data-reveal
+          data-video="DKJm4pCaEIs"
+          data-title="Harny creates its own website"
+        >
           <!-- A FACADE: the poster is a plain link to YouTube, and main.js swaps in the player on
                click. No JS → the click opens a tab; no third-party request until someone asks. -->
           <a
@@ -587,13 +630,9 @@
           </a>
           <figcaption class="reel__cap">
             <span class="reel__dot" aria-hidden="true"></span>
-            <a href="https://youtu.be/DKJm4pCaEIs" target="_blank" rel="noopener"
-              >youtu.be/DKJm4pCaEIs</a
-            >
+            <a href="https://youtu.be/DKJm4pCaEIs" target="_blank" rel="noopener">youtu.be/DKJm4pCaEIs</a>
             <span class="reel__sep" aria-hidden="true">·</span>
-            <a href="https://www.youtube.com/@splteklab" target="_blank" rel="noopener"
-              >@splteklab</a
-            >
+            <a href="https://www.youtube.com/@splteklab" target="_blank" rel="noopener">@splteklab</a>
           </figcaption>
         </figure>
       </section>
@@ -602,10 +641,9 @@
       <section class="marquee" aria-label="Supported providers">
         <div class="marquee__track" id="marquee">
           <div class="marquee__row">
-            <span>OPENAI</span><i>◆</i><span>ANTHROPIC</span><i>◆</i><span>OPENROUTER</span><i>◆</i>
-            <span>OLLAMA</span><i>◆</i><span>LM STUDIO</span><i>◆</i><span>LLAMA.CPP</span><i>◆</i>
-            <span>MLX</span><i>◆</i><span>OPENCODE GO</span><i>◆</i>
-            <span class="marquee__hl">/v1/chat/completions</span><i>◆</i>
+            <span>OPENAI</span><i>◆</i><span>ANTHROPIC</span><i>◆</i><span>OPENROUTER</span><i>◆</i> <span>OLLAMA</span
+            ><i>◆</i><span>LM STUDIO</span><i>◆</i><span>LLAMA.CPP</span><i>◆</i> <span>MLX</span><i>◆</i
+            ><span>OPENCODE GO</span><i>◆</i> <span class="marquee__hl">/v1/chat/completions</span><i>◆</i>
           </div>
         </div>
       </section>
@@ -617,23 +655,23 @@
           <h2 class="sect__title">An AI coding agent<br /><span class="grad">for the editor you already run.</span></h2>
           <p class="sect__lede">
             Harny is an AI coding agent for <strong>VS Code</strong> and <strong>VSCodium</strong>. It runs as an
-            extension: a chat panel in the Activity Bar with a real agent loop behind it. It reads your project,
-            writes and edits files, runs shell commands, greps, globs, reads diagnostics, searches the web and
-            keeps one persistent conversation per folder. Tool calls and the model's answer stream into the
-            transcript as they happen, so a run is something you watch rather than something you wait for.
+            extension: a chat panel in the Activity Bar with a real agent loop behind it. It reads your project, writes
+            and edits files, runs shell commands, greps, globs, reads diagnostics, searches the web and keeps one
+            persistent conversation per folder. Tool calls and the model's answer stream into the transcript as they
+            happen, so a run is something you watch rather than something you wait for.
           </p>
           <p class="sect__lede">
-            It is a <strong>local LLM coding agent</strong> as much as a cloud one. The model is a row in a
-            settings dialog, not a subscription: point Harny at Ollama, LM Studio or a llama.cpp server on
-            <code>localhost</code> and nothing leaves the machine — no key, no account, no per-token bill. Point it
-            at OpenAI, Anthropic, OpenRouter or any host that speaks <code>/v1/chat/completions</code> and the same
-            panel drives a frontier model. Keys live in Harny's own data folder, never in your repository.
+            It is a <strong>local LLM coding agent</strong> as much as a cloud one. The model is a row in a settings
+            dialog, not a subscription: point Harny at Ollama, LM Studio or a llama.cpp server on
+            <code>localhost</code> and nothing leaves the machine — no key, no account, no per-token bill. Point it at
+            OpenAI, Anthropic, OpenRouter or any host that speaks <code>/v1/chat/completions</code> and the same panel
+            drives a frontier model. Keys live in Harny's own data folder, never in your repository.
           </p>
           <p class="sect__lede">
             What the harness adds on top is the part an API does not give you: an <b class="t-cyan">Analyze</b> mode
             where every write is a dry run, parallel sub-agents that declare the files they touch, a loop guard that
-            steers a stuck model instead of only stopping it, and context compaction that keeps a long session —
-            and its token bill — from compounding. Harny is free and MIT licensed.
+            steers a stuck model instead of only stopping it, and context compaction that keeps a long session — and its
+            token bill — from compounding. Harny is free and MIT licensed.
           </p>
         </div>
       </section>
@@ -645,8 +683,7 @@
           <h2 class="sect__title">Built like a tool,<br /><span class="grad">not a demo.</span></h2>
           <p class="sect__lede">
             Every design decision in Harny answers a failure mode of coding agents that write into your repo without
-            asking. Here is what that buys you — and why a small local model can drive it as safely as a frontier
-            one.
+            asking. Here is what that buys you — and why a small local model can drive it as safely as a frontier one.
           </p>
         </div>
 
@@ -676,8 +713,8 @@
             </div>
             <h3>Bring your own model</h3>
             <p>
-              OpenAI, Anthropic, OpenRouter, or a model on your own machine with Ollama, LM Studio or llama.cpp.
-              One dropdown, per session.
+              OpenAI, Anthropic, OpenRouter, or a model on your own machine with Ollama, LM Studio or llama.cpp. One
+              dropdown, per session.
             </p>
           </article>
 
@@ -700,7 +737,16 @@
           <article class="card reveal" data-reveal>
             <div class="card__icon">
               <svg viewBox="0 0 24 24" aria-hidden="true">
-                <rect x="3" y="5" width="18" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.6" />
+                <rect
+                  x="3"
+                  y="5"
+                  width="18"
+                  height="14"
+                  rx="2.5"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                />
                 <path d="M7.5 10.5h5M7.5 14h9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
               </svg>
             </div>
@@ -742,10 +788,10 @@
             </div>
             <h3>Nothing is hidden</h3>
             <p>
-              Every turn shows real token usage and timings. Every tool call shows its input, its output and its
-              diff. Reasoning streams as it happens. <strong>Focus</strong> opens every section as the agent
-              enters it and leaves it open — the run stays readable top to bottom, and you can steer the
-              moment something looks wrong. <strong>Collapse all</strong> is the one word for the opposite.
+              Every turn shows real token usage and timings. Every tool call shows its input, its output and its diff.
+              Reasoning streams as it happens. <strong>Focus</strong> opens every section as the agent enters it and
+              leaves it open — the run stays readable top to bottom, and you can steer the moment something looks wrong.
+              <strong>Collapse all</strong> is the one word for the opposite.
             </p>
           </article>
 
@@ -753,16 +799,26 @@
             <div class="card__icon">
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <ellipse cx="12" cy="6" rx="7.5" ry="2.6" fill="none" stroke="currentColor" stroke-width="1.6" />
-                <path d="M4.5 6v12c0 1.4 3.4 2.6 7.5 2.6s7.5-1.2 7.5-2.6V6" fill="none" stroke="currentColor" stroke-width="1.6" />
-                <path d="M4.5 12c0 1.4 3.4 2.6 7.5 2.6s7.5-1.2 7.5-2.6" fill="none" stroke="currentColor" stroke-width="1.6" />
+                <path
+                  d="M4.5 6v12c0 1.4 3.4 2.6 7.5 2.6s7.5-1.2 7.5-2.6V6"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                />
+                <path
+                  d="M4.5 12c0 1.4 3.4 2.6 7.5 2.6s7.5-1.2 7.5-2.6"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                />
               </svg>
             </div>
             <h3>Your history lives outside your project</h3>
             <p>
-              Sessions are stored in a central SQLite database — not in your repo. Agent tools can never read or
-              corrupt transcripts, and cleaning your project never deletes your chat history. Nothing is kept twice
-              either: there is no <code>attachments/</code> folder, no <code>downloads/</code>, no sidecar copy —
-              delete a session, empty it or rewind it and its bytes go with it.
+              Sessions are stored in a central SQLite database — not in your repo. Agent tools can never read or corrupt
+              transcripts, and cleaning your project never deletes your chat history. Nothing is kept twice either:
+              there is no <code>attachments/</code> folder, no <code>downloads/</code>, no sidecar copy — delete a
+              session, empty it or rewind it and its bytes go with it.
             </p>
           </article>
 
@@ -771,7 +827,14 @@
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <rect x="3" y="5" width="18" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.6" />
                 <circle cx="8.5" cy="10" r="1.7" fill="none" stroke="currentColor" stroke-width="1.6" />
-                <path d="M3.6 17.4 8.4 12.6l3.3 3.3 2.7-2.7 5.6 5.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                <path
+                  d="M3.6 17.4 8.4 12.6l3.3 3.3 2.7-2.7 5.6 5.6"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
               </svg>
             </div>
             <h3>It looks at the real thing</h3>
@@ -781,10 +844,10 @@
               inherit it, and nothing is stored, so no session grows a base64 copy of every file it ever looked at.
             </p>
             <p>
-              A model that declares itself text-only gets the reason, its own name and the file in place of the
-              pixels, so it stops reasoning around a hole it cannot name. An image that is <em>not</em> sent always
-              names which of <b>four reasons</b> stopped it: the model cannot see, the window's budget, the request's
-              byte budget, or bytes that can no longer be read. Silence is never one of them.
+              A model that declares itself text-only gets the reason, its own name and the file in place of the pixels,
+              so it stops reasoning around a hole it cannot name. An image that is <em>not</em> sent always names which
+              of <b>four reasons</b> stopped it: the model cannot see, the window's budget, the request's byte budget,
+              or bytes that can no longer be read. Silence is never one of them.
             </p>
             <p class="card__foot">
               <span class="tag">vision</span><span class="tag">per request</span><span class="tag">nothing stored</span>
@@ -795,7 +858,12 @@
             <div class="card__icon">
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <rect x="3" y="4" width="18" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="1.6" />
-                <path d="M6.5 8.5h2M11 8.5h2M15.5 8.5h2M6.5 12h2M11 12h2M15.5 12h2M6.5 15.5h2M11 15.5h2M15.5 15.5h2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+                <path
+                  d="M6.5 8.5h2M11 8.5h2M15.5 8.5h2M6.5 12h2M11 12h2M15.5 12h2M6.5 15.5h2M11 15.5h2M15.5 15.5h2"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                  stroke-linecap="round"
+                />
               </svg>
             </div>
             <h3>Bytes, not names</h3>
@@ -815,10 +883,10 @@
           <p class="sect__idx">02 <span>/</span> ANALYZE &amp; BUILD</p>
           <h2 class="sect__title">Look before<br /><span class="grad">you leap.</span></h2>
           <p class="sect__lede">
-            A switch to the mode <b>lands on the next turn</b>, and the pill says where it is going to land. A run
-            that orchestrates — <b class="t-cyan">Parallel</b> on — keeps its mode to its last tool result, and the
-            pill wears a <b>padlock</b> instead of its chevron until it ends. Analyze is a dry run of every
-            file-modifying tool: the diff, without the write.
+            A switch to the mode <b>lands on the next turn</b>, and the pill says where it is going to land. A run that
+            orchestrates — <b class="t-cyan">Parallel</b> on — keeps its mode to its last tool result, and the pill
+            wears a <b>padlock</b> instead of its chevron until it ends. Analyze is a dry run of every file-modifying
+            tool: the diff, without the write.
           </p>
 
           <ul class="ticks">
@@ -836,7 +904,6 @@
             <span class="switch__btn" data-mode="build">Build</span>
             <span class="switch__glider"></span>
           </div>
-
         </div>
 
         <div class="sect__panel reveal" data-reveal>
@@ -862,7 +929,9 @@
               <span class="pn-keys" aria-hidden="true"><i>?</i><i>+</i><i>⚙</i></span>
             </div>
 
-            <div class="pn-tabs"><span class="pn-tab">Harny Dev <b>×</b></span></div>
+            <div class="pn-tabs">
+              <span class="pn-tab">Harny Dev <b>×</b></span>
+            </div>
 
             <div class="pn-term" id="term-modes">
               <!-- The chat does not START here: it arrives from a session already running, so the
@@ -902,8 +971,8 @@
                   </svg>
                 </div>
                 <div class="pn-meta">
-                  <span class="pn-mode" data-pn-mode>Analyze</span> · deepseek-v4.1-flash · 6.2k in · 41 out ·
-                  elapsed 1.4s
+                  <span class="pn-mode" data-pn-mode>Analyze</span> · deepseek-v4.1-flash · 6.2k in · 41 out · elapsed
+                  1.4s
                 </div>
               </div>
 
@@ -929,9 +998,7 @@
                 <span class="pn-mode" data-pn-mode>Analyze</span> · nothing written — 1 file awaits Build
               </div>
 
-              <div class="pn-pills">
-                <span class="is-on">Focus</span><span>Collapse all</span><span>Follow</span>
-              </div>
+              <div class="pn-pills"><span class="is-on">Focus</span><span>Collapse all</span><span>Follow</span></div>
             </div>
 
             <div class="pn-hint">Insert prompt in <b>QUEUE</b></div>
@@ -939,24 +1006,64 @@
             <div class="pn-composer">
               <div class="pn-inputrow">
                 <span class="pn-attach" aria-hidden="true">
-                  <svg viewBox="0 0 24 24"><path d="M4 17V7a3 3 0 0 1 6 0v11a5 5 0 0 1-10 0V8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" /></svg>
+                  <svg viewBox="0 0 24 24">
+                    <path
+                      d="M4 17V7a3 3 0 0 1 6 0v11a5 5 0 0 1-10 0V8"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.7"
+                      stroke-linecap="round"
+                    />
+                  </svg>
                 </span>
-                <span class="pn-input"><span class="pn-ph">Ask Harny… <i>(Enter to send, Esc to abort)</i></span><span class="pn-typed"></span><span class="pn-caret"></span></span>
+                <span class="pn-input"
+                  ><span class="pn-ph">Ask Harny… <i>(Enter to send, Esc to abort)</i></span
+                  ><span class="pn-typed"></span><span class="pn-caret"></span
+                ></span>
                 <span class="pn-send" aria-hidden="true"><i></i></span>
                 <span class="pn-stop is-off" aria-hidden="true"><i></i></span>
               </div>
               <div class="pn-controls">
                 <span class="pn-modebtn">
-                  <svg class="pn-ico pn-ico-analyze" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M15.5 15.5 21 21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-                  <svg class="pn-ico pn-ico-build" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5 14 9l6.5 2-6.5 2-2 6.5-2-6.5L3.5 11 10 9z" fill="currentColor"/></svg>
+                  <svg class="pn-ico pn-ico-analyze" viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2" />
+                    <path
+                      d="M15.5 15.5 21 21"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                    />
+                  </svg>
+                  <svg class="pn-ico pn-ico-build" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M12 2.5 14 9l6.5 2-6.5 2-2 6.5-2-6.5L3.5 11 10 9z" fill="currentColor" />
+                  </svg>
                   <span data-pn-mode>Analyze</span>
                   <b class="pn-chev-down">⌄</b>
                 </span>
                 <span class="pn-parallel">
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v6a4 4 0 0 0 4 4h8M6 20v-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M15 11l3 3-3 3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      d="M6 4v6a4 4 0 0 0 4 4h8M6 20v-6"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                    />
+                    <path
+                      d="M15 11l3 3-3 3"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
                   Parallel
                 </span>
-                <span class="pn-model"><i>AI Model:</i><em>deepseek-v4.1-flash · 1M · out 32k</em><b class="pn-chev-down">⌄</b></span>
+                <span class="pn-model"
+                  ><i>AI Model:</i><em>deepseek-v4.1-flash · 1M · out 32k</em><b class="pn-chev-down">⌄</b></span
+                >
                 <span class="pn-gear">⚙</span>
               </div>
             </div>
@@ -981,11 +1088,11 @@
               <div class="pn-modal__backdrop"></div>
               <div class="pn-modal__card" role="dialog" aria-modal="true" aria-labelledby="pn-modal-title">
                 <h3 id="pn-modal-title">Switch to Build?</h3>
-                <p class="pn-modal__msg">Changes were prepared as previews — nothing has been written to disk yet.
-
-Switch to Build to apply them.
-
-Tip: restart the chat — a clean Build context applies more reliably than continuing this Analyze transcript.</p>
+                <p class="pn-modal__msg">
+                  Changes were prepared as previews — nothing has been written to disk yet. Switch to Build to apply
+                  them. Tip: restart the chat — a clean Build context applies more reliably than continuing this Analyze
+                  transcript.
+                </p>
                 <div class="pn-modal__actions">
                   <button type="button" class="pn-modal__cancel" id="pn-modal-cancel">Cancel</button>
                   <button type="button" class="pn-modal__ok" id="pn-modal-ok">Switch to Build</button>
@@ -1032,7 +1139,9 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
               </header>
               <p class="agent__goal">Write vitest coverage for <em>src/sessions/compactor.ts</em></p>
               <div class="agent__tools"><span>Read</span><span>Write</span><span>Shell</span></div>
-              <footer><span class="agent__bar"><i></i></span><button class="agent__stop" type="button">Stop this</button></footer>
+              <footer>
+                <span class="agent__bar"><i></i></span><button class="agent__stop" type="button">Stop this</button>
+              </footer>
             </article>
 
             <article class="agent" data-agent="b">
@@ -1043,7 +1152,9 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
               </header>
               <p class="agent__goal">Update <em>README.md</em> compaction section + table</p>
               <div class="agent__tools"><span>Read</span><span>Edit</span></div>
-              <footer><span class="agent__bar"><i></i></span><button class="agent__stop" type="button">Stop this</button></footer>
+              <footer>
+                <span class="agent__bar"><i></i></span><button class="agent__stop" type="button">Stop this</button>
+              </footer>
             </article>
 
             <article class="agent is-queued" data-agent="c">
@@ -1054,7 +1165,9 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
               </header>
               <p class="agent__goal">Fix <em>tsconfig</em> strict errors in <em>src/core/llm</em></p>
               <div class="agent__tools"><span>Read</span><span>Edit</span><span>Shell</span></div>
-              <footer><span class="agent__bar"><i></i></span><button class="agent__stop" type="button">Stop this</button></footer>
+              <footer>
+                <span class="agent__bar"><i></i></span><button class="agent__stop" type="button">Stop this</button>
+              </footer>
             </article>
           </div>
 
@@ -1069,8 +1182,8 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
           <div class="clip__head">
             <p class="clip__kicker"><span>WATCH</span> / PARALLEL RUN</p>
             <p class="clip__note">
-              The diagram above, running for real: one orchestrator, three delegates, overlapping files
-              serialized on the fly.
+              The diagram above, running for real: one orchestrator, three delegates, overlapping files serialized on
+              the fly.
             </p>
           </div>
 
@@ -1102,13 +1215,9 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
             </a>
             <figcaption class="reel__cap">
               <span class="reel__dot" aria-hidden="true"></span>
-              <a href="https://youtu.be/9kIBUJJz9v0" target="_blank" rel="noopener"
-                >Harny Parallel Analysis</a
-              >
+              <a href="https://youtu.be/9kIBUJJz9v0" target="_blank" rel="noopener">Harny Parallel Analysis</a>
               <span class="reel__sep" aria-hidden="true">·</span>
-              <a href="https://www.youtube.com/@splteklab" target="_blank" rel="noopener"
-                >@splteklab</a
-              >
+              <a href="https://www.youtube.com/@splteklab" target="_blank" rel="noopener">@splteklab</a>
             </figcaption>
           </figure>
         </div>
@@ -1121,8 +1230,8 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
           <h2 class="sect__title">The window is a ceiling.<br /><span class="grad">Not a cliff.</span></h2>
           <p class="sect__lede">
             The context window is visible in the transcript: a divider marks where the context begins, and the
-            checkpoint is one card with its summary attached. Compaction is what keeps a long coding session alive
-            in a fixed window, and what keeps the token bill from compounding.
+            checkpoint is one card with its summary attached. Compaction is what keeps a long coding session alive in a
+            fixed window, and what keeps the token bill from compounding.
           </p>
         </div>
 
@@ -1149,15 +1258,15 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
             <div class="ctx__card">
               <h4>Turn boundaries</h4>
               <p>
-                The cut falls between complete turns — your input → the final answer, everything in between — and
-                inside one only when that turn alone exceeds the budget.
+                The cut falls between complete turns — your input → the final answer, everything in between — and inside
+                one only when that turn alone exceeds the budget.
               </p>
             </div>
             <div class="ctx__card">
               <h4>Land at 10%</h4>
               <p>
-                The trigger defaults to 80% of the usable context; the most recent <em>share</em> stays verbatim.
-                Two independent knobs, one honest preview of the plan.
+                The trigger defaults to 80% of the usable context; the most recent <em>share</em> stays verbatim. Two
+                independent knobs, one honest preview of the plan.
               </p>
             </div>
             <div class="ctx__card">
@@ -1170,8 +1279,8 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
             <div class="ctx__card">
               <h4>Masked, never rewritten</h4>
               <p>
-                Old tool outputs go as one-line stubs that name the tool. The transcript, the store and any branch
-                keep everything.
+                Old tool outputs go as one-line stubs that name the tool. The transcript, the store and any branch keep
+                everything.
               </p>
             </div>
             <div class="ctx__card">
@@ -1212,8 +1321,8 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
           <div class="savings__head">
             <p class="savings__kicker"><span>EVIDENCE</span> / TWO BILLING PERIODS</p>
             <p class="savings__lede">
-              Two months of the same subscription, the same model, the same kind of work. The one thing
-              that changed is how much context rides on every request.
+              Two months of the same subscription, the same model, the same kind of work. The one thing that changed is
+              how much context rides on every request.
             </p>
           </div>
 
@@ -1255,19 +1364,17 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
 
           <ul class="savings__facts">
             <li>
-              <b>Not a cheaper model.</b> Both periods are ~100% <em>DeepSeek V4.1 Flash</em>: the tokens
-              went down, the model did not.
+              <b>Not a cheaper model.</b> Both periods are ~100% <em>DeepSeek V4.1 Flash</em>: the tokens went down, the
+              model did not.
             </li>
             <li>
-              <b>A window that stops compounding.</b> Every turn re-sends the whole context, so the same
-              100k costs the same tokens on turn one and on turn forty. A summary in the window — instead
-              of the turns it absorbed — plus old tool output masked to one-line stubs is what makes the
-              next request smaller rather than bigger.
+              <b>A window that stops compounding.</b> Every turn re-sends the whole context, so the same 100k costs the
+              same tokens on turn one and on turn forty. A summary in the window — instead of the turns it absorbed —
+              plus old tool output masked to one-line stubs is what makes the next request smaller rather than bigger.
             </li>
             <li>
-              <b>The advice is the mechanism.</b> Pasted logs, whole files and re-reads are what fill a
-              window; the checkpoint keeps the facts, and the cycle closes at <b>94%</b> instead of
-              overshooting at <b>116%</b>.
+              <b>The advice is the mechanism.</b> Pasted logs, whole files and re-reads are what fill a window; the
+              checkpoint keeps the facts, and the cycle closes at <b>94%</b> instead of overshooting at <b>116%</b>.
             </li>
           </ul>
         </div>
@@ -1276,8 +1383,8 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
           <div class="clip__head">
             <p class="clip__kicker"><span>WATCH</span> / CONTEXT COMPACTION</p>
             <p class="clip__note">
-              The meter above, filling up for real: the cut between complete turns, the checkpoint card, the
-              window moving on.
+              The meter above, filling up for real: the cut between complete turns, the checkpoint card, the window
+              moving on.
             </p>
           </div>
 
@@ -1309,13 +1416,9 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
             </a>
             <figcaption class="reel__cap">
               <span class="reel__dot" aria-hidden="true"></span>
-              <a href="https://youtu.be/GAhicfHRmxg" target="_blank" rel="noopener"
-                >Harny Context Compaction</a
-              >
+              <a href="https://youtu.be/GAhicfHRmxg" target="_blank" rel="noopener">Harny Context Compaction</a>
               <span class="reel__sep" aria-hidden="true">·</span>
-              <a href="https://www.youtube.com/@splteklab" target="_blank" rel="noopener"
-                >@splteklab</a
-              >
+              <a href="https://www.youtube.com/@splteklab" target="_blank" rel="noopener">@splteklab</a>
             </figcaption>
           </figure>
         </div>
@@ -1327,13 +1430,13 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
           <p class="sect__idx">05 <span>/</span> THE HARNESS</p>
           <h2 class="sect__title">Fourteen tools.<br /><span class="grad">Zero magic.</span></h2>
           <p class="sect__lede">
-            Every tool is a class in its own file behind a small interface. Adding one is registering it — the agent
-            and the providers never change. MCP servers arrive as <code>mcp__&lt;server&gt;__&lt;tool&gt;</code>. In
-            Analyze there is no Shell at all: a command line cannot be declared read-only one call at a time, so the
-            capability is left out instead of filtered, and inspection belongs to Read, Grep, Glob and the argv-only
-            <code>Git</code> tool. Output that is not text is never decoded: it is kept as bytes, counted, and
-            handed over with the projection that reads it — and a binary the agent <em>names</em> is read where it
-            sits, with <code>Read</code>'s hex window or <code>Grep</code>'s search through its printable runs.
+            Every tool is a class in its own file behind a small interface. Adding one is registering it — the agent and
+            the providers never change. MCP servers arrive as <code>mcp__&lt;server&gt;__&lt;tool&gt;</code>. In Analyze
+            there is no Shell at all: a command line cannot be declared read-only one call at a time, so the capability
+            is left out instead of filtered, and inspection belongs to Read, Grep, Glob and the argv-only
+            <code>Git</code> tool. Output that is not text is never decoded: it is kept as bytes, counted, and handed
+            over with the projection that reads it — and a binary the agent <em>names</em> is read where it sits, with
+            <code>Read</code>'s hex window or <code>Grep</code>'s search through its printable runs.
           </p>
         </div>
 
@@ -1358,15 +1461,19 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
           <div class="keys__col">
             <h3>The keys that save the run</h3>
             <div class="krow"><kbd>Enter</kbd><span>Queues the message — it runs when this one ends.</span></div>
-            <div class="krow"><kbd>⌘</kbd><kbd>↵</kbd><span>Steers it into the run now, at the next turn boundary.</span></div>
+            <div class="krow">
+              <kbd>⌘</kbd><kbd>↵</kbd><span>Steers it into the run now, at the next turn boundary.</span>
+            </div>
             <div class="krow"><kbd>Esc</kbd><span>Stops everything. Esc closes find, never the run.</span></div>
-            <div class="krow"><kbd>⌘</kbd><kbd>F</kbd><span>Find in the chat — case-insensitive, opens folded cards.</span></div>
+            <div class="krow">
+              <kbd>⌘</kbd><kbd>F</kbd><span>Find in the chat — case-insensitive, opens folded cards.</span>
+            </div>
           </div>
           <div class="keys__col">
             <h3>Guarded, not just stopped</h3>
             <p class="keys__p">
-              Small models loop in their reasoning and in their tool calls. A loop is not an error to swallow: it
-              gets a <b class="t-nudge">Nudge</b> that pushes the model past it.
+              Small models loop in their reasoning and in their tool calls. A loop is not an error to swallow: it gets a
+              <b class="t-nudge">Nudge</b> that pushes the model past it.
             </p>
             <div class="lop">
               <div><span>Off</span><b>inert</b></div>
@@ -1374,7 +1481,7 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
               <div class="is-on"><span>Medium</span><b>default</b></div>
               <div><span>High</span><b>loudest</b></div>
             </div>
-            <p class="mono-sm">12 tunable parameters · persisted per session</p>
+            <p class="mono-sm">13 tunable parameters · persisted per session</p>
             <p class="keys__link"><a href="#guard">The guard has a section of its own →</a></p>
           </div>
         </div>
@@ -1386,9 +1493,9 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
           <p class="sect__idx">06 <span>/</span> WATCH IT WORK</p>
           <h2 class="sect__title">The work is on the page.<br /><span class="grad">Not over it.</span></h2>
           <p class="sect__lede">
-            Harny tells you what it is about to do, then does it in front of you. The answer, the tools and
-            the controls share one column, top to bottom: nothing floats over the lines you are reading,
-            and the panel never jumps under your hand.
+            Harny tells you what it is about to do, then does it in front of you. The answer, the tools and the controls
+            share one column, top to bottom: nothing floats over the lines you are reading, and the panel never jumps
+            under your hand.
           </p>
         </div>
 
@@ -1415,23 +1522,21 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
 
         <ul class="notes reveal" data-reveal>
           <li>
-            <b>Follow only exists while Harny is working.</b> When nothing is running it is off and dark:
-            nothing is arriving, so there is nothing to follow. During a run, on, it keeps the newest
-            line in view; off, it stays where you left it and never pulls you back. The only thing that
-            can hold it is your finger on the conversation — let go, and it comes home. One switch, one
-            behaviour, no surprise jumps.
+            <b>Follow only exists while Harny is working.</b> When nothing is running it is off and dark: nothing is
+            arriving, so there is nothing to follow. During a run, on, it keeps the newest line in view; off, it stays
+            where you left it and never pulls you back. The only thing that can hold it is your finger on the
+            conversation — let go, and it comes home. One switch, one behaviour, no surprise jumps.
           </li>
           <li>
-            <b>Every bubble carries a copy key, and it copies what was SAID.</b> Not what the
-            bubble happens to show: the markdown source of a reply, the prompt as you typed it, so a
-            bold word comes back with its asterisks and an inline attachment preview never rides
-            along. It answers with a tick in the same slot, and it is the one key Harny never greys
-            out during a run — that is exactly when a reply is worth taking.
+            <b>Every bubble carries a copy key, and it copies what was SAID.</b> Not what the bubble happens to show:
+            the markdown source of a reply, the prompt as you typed it, so a bold word comes back with its asterisks and
+            an inline attachment preview never rides along. It answers with a tick in the same slot, and it is the one
+            key Harny never greys out during a run — that is exactly when a reply is worth taking.
           </li>
           <li>
-            <b>Focus opens sections — it never closes them.</b> The section Harny walks into opens on its
-            own and stays open: nothing shuts under your cursor, and turning Focus on folds nothing away.
-            To close the lot there is one word, <b>Collapse all</b>.
+            <b>Focus opens sections — it never closes them.</b> The section Harny walks into opens on its own and stays
+            open: nothing shuts under your cursor, and turning Focus on folds nothing away. To close the lot there is
+            one word, <b>Collapse all</b>.
           </li>
         </ul>
       </section>
@@ -1442,10 +1547,10 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
           <p class="sect__idx">07 <span>/</span> THE GUARD</p>
           <h2 class="sect__title">It never just stops.<br /><span class="grad">It steers.</span></h2>
           <p class="sect__lede">
-            Small and local models fail in three shapes: reasoning that chases its own tail, the same tool call
-            retried verbatim, an answer that repeats itself. The guard cuts the stream and injects a
-            <b class="t-nudge">Nudge</b> — a correction aimed at the loop, so the model gets <em>out</em> of it
-            instead of being shut down.
+            Small and local models fail in three shapes: reasoning that chases its own tail, the same tool call retried
+            verbatim, an answer that repeats itself. The guard cuts the stream and injects a
+            <b class="t-nudge">Nudge</b> — a correction aimed at the loop, so the model gets <em>out</em> of it instead
+            of being shut down.
           </p>
         </div>
 
@@ -1480,7 +1585,7 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
             </div>
           </div>
           <div class="guard__block">
-            <p class="guard__cap"><span>Twelve knobs</span> clamped · edited per session</p>
+            <p class="guard__cap"><span>13 knobs</span> (12 numeric, 1 switch) · edited per session</p>
             <div class="tools">
               <span class="tool"><b>maxNudges</b><i>1–10</i></span>
               <span class="tool"><b>reasoningThreshold</b><i>0.05–1</i></span>
@@ -1505,16 +1610,16 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
             <code>Glob</code>, <code>Grep</code> and <code>Read</code> — the classic Shell loop ends there.
           </li>
           <li>
-            <b>Both readings of a loop are caught:</b> back-to-back (A/A/A) and alternating (A/B/A/B, the sub-agent
-            web loop), because a rolling window counts occurrences, not just neighbours.
+            <b>Both readings of a loop are caught:</b> back-to-back (A/A/A) and alternating (A/B/A/B, the sub-agent web
+            loop), because a rolling window counts occurrences, not just neighbours.
           </li>
           <li>
             <b>The answer can be guarded too</b> — opt-in, with its own threshold, so a final reply that starts
             repeating is cut short instead of paid for to the end.
           </li>
           <li>
-            <b>Sub-agents inherit the guard</b> of their session, with the same options read at each run: a flaky
-            model is flaky in every bubble.
+            <b>Sub-agents inherit the guard</b> of their session, with the same options read at each run: a flaky model
+            is flaky in every bubble.
           </li>
         </ul>
       </section>
@@ -1526,8 +1631,8 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
           <h2 class="sect__title">Install once.<br /><span class="grad">Scope per conversation.</span></h2>
           <p class="sect__lede">
             A server is a fact about the machine; which of its tools a conversation may use is that conversation's
-            decision. MCP — the Model Context Protocol — brings the server in; the scope stays here. Every tool
-            arrives as <code>mcp__&lt;server&gt;__&lt;tool&gt;</code> — and none of them runs in Analyze unless you say so.
+            decision. MCP — the Model Context Protocol — brings the server in; the scope stays here. Every tool arrives
+            as <code>mcp__&lt;server&gt;__&lt;tool&gt;</code> — and none of them runs in Analyze unless you say so.
           </p>
         </div>
 
@@ -1536,20 +1641,15 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
             <div class="card__icon">
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M9 3v6M15 3v6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
-                <path
-                  d="M6 9h12v3a6 6 0 0 1-12 0V9Z"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.6"
-                />
+                <path d="M6 9h12v3a6 6 0 0 1-12 0V9Z" fill="none" stroke="currentColor" stroke-width="1.6" />
                 <path d="M12 18v3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
               </svg>
             </div>
             <h3>A server, not an extension</h3>
             <p>
-              <code>stdio</code> — command, arguments, environment — or <code>http</code> — url, headers. Added from
-              the panel or straight into <code>config.json</code>, listed with its status, reconnected after a crash,
-              and switched off without being deleted.
+              <code>stdio</code> — command, arguments, environment — or <code>http</code> — url, headers. Added from the
+              panel or straight into <code>config.json</code>, listed with its status, reconnected after a crash, and
+              switched off without being deleted.
             </p>
           </article>
 
@@ -1557,8 +1657,22 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
             <div class="card__icon">
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <rect x="3" y="4" width="7" height="6" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6" />
-                <rect x="14" y="14" width="7" height="6" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6" />
-                <path d="M6.5 10v4.5a2 2 0 0 0 2 2h1.5M17.5 14V9.5a2 2 0 0 0-2-2H14" stroke="currentColor" stroke-width="1.6" fill="none" />
+                <rect
+                  x="14"
+                  y="14"
+                  width="7"
+                  height="6"
+                  rx="1.5"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                />
+                <path
+                  d="M6.5 10v4.5a2 2 0 0 0 2 2h1.5M17.5 14V9.5a2 2 0 0 0-2-2H14"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                  fill="none"
+                />
               </svg>
             </div>
             <h3>Switched on per session</h3>
@@ -1572,7 +1686,12 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
           <article class="card reveal" data-reveal>
             <div class="card__icon">
               <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6l7-3Z" fill="none" stroke="currentColor" stroke-width="1.6" />
+                <path
+                  d="M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6l7-3Z"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                />
                 <path d="M9 12l2 2 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" />
               </svg>
             </div>
@@ -1586,7 +1705,10 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
           </article>
         </div>
 
-        <pre class="tree mcp-json reveal" data-reveal><code><span class="t-cm">// config.json — install is machine-level, the scope is per session</span>
+        <pre
+          class="tree mcp-json reveal"
+          data-reveal
+        ><code><span class="t-cm">// config.json — install is machine-level, the scope is per session</span>
 {
   <span class="t-dir">"mcpServers"</span>: {
     <span class="t-file">"files"</span>: {
@@ -1620,7 +1742,9 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
             <div class="slash__row is-on"><b>/skill pdf</b><i>Fill and read PDF forms</i></div>
             <div class="slash__row"><b>/skill code-review</b><i>Review a diff against our rules</i></div>
             <div class="slash__row"><b>/skills</b><i>List what is installed</i></div>
-            <figcaption class="slash__cap"><kbd>↑</kbd><kbd>↓</kbd> move · <kbd>↵</kbd> insert · <kbd>Esc</kbd> close</figcaption>
+            <figcaption class="slash__cap">
+              <kbd>↑</kbd><kbd>↓</kbd> move · <kbd>↵</kbd> insert · <kbd>Esc</kbd> close
+            </figcaption>
           </figure>
 
           <ul class="notes">
@@ -1630,17 +1754,17 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
               so “do it this way” is an instruction, not a hope.
             </li>
             <li>
-              <b>Or the model picks it up alone</b>: the catalog in the system prompt is enough to notice that a
-              skill matches the task, and the body is loaded only then. That is what keeps fifty skills from costing
-              fifty prompts.
+              <b>Or the model picks it up alone</b>: the catalog in the system prompt is enough to notice that a skill
+              matches the task, and the body is loaded only then. That is what keeps fifty skills from costing fifty
+              prompts.
             </li>
             <li>
-              <b><code>/skills</code></b> lists what is installed, with the description it was installed with.
-              A skill with <code>disable-model-invocation</code> is manual only: the model never reaches for it.
+              <b><code>/skills</code></b> lists what is installed, with the description it was installed with. A skill
+              with <code>disable-model-invocation</code> is manual only: the model never reaches for it.
             </li>
             <li>
-              <b>Sub-agents inherit the catalog</b>, so delegated work can activate a skill too — and the
-              orchestrator can point a sub-task at one by name.
+              <b>Sub-agents inherit the catalog</b>, so delegated work can activate a skill too — and the orchestrator
+              can point a sub-task at one by name.
             </li>
           </ul>
         </div>
@@ -1654,8 +1778,8 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
           <p class="sect__lede">
             Point Harny at a local LLM server — Ollama, LM Studio, llama.cpp, MLX — or at OpenAI, Anthropic and
             OpenRouter: it is openai-compatible by design, so anything that implements
-            <code>/v1/chat/completions</code> works. Model lists can be declared by hand or discovered from the
-            server — including each model's real context window.
+            <code>/v1/chat/completions</code> works. Model lists can be declared by hand or discovered from the server —
+            including each model's real context window.
           </p>
         </div>
 
@@ -1733,7 +1857,10 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
             <ul class="ticks ticks--tight">
               <li>Versioned schema, migrations on open (<code>PRAGMA user_version</code>).</li>
               <li>Atomic turn groups — a malformed conversation never reaches the provider.</li>
-              <li><code>HARNY_DEBUG=1</code> writes a full request log — <code>0600</code> in a <code>0700</code> directory, outside your project.</li>
+              <li>
+                <code>HARNY_DEBUG=1</code> writes a full request log — <code>0600</code> in a
+                <code>0700</code> directory, outside your project.
+              </li>
             </ul>
           </div>
         </div>
@@ -1745,24 +1872,25 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
           <p class="sect__idx">12 <span>/</span> INSTALL</p>
           <h2 class="sect__title">Two minutes to<br /><span class="grad">first diff.</span></h2>
           <p class="sect__lede">
-            Install the extension in VS Code or VSCodium, open one folder, add a provider — cloud or a local LLM —
-            and your first run lands in Analyze, as a preview.
+            Install the extension in VS Code or VSCodium, open one folder, add a provider — cloud or a local LLM — and
+            your first run lands in Analyze, as a preview.
           </p>
         </div>
 
         <div class="install">
-          <a
-            class="icard"
-            href="https://open-vsx.org/extension/spltek/harny"
-            target="_blank"
-            rel="noopener"
-          >
+          <a class="icard" href="https://open-vsx.org/extension/spltek/harny" target="_blank" rel="noopener">
             <span class="icard__k">OPEN VSX</span>
             <b>VSCodium · Cursor<br />Windsurf · Theia</b>
             <span class="icard__go"
               >open-vsx.org/extension/spltek/harny
               <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M7 17 17 7M9 7h8v8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                <path
+                  d="M7 17 17 7M9 7h8v8"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                />
               </svg>
             </span>
           </a>
@@ -1777,7 +1905,13 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
             <span class="icard__go"
               >spltek.harny
               <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M7 17 17 7M9 7h8v8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                <path
+                  d="M7 17 17 7M9 7h8v8"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                />
               </svg>
             </span>
           </a>
@@ -1836,9 +1970,9 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
             <p class="pconf__idx">STEP 03 <span>/</span> THREE REAL SETUPS</p>
             <h3 class="pconf__title">The same dialog,<br /><span class="grad">three very different hosts.</span></h3>
             <p class="pconf__lede">
-              A local llama.cpp server with no key, an OpenCode Go gateway that wants a session header,
-              OpenRouter with its own reasoning switch. One form every time: name, base URL, optional key,
-              and how to ask that host for reasoning.
+              A local llama.cpp server with no key, an OpenCode Go gateway that wants a session header, OpenRouter with
+              its own reasoning switch. One form every time: name, base URL, optional key, and how to ask that host for
+              reasoning.
             </p>
           </div>
 
@@ -1921,8 +2055,8 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
                 <span class="provfig__tag">LOCAL</span>
                 <b>llama.cpp / MLX</b>
                 <p>
-                  <b>http://localhost:8090/v1</b> — the key stays empty: the model runs on this machine,
-                  so nothing leaves it.
+                  <b>http://localhost:8090/v1</b> — the key stays empty: the model runs on this machine, so nothing
+                  leaves it.
                 </p>
               </figcaption>
             </figure>
@@ -2005,8 +2139,8 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
                 <span class="provfig__tag">GATEWAY</span>
                 <b>OpenCode Go</b>
                 <p>
-                  <b>https://opencode.ai/zen/go/v1</b> — reasoning as a type (on / off), and a session
-                  header so routing and the prompt cache survive the turn.
+                  <b>https://opencode.ai/zen/go/v1</b> — reasoning as a type (on / off), and a session header so routing
+                  and the prompt cache survive the turn.
                 </p>
               </figcaption>
             </figure>
@@ -2089,16 +2223,16 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
                 <span class="provfig__tag">AGGREGATOR</span>
                 <b>OpenRouter</b>
                 <p>
-                  <b>https://openrouter.ai/api/v1</b> — its own <code>reasoning</code> object, passed through
-                  as declared: one provider, every model behind it.
+                  <b>https://openrouter.ai/api/v1</b> — its own <code>reasoning</code> object, passed through as
+                  declared: one provider, every model behind it.
                 </p>
               </figcaption>
             </figure>
           </div>
 
           <p class="pconf__foot">
-            Keys sit in Harny's data folder, never in the project. <em>Export models configuration</em> writes the
-            whole set to one JSON file — key included — and <em>Import</em> merges it back on another machine.
+            Keys sit in Harny's data folder, never in the project. <em>Export models configuration</em> writes the whole
+            set to one JSON file — key included — and <em>Import</em> merges it back on another machine.
           </p>
         </div>
       </section>
@@ -2109,8 +2243,8 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
           <p class="sect__idx">13 <span>/</span> QUESTIONS</p>
           <h2 class="sect__title">The short answers.<br /><span class="grad">Before you install.</span></h2>
           <p class="sect__lede">
-            Nine questions that come up before the first session: what Harny is, where it runs, which model it
-            drives, and what it writes. Each answer stands on its own — no earlier context needed.
+            Nine questions that come up before the first session: what Harny is, where it runs, which model it drives,
+            and what it writes. Each answer stands on its own — no earlier context needed.
           </p>
         </div>
 
@@ -2119,17 +2253,17 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
             <h3>What is Harny, in one sentence?</h3>
             <p>
               An AI coding agent for <b>VS Code</b> and <b>VSCodium</b>: a chat panel in the Activity Bar that reads
-              your project, edits files, runs commands and keeps one conversation per folder. Free, MIT licensed,
-              and the model it drives is your choice.
+              your project, edits files, runs commands and keeps one conversation per folder. Free, MIT licensed, and
+              the model it drives is your choice.
             </p>
           </article>
 
           <article class="card">
             <h3>Can I use a local LLM as the coding agent?</h3>
             <p>
-              Yes. Harny talks to any <code>OpenAI-compatible endpoint</code>, so a model running on your own
-              machine is a provider like any other: no API key, no account, no per-token bill — and nothing about
-              your code leaves the laptop.
+              Yes. Harny talks to any <code>OpenAI-compatible endpoint</code>, so a model running on your own machine is
+              a provider like any other: no API key, no account, no per-token bill — and nothing about your code leaves
+              the laptop.
             </p>
           </article>
 
@@ -2137,8 +2271,8 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
             <h3>Which local servers does it support?</h3>
             <p>
               Ollama, LM Studio, llama.cpp and MLX, plus anything else serving
-              <code>/v1/chat/completions</code> on localhost. Reasoning is requested per host — a toggle, a type or
-              an object — so a thinking model reasons the way it expects to.
+              <code>/v1/chat/completions</code> on localhost. Reasoning is requested per host — a toggle, a type or an
+              object — so a thinking model reasons the way it expects to.
             </p>
           </article>
 
@@ -2154,52 +2288,52 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
             <h3>Which cloud models can I use?</h3>
             <p>
               OpenAI, Anthropic through its compatible endpoint, OpenRouter and OpenCode Go — or any other gateway.
-              Models are declared by hand or discovered from the server, including each model's real context
-              window.
+              Models are declared by hand or discovered from the server, including each model's real context window.
             </p>
           </article>
 
           <article class="card">
             <h3>Does it write to my files without asking?</h3>
             <p>
-              A new session starts in <b>Analyze</b>, where every file-modifying tool is a dry run: it returns the
-              exact diff and writes nothing. <b>Build</b> is the mode that applies changes, and it is one click
-              away when the previews are ready.
+              A new session starts in <b>Analyze</b>, where every file-modifying tool is a dry run: it returns the exact
+              diff and writes nothing. <b>Build</b> is the mode that applies changes, and it is one click away when the
+              previews are ready.
             </p>
           </article>
 
           <article class="card">
             <h3>Can it look at screenshots and images?</h3>
             <p>
-              With a model that can see, yes: an image the agent <b>Reads</b> reaches the model <em>as pixels</em> —
-              one user message per request, for the current turn only, never stored in the session. A model that
-              declares itself text-only gets the reason and the file's path instead, so nothing is dropped in
-              silence.
+              With a model that can see, yes: an image the agent <b>Reads</b> reaches the model <em>as pixels</em> — one
+              user message per request, for the current turn only, never stored in the session. A model that declares
+              itself text-only gets the reason and the file's path instead, so nothing is dropped in silence.
             </p>
           </article>
 
           <article class="card">
             <h3>Is it actually free?</h3>
             <p>
-              The extension is MIT licensed and costs nothing. With a local model the whole loop is free; with a
-              cloud provider you pay that provider, with your own key, kept in Harny's own data folder.
+              The extension is MIT licensed and costs nothing. With a local model the whole loop is free; with a cloud
+              provider you pay that provider, with your own key, kept in Harny's own data folder.
             </p>
           </article>
 
           <article class="card">
             <h3>Where do my chats and API keys live?</h3>
             <p>
-              Outside the project. Sessions go into a central SQLite database, keys into Harny's configuration —
-              neither is readable by the agent's tools, and deleting a repository never deletes the history.
+              Outside the project. Sessions go into a central SQLite database, keys into Harny's configuration — the
+              agent's tools cannot write either, and deleting a repository never deletes the history. They are files on
+              your disk, not a vault: <code>Read</code> opens them the way it opens anything your account can open, and
+              the key is plaintext in a file written <code>0600</code>.
             </p>
           </article>
 
           <article class="card">
             <h3>How is it different from Copilot or Cursor?</h3>
             <p>
-              No subscription and no fixed model: Harny is a harness, and the model is a setting — local or cloud.
-              It also shows the <em>run</em>, not only the result: every tool call with its input, its output and
-              its diff, before anything is written.
+              No subscription and no fixed model: Harny is a harness, and the model is a setting — local or cloud. It
+              also shows the <em>run</em>, not only the result: every tool call with its input, its output and its diff,
+              before anything is written.
             </p>
           </article>
         </div>
@@ -2213,7 +2347,14 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
           <path
             d="M 1.91 0 H 16.09 Q 18 0 18 1.91 V 12.11 Q 18 14.02 16.09 14.02 H 8.78 L 4.15 17.45 Q 3.44 17.89 3.41 17.02 V 14.02 H 1.91 Q 0 14.02 0 12.11 V 1.91 Q 0 0 1.91 0 Z"
           />
-          <polyline points="20.07,3.49 23.29,6.87 20.07,10.25" fill="none" stroke="currentColor" stroke-width="1.42" stroke-linecap="round" stroke-linejoin="round" />
+          <polyline
+            points="20.07,3.49 23.29,6.87 20.07,10.25"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.42"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
         </svg>
         <div>
           <b class="foot__word">HARNY</b>
@@ -2224,14 +2365,14 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
       <nav class="foot__links" aria-label="Footer">
         <a href="https://github.com/spltek/harny" target="_blank" rel="noopener">GitHub</a>
         <a href="https://open-vsx.org/extension/spltek/harny" target="_blank" rel="noopener">Open VSX</a>
-        <a href="https://marketplace.visualstudio.com/items?itemName=spltek.harny" target="_blank" rel="noopener">Marketplace</a>
+        <a href="https://marketplace.visualstudio.com/items?itemName=spltek.harny" target="_blank" rel="noopener"
+          >Marketplace</a
+        >
         <a href="https://github.com/spltek/harny/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a>
         <a href="https://github.com/spltek/harny/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>
       </nav>
 
-      <div class="foot__sig">
-        <span class="hud__dot"></span> DEVELOPED BY <b>SPLTEK</b>
-      </div>
+      <div class="foot__sig"><span class="hud__dot"></span> DEVELOPED BY <b>SPLTEK</b></div>
 
       <div class="foot__credit">
         <span

@@ -9,6 +9,7 @@
     "src/core/tools/git-format.ts",
     "src/core/tools/git-patch.ts",
     "src/core/tools/git-paths.ts",
+    "src/core/tools/git-redact.ts",
     "src/core/tools/git-tool.ts",
     "src/core/tools/paging.ts"
   ],
@@ -20,8 +21,8 @@
   "concurrency": 4,
   "timeoutMS": 60000,
   "thresholds": {
-    "high": 96.7,
-    "low": 96.5,
-    "break": 96.5
+    "high": 96.8,
+    "low": 96.6,
+    "break": 96.6
   }
 }

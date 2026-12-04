@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -150,6 +150,36 @@ describe("extension activate (smoke)", () => {
     const memento = context.globalState as { update: (key: string, value: unknown) => Promise<void> };
     await memento.update("harny.pendingOpen", value);
   }
+
+  it.skipIf(process.platform === "win32")(
+    "keeps the two files that hold secrets at 0600, and repairs the ones an older version left 0644",
+    async () => {
+      // `sessions.db` is every transcript (a `Read` of a `.env` included) and `config.json` is the API
+      // key in plaintext: `0644`, which is what both get under a usual umask, hands them to every
+      // other account on the machine. Two installs are simulated — a fresh one, and one whose
+      // database was created by a previous version — because only the second catches a fix that
+      // applies the mode at creation and never again.
+      const { activate } = await import("./extension");
+      const dbPath = join(home, "sessions.db");
+      const bits = (p: string): string => (statSync(p).mode & 0o777).toString(8);
+      // A database from an older version, and the WAL on its side.
+      writeFileSync(dbPath, "");
+      chmodSync(dbPath, 0o644);
+      writeFileSync(`${dbPath}-wal`, "");
+      chmodSync(`${dbPath}-wal`, 0o644);
+      // `mkdtemp` hands out `0700`, so the directory case has to start WIDE or the assertion below
+      // would pass on the temp directory's own defaults and prove nothing.
+      chmodSync(home, 0o755);
+
+      const first = makeContext();
+      await activate(first.context as never);
+      expect(bits(dbPath)).toBe("600");
+      expect(bits(`${dbPath}-wal`)).toBe("600");
+      // The directory too: a listing is not a secret, but it is not the other accounts' business.
+      expect(bits(home)).toBe("700");
+      first.dispose(); // closes the DB, so `rmSync` in afterEach is not fighting an open handle
+    },
+  );
 
   it("activates without errors: opens the DB, wires the view provider and returns the sessions manager", async () => {
     const { activate } = await import("./extension");

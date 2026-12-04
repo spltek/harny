@@ -48,7 +48,14 @@ information in plain text, for tools that read text more reliably than they read
   (Parallel on) holds its mode to its last tool result, and its pill wears a padlock instead of the
   chevron — the state is visible, not only explained.
 - Restricted Mode keeps a folder read-only until it is trusted.
-- Session history and keys live outside the project: agent tools cannot read them.
+- A repository owned by another user is refused, not trusted: git's `safe.directory` rule is left in
+  force, and a read never runs the repository's own hooks or fsmonitor binary.
+- Session history and the API key live outside the project, in the extension's data folder — not in
+  your repo, so neither lands in a commit. "Outside the project" is not "unreadable by the agent":
+  `Read` opens absolute paths and `~`, so it can open `config.json` (the key is plaintext) and the
+  session database. The tools cannot WRITE either. Both files are written `0600` (the data folder
+  `0700`; on Windows the bits are advisory and the ACL decides), and `remotes` / `config` mask a URL's
+  password and the value of `extraheader` / `credential.*` — accident control, not a boundary.
 - Nothing is parked on disk twice: there is no attachments/ or downloads/ folder, and deleting,
   emptying or rewinding a session drops its bytes with its rows.
 
@@ -57,7 +64,7 @@ information in plain text, for tools that read text more reliably than they read
 - Parallel sub-agents: one orchestrator splits a task into independent sub-tasks; overlapping
   writers are serialized automatically because every `Delegate` declares its resources.
 - Loop guard: detects reasoning loops, repeated tool calls and repeated answers, then injects a
-  "Nudge" correction aimed at the loop instead of only stopping the run. Four presets, 12 knobs.
+  "Nudge" correction aimed at the loop instead of only stopping the run. Four presets, 13 knobs.
 - Context compaction on long sessions: cut at turn boundaries, keep the recent part verbatim, carry
   the previous summary forward, and mask old tool output as one-line stubs.
 - 14 built-in tools: Read, Write, StrReplace, Edit, Delete, Shell, Grep, Glob, Git, Skill,

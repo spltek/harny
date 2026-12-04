@@ -12,37 +12,48 @@ report.
 
 ## The surface
 
-Six modules, no shell, no passthrough:
+Seven modules, no shell, no passthrough:
 
-| Module          | Lines | Owns                                                                                      |
-| --------------- | ----- | ----------------------------------------------------------------------------------------- |
-| `git-tool.ts`   | 430   | the tool: one `execute`, the sandbox, the error contract, `runArgv`                       |
-| `git-args.ts`   | 671   | validation (typed parameters, path shape, ref shape) and the **exact argv** per operation |
-| `git-format.ts` | 650   | the parsers and the `RENDERERS` table: git's output → a page                              |
-| `git-paths.ts`  | 60    | the two directions of root ↔ workspace translation                                        |
-| `git-patch.ts`  | 37    | rewriting a patch's paths, never its body                                                 |
-| `paging.ts`     | 186   | the page arithmetic, which knows nothing about git                                        |
+| Module          | Lines | Owns                                                                                                                                                                                   |
+| --------------- | ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `git-tool.ts`   | 476   | the tool: one `execute`, the sandbox, the error contract, `runArgv`                                                                                                                    |
+| `git-args.ts`   | 671   | validation (typed parameters, path shape, ref shape) and the **exact argv** per operation                                                                                              |
+| `git-format.ts` | 656   | the parsers and the `RENDERERS` table: git's output → a page                                                                                                                           |
+| `git-redact.ts` | 130   | the one place that decides what a caller may not read back: a URL's userinfo over `http(s)` (by shape, greedy to the last `@`) and a setting's value or its URL-bearing name (by name) |
+| `git-paths.ts`  | 77    | the two directions of root ↔ workspace translation                                                                                                                                     |
+| `git-patch.ts`  | 37    | rewriting a patch's paths, never its body                                                                                                                                              |
+| `paging.ts`     | 186   | the page arithmetic, which knows nothing about git                                                                                                                                     |
 
 **15 operations** (`info`, `status`, `diff`, `log`, `show`, `blame`, `branches`, `tags`, `files`,
 `grep`, `mergeBase`, `object`, `remotes`, `config`, `reflog`) with a fixed argv each. The model
 supplies `rev`, `path`, `pattern` and the page; a value starting with `-` is refused as an option,
 a path that resolves outside the repository is refused with the root it measured.
 
+`Git` is a READ tool, so the redaction is the one place where it lies on purpose — and only about
+credentials. The rule is shape-and-scheme, not a keyword list: an `http(s)` URL's userinfo is masked
+(`https://***@host`, which also covers the token-as-username clone URL) while an `ssh`/`git` one
+keeps its login name, the password class runs to the LAST `@` so a password containing `@` is not
+half published, and a setting is masked by the name of its KEY (`extraheader`, `credential.*`) _and_
+by a URL sitting in that name (`url.https://tok@host/.insteadOf`). Everything else — `user.name=Ada`,
+a path with an `@` in it, an unset key — comes back as it is, because a redactor that eats ordinary
+output is a redactor the model learns to distrust.
+
 ---
 
-## What the tests lock (359 tests, 7 files)
+## What the tests lock (380 tests, 9 files)
 
 | File                        | Tests | Locks                                                                                    |
 | --------------------------- | ----- | ---------------------------------------------------------------------------------------- |
-| `git-tool.test.ts`          | 103   | every operation against a **real repository**: no NUL, no write, stable across two calls |
-| `git-format.test.ts`        | 98    | the parsers row by row: `--stat` columns, ref/status/tag tables, the page footer         |
-| `git-args.test.ts`          | 84    | the argv of every operation, the refusals, `ANSWER_EXIT_CODES`, the sentinel `limit + 1` |
-| `git-tool-failures.test.ts` | 40    | every failure branch through the injected runner, and which parameter it blames          |
+| `git-tool.test.ts`          | 95    | every operation against a **real repository**: no NUL, no write, stable across two calls |
+| `git-format.test.ts`        | 94    | the parsers row by row: `--stat` columns, ref/status/tag tables, the page footer         |
+| `git-args.test.ts`          | 110   | the argv of every operation, the refusals, `ANSWER_EXIT_CODES`, the sentinel `limit + 1` |
+| `git-tool-failures.test.ts` | 44    | every failure branch through the injected runner, and which parameter it blames          |
 | `paging.test.ts`            | 18    | page arithmetic: total, range, next hint, "at least", plural, the budget                 |
-| `git-patch.test.ts`         | 6     | a rewrite that touches headers and not bodies                                            |
+| `git-redact.test.ts`        | 9     | the shapes and the names, and that the fact around a secret survives it                  |
+| `git-patch.test.ts`         | 3     | a rewrite that touches headers and not bodies                                            |
 | `git-paths.test.ts`         | 2     | both directions, on a monorepo layout                                                    |
 
-Five contracts are pinned as **behaviour**, not prose:
+Six contracts are pinned as **behaviour**, not prose:
 
 1. **argv.** One template per operation, asserted as an array — `mergeBase { a, b }` is
    `git merge-base a b`, and no test asserts a description.
@@ -57,13 +68,22 @@ Five contracts are pinned as **behaviour**, not prose:
    from stderr, and never a name git complained about that the caller did not type. Exit codes
    0/1 are answers (`grep` found nothing, `mergeBase --is-ancestor` no), listed in
    `ANSWER_EXIT_CODES`.
+6. **Redaction.** `remotes` and `config` are asserted on both halves at once — the secret is gone
+   **and** the fact around it survives (`https://***@example.com/org/repo.git`,
+   `http…extraheader=[redacted]`, `user.name=Ada`) — because a redactor that eats ordinary settings
+   passes a suite written only from the list of secrets. The name list is short on purpose and says
+   so: it is accident control, not a boundary. The `config` argv carries `-z`, and a test asserts it:
+   a value may contain a **newline**, and with the line-shaped `--list` the continuation of a
+   `extraheader` arrived as a bare line — no `=`, no URL — and was published. NUL records make the
+   boundary git's statement, so the redactor reads `key\nvalue` and never guesses; the page counts
+   records, which is why a two-line value is one setting in the footer and not two.
 
 ---
 
 ## Mutation testing
 
-The six modules are mutated by `tests/mutation/git.conf.json` (vitest runner, `concurrency: 4`,
-`timeoutMS: 60000`). The `Git` tool's own `definition` prose — 164 mutants of English the model
+The seven modules are mutated by `tests/mutation/git.conf.json` (vitest runner, `concurrency: 4`,
+`timeoutMS: 60000`). The `Git` tool's own `definition` prose — 167 mutants of English the model
 reads and no code observes — is excluded with `Stryker disable all` instead of being pinned by a
 schema snapshot; the structural claims that matter are asserted where a rewording cannot break
 them.
@@ -77,15 +97,16 @@ node build/scripts/mutation-gate.mjs git         # fails on a survivor the basel
 
 | File            | Score       | Mutants | Killed | Timeout | Survived | No cov. |
 | --------------- | ----------- | ------- | ------ | ------- | -------- | ------- |
-| **all six**     | **97.02 %** | 1 911   | 1 854  | 13      | 53       | 4       |
-| `git-args.ts`   | 99.86 %     | 739     | 738    | 0       | 1        | 0       |
+| **all seven**   | **97.07 %** | 1 982   | 1 911  | 13      | 54       | 4       |
+| `git-args.ts`   | 99.86 %     | 740     | 739    | 0       | 1        | 0       |
 | `paging.ts`     | 99.07 %     | 107     | 104    | 2       | 1        | 0       |
-| `git-paths.ts`  | 100 %       | 43      | 43     | 0       | 0        | 0       |
-| `git-tool.ts`   | 96.65 %     | 239     | 231    | 0       | 7        | 1       |
-| `git-format.ts` | 94.05 %     | 739     | 684    | 11      | 41       | 3       |
+| `git-paths.ts`  | 100 %       | 44      | 44     | 0       | 0        | 0       |
+| `git-tool.ts`   | 96.79 %     | 249     | 241    | 0       | 7        | 1       |
+| `git-format.ts` | 94.05 %     | 740     | 685    | 11      | 41       | 3       |
+| `git-redact.ts` | 98.28 %     | 58      | 57     | 0       | 1        | 0       |
 | `git-patch.ts`  | 93.18 %     | 44      | 41     | 0       | 3        | 0       |
 
-`git-tool.ts` is scored on 239 of its 403 mutants (164 ignored, see above).
+`git-tool.ts` is scored on 249 of its 416 mutants (167 ignored, see above).
 
 **Timeouts count as detected**, and they are a kind of kill: the shrunk-budget loops
 (`windowed`, `blobRegion`, `pagedBlocks`) mutate into loops that never terminate, so the 60 s
@@ -95,23 +116,26 @@ that is a coin flip.
 
 ### The gate
 
-`thresholds` are a floor, not the contract: `break: 96.5` fails a run that loses a point, which
+`thresholds` are a floor, not the contract: `break: 96.6` fails a run that loses a point, which
 in practice means "a module was refactored and nothing tests it". The real gate is
 `build/scripts/mutation-gate.mjs`, which compares the **survivors** (identity = file + mutator +
 replacement, never a position, so a `git mv` cannot red-light it) against
-`tests/mutation/survivors-baseline.json`. Today: **32 known hole groups, 0 new**.
+`tests/mutation/survivors-baseline.json`. Today: **33 known hole groups, 0 new**.
 
 ---
 
 ## The residue, and why it stays
 
-53 survivors + 4 no-coverage collapse into 32 identities. Each was checked the only way that
+54 survivors + 4 no-coverage collapse into 33 identities. Each was checked the only way that
 settles it: applied to the source, suite run.
 
-**Equivalent — the mutant cannot change the answer (24):**
+**Equivalent — the mutant cannot change the answer (25):**
 
 - `git-patch.ts` 26/28/30 — dropping the `$` anchor. `.+` is greedy to the end of the line and
   every input is one line; `.` does not cross `\n`.
+- `git-redact.ts` 56 — dropping the `$` of the http(s) test. It is applied to the scheme group the
+  URL regex just matched, and that group ends with `://` by construction, so an unanchored match has
+  nothing extra to find.
 - Loop bounds read one past the end (`i <= records.length`, `end <= lines.length`,
   `size >= 1`, `out.length >= max`, `slice.length >= 1`): the extra iteration reads `undefined`,
   which the body skips, or annotates a string of **exactly** `cap` characters — pinning it means

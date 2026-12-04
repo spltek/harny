@@ -664,16 +664,65 @@ describe("RENDERERS — what the model actually reads", () => {
     expect(RENDERERS.remotes("origin\tgit@x:y.git (fetch)\n", ctx({ operation: "remotes" }))).toContain(
       "origin\tgit@x:y.git (fetch)",
     );
-    expect(RENDERERS.config("user.name=Ada\0", ctx({ operation: "config", list: true }))).toContain("user.name=Ada");
+    expect(RENDERERS.config("user.name\nAda\0", ctx({ operation: "config", list: true }))).toContain("user.name=Ada");
     // The count and its UNIT: a `list` answer is many settings, and a footer reading "1 ;" would
     // be a page of an unnamed thing.
-    expect(RENDERERS.config("user.name=Ada\0", ctx({ operation: "config", list: true }))).toContain(
+    expect(RENDERERS.config("user.name\nAda\0", ctx({ operation: "config", list: true }))).toContain(
       "[1 settings; showing 1-1]",
     );
     expect(RENDERERS.config("Ada\n", ctx({ operation: "config", get: "user.name" }))).toBe("Ada");
     // `git config <key>` exits 1 for an unset key: the answer, not a failure — and not "".
     expect(RENDERERS.config("", ctx({ operation: "config", get: "no.such.key" }))).toBe(
       "[not set in this repository's local config]",
+    );
+  });
+
+  it("never renders a credential a repository keeps for itself", () => {
+    // The renderer is the LAST place the text could be masked before it becomes the answer, and the
+    // answer is what leaves the machine (provider + session store). Both halves are checked: the
+    // secret is gone, and the fact around it — host, key, count — is still there to be read.
+    const remotes = RENDERERS.remotes(
+      "origin\thttps://ada:ghp_secret@example.com/org/repo.git (fetch)\n",
+      ctx({ operation: "remotes" }),
+    );
+    expect(remotes).toContain("https://***@example.com/org/repo.git (fetch)");
+    expect(remotes).not.toContain("ghp_secret");
+    const settings = RENDERERS.config(
+      "user.name\nAda\0http.https://example.com/.extraheader\nAUTHORIZATION: basic c2VjcmV0\0credential.helper\n!echo ghp_x\0",
+      ctx({ operation: "config", list: true }),
+    );
+    expect(settings).toContain("user.name=Ada");
+    expect(settings).toContain("http.https://example.com/.extraheader=[redacted]");
+    expect(settings).toContain("credential.helper=[redacted]");
+    // Three settings in, three counted: redacting must not change what the page says is there.
+    expect(settings).toContain("[3 settings; showing 1-3]");
+    expect(settings).not.toContain("c2VjcmV0");
+    expect(settings).not.toContain("ghp_x");
+    // A secret whose VALUE has a newline in it: the whole record is hidden, continuation included.
+    // This is the case the line-shaped `--list` got wrong — the second line arrived as a bare line
+    // and was published. Here the count is still 1, because it was one setting all along.
+    const multiline = RENDERERS.config(
+      "http.https://h/.extraheader\nauth: a\nLEAKPART\0user.name\nAda\0",
+      ctx({ operation: "config", list: true }),
+    );
+    expect(multiline).toContain("http.https://h/.extraheader=[redacted]");
+    expect(multiline).not.toContain("LEAKPART");
+    expect(multiline).toContain("[2 settings; showing 1-2]");
+    // A NON-secret value with a newline keeps its characters, escaped onto the record's own line: the
+    // page arithmetic counts records, so a value that spilled would count as a setting it is not.
+    const spilled = RENDERERS.config("harny.multi\na\nb\0", ctx({ operation: "config", list: true }));
+    expect(spilled).toContain("harny.multi=a\\nb");
+    expect(spilled).toContain("[1 settings; showing 1-1]");
+    // A key with NO value is a setting (git means `true`): the shape is kept, and no `=` is invented.
+    expect(RENDERERS.config("harny.bare\0", ctx({ operation: "config", list: true }))).toContain("harny.bare");
+    expect(RENDERERS.config("harny.bare\0", ctx({ operation: "config", list: true }))).not.toContain("harny.bare=");
+    // `get` on a secret key is redacted the same way, and does NOT become "not set".
+    const one = RENDERERS.config("!echo ghp_x\n", ctx({ operation: "config", get: "credential.helper" }));
+    expect(one).toBe("[redacted]");
+    // Neither `list` nor `get`: the caller has no NAME to test, so the value is shown with its URLs
+    // masked and NOT turned into a redaction — "I have no name" is not "this is a secret".
+    expect(RENDERERS.config("remote.origin.url=https://a:b@h/x\n", ctx({ operation: "config" }))).toBe(
+      "remote.origin.url=https://***@h/x",
     );
   });
 });

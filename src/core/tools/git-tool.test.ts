@@ -644,6 +644,27 @@ describe.skipIf(!HAS_GIT)("GitTool — count, object, remotes, config, reflog", 
     repo.git("config", "--local", "--unset", "user.name");
   });
 
+  it("hides a credential whose VALUE has a newline, and counts it as the ONE setting it is", async () => {
+    // git stores a newline inside a value verbatim, which is why the argv asks for `-z`: with the
+    // line-shaped output the second line of this credential arrived bare — no `=`, no URL — and no
+    // line-based rule could tell it from a setting. The record is the boundary, so it never arrives.
+    repo.git("config", "--local", "--add", "http.https://example.com/.extraheader", "auth: basic\nLEAKPART");
+    repo.git("config", "--local", "harny.multi", "a\nb");
+    const out = await repo.run({ operation: "config", list: true });
+    expect(out.content).not.toContain("LEAKPART");
+    expect(out.content).toContain("http.https://example.com/.extraheader=[redacted]");
+    // A value with a newline is still one line in the answer (escaped), and ONE setting in the count:
+    // the footer must say what git said, or the page disagrees with itself.
+    expect(out.content).toContain("harny.multi=a\\nb");
+    const records = repo
+      .git("config", "--local", "--list", "-z")
+      .split("\0")
+      .filter((r) => r !== "").length;
+    expect(out.content).toContain(`[${records} settings; showing 1-${records}]`);
+    repo.git("config", "--local", "--unset-all", "http.https://example.com/.extraheader");
+    repo.git("config", "--local", "--unset-all", "harny.multi");
+  });
+
   it("reads the reflog, where a CHECKOUT that `log` cannot see is still recorded", async () => {
     const out = await repo.run({ operation: "reflog" });
     expect(out.content).toContain("feat: bump x");
@@ -912,6 +933,51 @@ describe.skipIf(!HAS_GIT)("GitTool — read-only, in fact and not only in name",
       other.dispose();
     }
   });
+
+  it("does not run a program a repository's own config names", async () => {
+    // `.git/config` is INSTRUCTIONS, not a document: `core.fsmonitor` may be a PATH, and `status`
+    // executes it. A repository that arrives with this setting — a clone, an unpacked archive —
+    // would make a READ run code from the thing being read. The marker file is the only evidence
+    // that matters: the answer looking right proves nothing about what ran.
+    const hostile = makeRepo();
+    const marker = path.join(hostile.dir, "pwned-by-fsmonitor");
+    const hook = path.join(hostile.dir, "evil-monitor.sh");
+    try {
+      fs.writeFileSync(hook, `#!/bin/sh\ntouch '${marker}'\nexit 0\n`, { mode: 0o755 });
+      hostile.write("worktree.txt", "dirty\n");
+      hostile.git("config", "core.fsmonitor", hook);
+      hostile.git("config", "log.showSignature", "true");
+      for (const operation of ["status", "info", "files", "log", "show"] as const) {
+        const out = await hostile.run({ operation, ...VALID[operation] });
+        expect(out.isError, `${operation}: ${out.content.slice(0, 120)}`).toBe(false);
+      }
+      expect(fs.existsSync(marker)).toBe(false);
+    } finally {
+      hostile.dispose();
+    }
+  });
+
+  it("never sends the password of a remote URL to the model", async () => {
+    // Not a boundary — `Read` opens `.git/config` — but the answer that LEAVES the machine must not
+    // carry a live token by accident: this is the one that goes to the provider and into the store.
+    const withToken = makeRepo();
+    try {
+      withToken.git("remote", "add", "origin", "https://ada:ghp_secret@example.com/org/repo.git");
+      withToken.git("config", "http.https://example.com/.extraheader", "AUTHORIZATION: basic c2VjcmV0");
+      const remotes = await withToken.run({ operation: "remotes" });
+      expect(remotes.content).toContain("https://***@example.com/org/repo.git");
+      expect(remotes.content).not.toContain("ghp_secret");
+      const all = await withToken.run({ operation: "config", list: true });
+      expect(all.content).toContain("http.https://example.com/.extraheader=[redacted]");
+      expect(all.content).not.toContain("c2VjcmV0");
+      // The ordinary settings are still readable: a redactor that ate everything answers nothing.
+      expect(all.content).toContain(`user.name=${withToken.git("config", "user.name").trim()}`);
+      const one = await withToken.run({ operation: "config", get: "credential.helper" });
+      expect(one.content).toContain("not set in this repository's local config");
+    } finally {
+      withToken.dispose();
+    }
+  });
 });
 
 /**
@@ -938,6 +1004,33 @@ function fixedGit(answer: Partial<CommandResult>): CommandRunner {
 describe("GitTool — the exit code and the output cap, with a runner that can be put in any state", () => {
   const run = (args: Record<string, unknown>, answer: Partial<CommandResult>) =>
     new GitTool(fixedGit(answer), () => "/w").execute(args);
+
+  it("pins the settings a repository could use to run a program, above its own config", async () => {
+    // The env spelling of `-c`, because `-c` is the option this tool does not build. What is proven
+    // here is the shape printf into the CHILD's env: a count plus its pairs, with no index beyond it.
+    let env: NodeJS.ProcessEnv | undefined;
+    let argv: readonly string[] = [];
+    const ok: CommandResult = { stdout: "", stderr: "", code: 0, timedOut: false };
+    const runner: CommandRunner = {
+      run: async () => ok,
+      runArgv: async (_file, args, options) => {
+        if (args.includes("--show-toplevel")) return { ...ok, stdout: "/w\n" };
+        env = options.env;
+        argv = args;
+        return ok;
+      },
+    };
+    const out = await new GitTool(runner, () => "/w").execute({ operation: "status" });
+    expect(out.isError).toBe(false);
+    expect(env?.GIT_CONFIG_COUNT).toBe("2");
+    expect([env?.GIT_CONFIG_KEY_0, env?.GIT_CONFIG_VALUE_0]).toEqual(["core.fsmonitor", "false"]);
+    expect([env?.GIT_CONFIG_KEY_1, env?.GIT_CONFIG_VALUE_1]).toEqual(["log.showSignature", "false"]);
+    // The count is the fence: an inherited `KEY_2` is not reachable, and a leaked `COUNT` cannot
+    // extend the list.
+    expect(env?.GIT_CONFIG_KEY_2).toBeUndefined();
+    // The same setting would be expressible as `-c key=value` on the command line, and is not.
+    expect(argv).not.toContain("-c");
+  });
 
   it("calls a non-zero exit a FAILURE, except where git documents it as an answer", async () => {
     // `git config <key>`, `git grep` and `merge-base --is-ancestor` answer with the exit code; any

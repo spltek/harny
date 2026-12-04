@@ -1,6 +1,6 @@
 import { window, workspace, commands } from "vscode";
 import type { ExtensionContext } from "vscode";
-import { mkdirSync, watch, existsSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, watch, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { Agent } from "./core/agent/agent";
@@ -59,6 +59,43 @@ function singleWorkspaceRoot(): string | undefined {
 }
 
 /**
+ * The storage home holds the two things that must not be readable by another ACCOUNT on the machine:
+ * `config.json` (the API key, in plaintext — see the README) and `sessions.db` (every transcript,
+ * i.e. every tool output the agent has read, a `.env` included).
+ *
+ * The config file takes care of itself (`writeText` with `0o600`), and the directory is what makes the
+ * second one need this: SQLite creates `sessions.db` `0644` under a usual umask, and it derives the
+ * `-wal`/`-shm` from the DATABASE's mode — so the fix is to have the file at `0600` BEFORE the
+ * database is opened (verified: pre-created `0600` → side files `0600`) and to repair an install that
+ * already has them `0644`. Side files are chmod'ed too, because a `0600` database does not retro-fix
+ * files an older version created; they are rewritten by the next checkpoint anyway.
+ *
+ * Best effort, and silent on failure: on Windows the bits are advisory and the ACL decides, a network
+ * home may refuse, and a tool must not fail to start over a permission bit it could not set.
+ * `0o700` on the directory is the same idea one level up: a name is not a secret, but a listing is
+ * not the user's business either.
+ */
+function hardenHome(home: string): void {
+  const best = (path: string, mode: number): void => {
+    try {
+      chmodSync(path, mode);
+    } catch {
+      /* no POSIX modes here (Windows, FAT/exFAT, SMB): the platform's own access control decides */
+    }
+  };
+  best(home, 0o700);
+  // `appendFileSync` creates the file WITHOUT truncating an existing one and applies `mode` only on
+  // creation — the chmod right after is what repairs a database an older version left `0644`.
+  const db = join(home, "sessions.db");
+  try {
+    appendFileSync(db, "", { mode: 0o600 });
+  } catch (e) {
+    debugLog("could not touch the sessions database", e);
+  }
+  for (const path of [db, `${db}-wal`, `${db}-shm`]) best(path, 0o600);
+}
+
+/**
  * Composition root. One agent = one session: the SessionRegistry keeps a
  * dedicated Agent (fresh history + event bus) per open session; a single
  * right-side view shows the sessions list + tabs and routes to the active one.
@@ -74,10 +111,11 @@ export async function activate(context: ExtensionContext) {
     env: process.env,
   });
   try {
-    mkdirSync(resolved.home, { recursive: true });
+    mkdirSync(resolved.home, { recursive: true, mode: 0o700 });
   } catch (e) {
     debugLog("could not create storage home", e);
   }
+  hardenHome(resolved.home);
   infoLog("storage home=", resolved.home);
 
   const fileConfig = new HarnyFileConfigProvider(() => resolved.home, nodeFileSystem);

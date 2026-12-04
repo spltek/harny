@@ -14,6 +14,15 @@ import type {
   ResolvedNamedProvider,
 } from "./types";
 
+/**
+ * Permission bits for the config file, which holds the API key IN PLAINTEXT: no keychain, no
+ * encryption, the value that is sent. A fresh `writeFileSync` gets `0644` under a usual umask, i.e.
+ * every other account on the machine could read the key — so every write asks for `0600` instead
+ * (owner read/write only), including the ones that rewrite a file an older version created `0644`.
+ * On Windows the bits are advisory and the ACL decides; the README says so instead of implying more.
+ */
+const CONFIG_FILE_MODE = 0o600;
+
 /** Validate + normalise a raw `mcpServers` object into the typed shape. */
 function normalizeMcpServers(raw: unknown): Record<string, McpServerConfig> {
   if (!raw || typeof raw !== "object") return {};
@@ -192,14 +201,14 @@ export class HarnyFileConfigProvider implements PartialConfigProvider, ProviderC
         let text = this.fs.readText(path);
         text = setTopLevelString(text, "model", model);
         if (provider) text = setTopLevelString(text, "provider", provider);
-        this.fs.writeText(path, text);
+        this.fs.writeText(path, text, CONFIG_FILE_MODE);
         return true;
       }
       // No config file yet: create a minimal one.
       this.fs.mkdirRecursive(base);
       const entry: Record<string, string> = { model };
       if (provider) entry.provider = provider;
-      this.fs.writeText(join(base, "config.json"), JSON.stringify(entry, null, 2) + "\n");
+      this.fs.writeText(join(base, "config.json"), JSON.stringify(entry, null, 2) + "\n", CONFIG_FILE_MODE);
       return true;
     } catch {
       return false;
@@ -348,7 +357,7 @@ export class HarnyFileConfigProvider implements PartialConfigProvider, ProviderC
       // Preserve the file extension the user already uses (json vs jsonc);
       // fresh installs get config.json.
       this.fs.mkdirRecursive(base);
-      this.fs.writeText(path, JSON.stringify(parsed, null, 2) + "\n");
+      this.fs.writeText(path, JSON.stringify(parsed, null, 2) + "\n", CONFIG_FILE_MODE);
       return true;
     } catch {
       return false;
@@ -392,7 +401,7 @@ export class HarnyFileConfigProvider implements PartialConfigProvider, ProviderC
       if (incoming.provider && providers[incoming.provider]) data.provider = incoming.provider;
       if (isPositiveInt(incoming.maxParallelSubAgents)) data.maxParallelSubAgents = incoming.maxParallelSubAgents;
       this.fs.mkdirRecursive(base);
-      this.fs.writeText(path, JSON.stringify(data, null, 2) + "\n");
+      this.fs.writeText(path, JSON.stringify(data, null, 2) + "\n", CONFIG_FILE_MODE);
       return true;
     } catch {
       return false;
@@ -420,7 +429,7 @@ export class HarnyFileConfigProvider implements PartialConfigProvider, ProviderC
       if (Object.keys(clean).length > 0) parsed.mcpServers = clean;
       else delete parsed.mcpServers;
       this.fs.mkdirRecursive(base);
-      this.fs.writeText(path, JSON.stringify(parsed, null, 2) + "\n");
+      this.fs.writeText(path, JSON.stringify(parsed, null, 2) + "\n", CONFIG_FILE_MODE);
       return true;
     } catch {
       return false;

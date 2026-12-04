@@ -15,6 +15,7 @@ import path from "node:path";
 import { DEFAULT_OBJECT_MODE, DIFF_FORMATS, SHORT_OID, type DiffFormat, type GitOperation } from "./git-args";
 import type { PathMapper } from "./git-paths";
 import { rebasePatch } from "./git-patch";
+import { redactConfigValue, redactRemotes, redactSettings } from "./git-redact";
 import { paged, pagedBlocks, textLines, unitWord, type PageBounds, type PageLabels } from "./paging";
 
 /** Records of a `-z` stream: empty trailing record dropped. */
@@ -638,12 +639,19 @@ export const RENDERERS: Readonly<Record<GitOperation, Renderer>> = {
 
   // A line per remote and per fetch/push URL. Empty output is an ANSWER here: "no remotes" is
   // exactly what a model must not have to guess, because the wrong guess is a false statement.
-  remotes: (raw, ctx) => paged(textLines(raw), "remote entries", ctx),
+  // The URL is masked on the way out: a remote may carry `user:token@`, and a token is not part of
+  // this answer (`git-redact.ts` says which shapes, and why the shape and not the host).
+  remotes: (raw, ctx) => paged(textLines(redactRemotes(raw)), "remote entries", ctx),
 
+  // Same rule for the settings: `extraheader` holds an `Authorization:` line and `credential.*` can
+  // hold a token inside a helper command, so their VALUES never reach the transcript. Redacted per
+  // RECORD (the argv asks git for `-z`, so a value with a newline in it cannot split a secret in two
+  // and get half of it published), and one record is one line, which is what `paged` counts: the
+  // join below is the WHOLE of the page's line arithmetic — one record in, one line counted.
   config: (raw, ctx) =>
     hasFlag(ctx.args, "list")
-      ? paged(textLines(raw), "settings", ctx)
-      : raw.trim() || "[not set in this repository's local config]",
+      ? paged(redactSettings(raw).join("\n"), "settings", ctx)
+      : redactConfigValue(ctx.args.get, raw).trim() || "[not set in this repository's local config]",
 
   // `reflog` is paged by GIT (max-count + offset in git-args), exactly like `log`.
   reflog: (raw, ctx) => windowed(textLines(raw), "reflog entries", ctx),

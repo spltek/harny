@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { nodeFileSystem } from "./file-system";
@@ -52,4 +52,35 @@ describe("nodeFileSystem", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it.skipIf(process.platform === "win32")(
+    "applies a requested mode — including to a file an older version left open",
+    () => {
+      // The config file holds the API key in plaintext: `0644` (what a fresh file gets under a usual
+      // umask) hands it to every other account. Three cases, and the third is the one an upgrade
+      // meets: the file already exists with the WRONG bits, and a save must repair it.
+      const dir = mkdtempSync(join(tmpdir(), "harny-fs-"));
+      const bits = (p: string): string => (statSync(p).mode & 0o777).toString(8);
+      try {
+        const fresh = join(dir, "fresh.json");
+        nodeFileSystem.writeText(fresh, "{}\n", 0o600);
+        expect(bits(fresh)).toBe("600");
+        // No mode asked for: the platform default, untouched by this API.
+        const plain = join(dir, "plain.json");
+        nodeFileSystem.writeText(plain, "{}\n");
+        expect(bits(plain)).toBe((0o666 & ~process.umask()).toString(8));
+        // The upgrade: 0644 on disk, then a save WITH the mode asked for.
+        const old = join(dir, "old.json");
+        writeFileSync(old, "{}\n");
+        chmodSync(old, 0o644);
+        nodeFileSystem.writeText(old, '{"apiKey":"sk-x"}\n', 0o600);
+        expect(bits(old)).toBe("600");
+        // The content is the new one, and the atomic write left no temp behind.
+        expect(nodeFileSystem.readText(old)).toContain("sk-x");
+        expect(readdirSync(dir).filter((n) => n.includes(".tmp-"))).toEqual([]);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 });

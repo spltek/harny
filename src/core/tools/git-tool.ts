@@ -138,6 +138,32 @@ const REDIRECTS = [
 ];
 
 /**
+ * Settings this tool PINS OFF, in the environment spelling of `-c key=value` — which has the highest
+ * precedence, above the repository's own `.git/config`.
+ *
+ * That precedence is the whole point. `.git/config` is not a document like `README.md`: it is
+ * INSTRUCTIONS, and a repository arrives with one already written — from a clone, or from an
+ * archive somebody unpacked into the workspace. Two of git's settings name a PROGRAM, and both are
+ * reachable by a command this tool calls to READ:
+ *
+ * - `core.fsmonitor` may be a PATH rather than a boolean, and `git status` (our `status`, `info` and
+ *   `files`) executes it — a read would run code from the repository it is reading.
+ * - `log.showSignature` is the `--show-signature` default, and it makes `git log`/`git show` run
+ *   `gpg.program`.
+ *
+ * `--no-ext-diff` and `--no-textconv` already close the diff side, and `-c` is the option this tool
+ * refuses to build — the env form is the same setting without a command line. The list is short
+ * because the command set is FIXED: it does not have to grow with an arbitrary argv, which is
+ * exactly what went wrong when Analyze tried to keep a shell and a denylist of writing flags.
+ * `false` also keeps the built-in monitor daemon from being started, which a tool that reads a
+ * repository once per call has no use for.
+ */
+const PINNED_CONFIG: ReadonlyArray<readonly [string, string]> = [
+  ["core.fsmonitor", "false"],
+  ["log.showSignature", "false"],
+];
+
+/**
  * A deterministic, non-interactive environment, so the same call gives the same answer:
  * no pager (it would block the child until the timeout and return nothing), no credential or
  * terminal prompt (a prompt hangs silently), and no OPTIONAL LOCKS — `git status` otherwise
@@ -146,6 +172,14 @@ const REDIRECTS = [
 function gitEnvironment(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const key of REDIRECTS) delete env[key];
+  // The environment spelling of `-c`: a COUNT plus one key/value pair per index. The count is SET, so
+  // an inherited `GIT_CONFIG_KEY_9` cannot be reached and an inherited `GIT_CONFIG_COUNT` cannot
+  // raise the list above what is written here.
+  env.GIT_CONFIG_COUNT = String(PINNED_CONFIG.length);
+  PINNED_CONFIG.forEach(([key, value], i) => {
+    env[`GIT_CONFIG_KEY_${i}`] = key;
+    env[`GIT_CONFIG_VALUE_${i}`] = value;
+  });
   env.GIT_PAGER = "cat";
   env.GIT_TERMINAL_PROMPT = "0";
   env.GIT_OPTIONAL_LOCKS = "0";
@@ -211,8 +245,11 @@ export class GitTool implements Tool {
       "- `grep` — search the CONTENT of the files at a revision (`rev`, default HEAD) for `pattern`." +
       "\n- `object` — one object: `mode: 'type'` (commit/tree/blob), `'size'` (bytes) or `'pretty'` " +
       "(its content), for `rev` or `<rev>:<path>`." +
-      '\n- `remotes` — the configured remotes and their URLs ("none" is a legitimate answer).' +
-      "\n- `config` — this repository's LOCAL settings: `list: true` for all, `get: 'user.name'` for one." +
+      '\n- `remotes` — the configured remotes and their URLs ("none" is a legitimate answer); a\n' +
+      "  password inside a URL comes back as `***`.\n" +
+      "- `config` — this repository's LOCAL settings: `list: true` for all, `get: 'user.name'` for one.\n" +
+      "  The VALUE of a setting that holds a credential (`extraheader`, `credential.*`) is `[redacted]`: " +
+      "the key is there, the secret is not sent." +
       "\n- `reflog` — what the refs DID (`HEAD@{3}` selectors included): a reset or an amend is " +
       "invisible to `log` and visible here.",
     parameters: {
