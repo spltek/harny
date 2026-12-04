@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.2] - 2026-12-04
+
 ### Security
 
 - **`hardenHome` no longer re-permissions a folder that is not Harny's.** 2.3.1 set the data folder to `0700` unconditionally, which is right for the folder the extension owns (its own `globalStorage`, created `0755` by VS Code) and wrong for one the user points `HARNY_HOME` at: that may be a shared directory, or one already used for something else, and `chmod 0700` on it is a change a tool cannot justify or undo for whoever else was using it. The mode is now applied only when the folder is ours — `resolveHome` returns **`source` (`default` / `env`)** and activation adds the one case that is also ours, a folder this launch had to create. The two files inside are `0600` either way: tightening OUR files and re-permissioning THEIR directory are different claims. Pinned by `home.test.ts` (`source` per path, and a blank `HARNY_HOME` treated as absent) and by an `extension.test.ts` case that boots the real composition root against a `0755` `HARNY_HOME` and asserts the folder is **still** `0755` while `sessions.db` inside it is `0600` — the assertion that fails if the old unconditional chmod comes back.
@@ -14,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **The suite stopped depending on the account it runs as.** `scratch.test.ts` proved that a scratch write costs an ADDRESS and never the answer, and one of its four cases did it with `chmod 0500` on a directory: as UID 0 that mode refuses nothing (CAP_DAC_OVERRIDE), the write succeeds, and the assertion fails — red on every machine that runs the suite in a container, and green everywhere else, with no code changed. This is the second finding of the same shape in one release, so it is named as a rule rather than patched: **a test may not depend on a permission model it does not control.** The `0500` case is now its own test behind `MODE_CANNOT_DENY` (`win32`, where the bits are advisory, or `getuid() === 0`), the three portable cases (an undefined root, an empty buffer, a FILE where a directory would have to be — ENOTDIR) stay unskipped, and the same `catch` is still exercised everywhere. Fixing it exposed a bug the failure was hiding: the restore to `0700` sat **after** the assertion, so a failure left the directory `0500`, the `afterEach` could not remove it either, and the cleanup error buried the one that mattered — it is a `finally` now.
-  `git-tool.test.ts` asserted `GIT_CONFIG_KEY_2` was `undefined` in the child environment — true only on a machine that exports no such pair. An external review of 2.3.1 ran the file where a corporate proxy sets `GIT_CONFIG_COUNT=3` with its own `KEY_2` (`url.https://github.com/.insteadOf`), and it failed with no code changed: the test was reading the reviewer's environment, not the tool's behaviour. The assertion was the small half. The tool spread `process.env` and left the inherited `KEY_n`/`VALUE_n` in the child env — unreachable, since the count is the fence, but indistinguishable from a leak to whoever reads that env later — and `GIT_CONFIG_PARAMETERS`, the other spelling of `-c` and the one git puts in the environment of hooks, was not cleared at all. `gitEnvironment()` now **deletes** every inherited `GIT_CONFIG_COUNT` / `KEY_n` / `VALUE_n` before writing its own two pairs — with an anchor, so `MY_GIT_CONFIG_KEY_0` belongs to the user and stays — and leaves `GIT_CONFIG_NOSYSTEM` / `_GLOBAL` / `_SYSTEM` untouched because they say WHERE config is read from. (`GIT_CONFIG_PARAMETERS`, the third spelling of `-c`, was already stripped as a redirect.) The test now installs the hostile environment itself (count 3, a `KEY_2` naming a `core.fsmonitor` program, a `PARAMETERS` entry, a `NOSYSTEM` flag, a lookalike variable that must survive) and asserts the child env comes out as exactly two pairs; a second, real-repository test carries the same inherited pair naming a script and proves with a marker file that the fence is not cosmetic.
+- **A test that depended on the reviewer's shell, and the env leak behind it.** `git-tool.test.ts` asserted `GIT_CONFIG_KEY_2` was `undefined` in the child environment — true only on a machine that exports no such pair. An external review of 2.3.1 ran the file where a corporate proxy sets `GIT_CONFIG_COUNT=3` with its own `KEY_2` (`url.https://github.com/.insteadOf`), and it failed with no code changed: the test was reading the reviewer's environment, not the tool's behaviour. The assertion was the small half. The tool spread `process.env` and left the inherited `KEY_n`/`VALUE_n` in the child env — unreachable, since the count is the fence, but indistinguishable from a leak to whoever reads that env later — and `GIT_CONFIG_PARAMETERS`, the other spelling of `-c` and the one git puts in the environment of hooks, was not cleared at all. `gitEnvironment()` now **deletes** every inherited `GIT_CONFIG_COUNT` / `KEY_n` / `VALUE_n` before writing its own two pairs — with an anchor, so `MY_GIT_CONFIG_KEY_0` belongs to the user and stays — and leaves `GIT_CONFIG_NOSYSTEM` / `_GLOBAL` / `_SYSTEM` untouched because they say WHERE config is read from. (`GIT_CONFIG_PARAMETERS`, the third spelling of `-c`, was already stripped as a redirect.) The test now installs the hostile environment itself (count 3, a `KEY_2` naming a `core.fsmonitor` program, a `PARAMETERS` entry, a `NOSYSTEM` flag, a lookalike variable that must survive) and asserts the child env comes out as exactly two pairs; a second, real-repository test carries the same inherited pair naming a script and proves with a marker file that the fence is not cosmetic.
 
 ### Changed
 
@@ -27,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The gate now runs the suite under a hostile environment and as root.** Both findings of the 2.3.1 review that the suite should have caught itself were environmental: a proxy's `GIT_CONFIG_COUNT=3`, and an account that permissions cannot stop. Neither was in `test-matrix.yml`, so "green" meant "green on a runner with a clean shell, as a normal user". The matrix's `test` job gained two Linux steps: `git-tool.test.ts` re-run with that hostile `GIT_CONFIG_COUNT` / `KEY_2` / `VALUE_2` exported above it, and the whole suite re-run under `sudo` as UID 0 — last on purpose, since what a root run leaves in the tree is owned by root and nothing after it could write. The class of bug that arrives as "it fails only on my machine" is now a class that fails here first. It went into the existing job rather than a new one because a second job would be a second definition of the suite, which is exactly what `workflows.test.ts` exists to forbid — and the guard said so before the review did.
 
 - **`SECURITY.md`.** There was no way to report a hole privately and no statement of what a hole IS here; the repository now has both. It lists what counts as a vulnerability — a broken row of the guarantees table (a **false claim is a report**, since the whole posture is "stated, not implied"), a credential that survives the redaction, code executed during a read, permissions an upgrade should have repaired, a repository of another user trusted, a webview route driven from rendered content — and what does not: Harny is not a sandbox, prompt injection from repository content is documented behaviour and Analyze is not a defence against it, and nothing that needs an attacker who already has your account. Reporting is the repository's private GitHub advisory link, and the response promise is honest about being one maintainer: no SLA, an acknowledgement, a patch release with a CHANGELOG entry and credit.
+
+- **The version the release publishes is now checked against the changelog, because cutting 2.3.2 is how I found out nobody was.** `package.json`'s `version` is what stamps the `.vsix`, names the tag and feeds two registries while `CHANGELOG.md` is where the notes come from, and nothing compared them: a forgotten bump publishes one version's code under another version's notes, and the only symptom arrives after publishing. Auditing the file by hand for this release turned up three real defects — two sections with no link reference at all (`0.9.6`, `0.7.0`, which render as literal brackets in the release body) and a `[0.7.0]` compare link pointing at `v0.6.9`, a tag that has never existed — all invisible where they are written. `release-version.test.ts` now asserts that `package.json`'s version is the changelog's **newest** released section (and that the dates run backwards from it), that `[Unreleased]` is present and empty after a cut, and that sections and link references are one-to-one in both directions. The three defects are fixed in the same commit: that is what "the docs agree" has to mean if it is worth asserting.
 
 ## [2.3.1] - 2026-12-04
 
@@ -2160,7 +2164,8 @@ Completions protocol.
 - **Diagnostics**: per-turn lines in _Output > Harny_, an optional request log
   (`HARNY_DEBUG=1`), per-turn metrics badges and real context accounting.
 
-[Unreleased]: https://github.com/spltek/harny/compare/v2.3.1...HEAD
+[Unreleased]: https://github.com/spltek/harny/compare/v2.3.2...HEAD
+[2.3.2]: https://github.com/spltek/harny/compare/v2.3.1...v2.3.2
 [2.3.1]: https://github.com/spltek/harny/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/spltek/harny/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/spltek/harny/compare/v2.1.0...v2.2.0
@@ -2180,6 +2185,7 @@ Completions protocol.
 [1.0.0]: https://github.com/spltek/harny/compare/v0.9.8...v1.0.0
 [0.9.8]: https://github.com/spltek/harny/compare/v0.9.7...v0.9.8
 [0.9.7]: https://github.com/spltek/harny/compare/v0.9.6...v0.9.7
+[0.9.6]: https://github.com/spltek/harny/compare/v0.9.5...v0.9.6
 [0.9.5]: https://github.com/spltek/harny/compare/v0.9.4...v0.9.5
 [0.9.4]: https://github.com/spltek/harny/compare/v0.9.3...v0.9.4
 [0.9.3]: https://github.com/spltek/harny/compare/v0.9.2...v0.9.3
@@ -2190,6 +2196,7 @@ Completions protocol.
 [0.8.1]: https://github.com/spltek/harny/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/spltek/harny/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/spltek/harny/compare/v0.7.0...v0.7.1
+[0.7.0]: https://github.com/spltek/harny/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/spltek/harny/compare/v0.5.3...v0.6.0
 [0.5.3]: https://github.com/spltek/harny/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/spltek/harny/compare/v0.5.1...v0.5.2
