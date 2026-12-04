@@ -152,6 +152,31 @@ describe("extension activate (smoke)", () => {
   }
 
   it.skipIf(process.platform === "win32")(
+    "leaves a HARNY_HOME folder the user already had at its own mode, and still tightens the files inside",
+    async () => {
+      // A directory the user pointed `HARNY_HOME` at and whose mode is therefore theirs: `0755` here,
+      // the usual umask. Harny writes its two files `0600` inside it, but re-permissioning the FOLDER is
+      // a different claim — it may be shared, or already used for other things, and `chmod 0700` on
+      // `$HOME/Documents` is not something a tool gets to do and then explain.
+      const { activate } = await import("./extension");
+      const chosen = mkdtempSync(join(tmpdir(), "harny-home-"));
+      const bits = (p: string): string => (statSync(p).mode & 0o777).toString(8);
+      chmodSync(chosen, 0o755);
+      process.env.HARNY_HOME = chosen;
+      const run = makeContext();
+      try {
+        await activate(run.context as never);
+        expect(bits(chosen)).toBe("755");
+        expect(bits(join(chosen, "sessions.db"))).toBe("600");
+      } finally {
+        run.dispose();
+        delete process.env.HARNY_HOME;
+        rmSync(chosen, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "keeps the two files that hold secrets at 0600, and repairs the ones an older version left 0644",
     async () => {
       // `sessions.db` is every transcript (a `Read` of a `.env` included) and `config.json` is the API

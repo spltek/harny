@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **`hardenHome` no longer re-permissions a folder that is not Harny's.** 2.3.1 set the data folder to `0700` unconditionally, which is right for the folder the extension owns (its own `globalStorage`, created `0755` by VS Code) and wrong for one the user points `HARNY_HOME` at: that may be a shared directory, or one already used for something else, and `chmod 0700` on it is a change a tool cannot justify or undo for whoever else was using it. The mode is now applied only when the folder is ours — `resolveHome` returns **`source` (`default` / `env`)** and activation adds the one case that is also ours, a folder this launch had to create. The two files inside are `0600` either way: tightening OUR files and re-permissioning THEIR directory are different claims. Pinned by `home.test.ts` (`source` per path, and a blank `HARNY_HOME` treated as absent) and by an `extension.test.ts` case that boots the real composition root against a `0755` `HARNY_HOME` and asserts the folder is **still** `0755` while `sessions.db` inside it is `0600` — the assertion that fails if the old unconditional chmod comes back.
+
+### Changed
+
+- **The guarantees table no longer says something the code contradicts.** Its first row read "The agent cannot write, delete or move a file" / "Analyze has no shell and no write tool at all", while the same document describes Analyze running `Write`, `StrReplace`, `Edit` and `Delete` as validated diffs and Build writing for real. The row now says what is true and keeps the promise one sentence wide — "**In Analyze** nothing on disk is written, deleted or moved, and no shell runs" — and points at the table under [Analyze & Build](#analyze--build) for the full list instead of restating half of it (a read-only `Git` does run there, which the old row had no way to say). The block also **moved**: from `### Configuration reference`, below the README's own "everything below this line is implementation detail" marker, up to `### What is guaranteed, and what is not` in **How it works**, next to the mode selector it is about; the Configuration reference's closing sandbox paragraph moved with it, the plaintext-key section keeps a link to it, and the intro of _Why Harny_ now opens with it ("It is not a sandbox, and it says so") instead of leaving the security posture to whoever scrolls 500 lines. The `0700` claim is also corrected where it was restated: `docs/llms.txt` says the folder is tightened when it is the one Harny created, and the site FAQ no longer says the agent's tools "cannot write" either.
+
+### Added
+
+- **`SECURITY.md`.** There was no way to report a hole privately and no statement of what a hole IS here; the repository now has both. It lists what counts as a vulnerability — a broken row of the guarantees table (a **false claim is a report**, since the whole posture is "stated, not implied"), a credential that survives the redaction, code executed during a read, permissions an upgrade should have repaired, a repository of another user trusted, a webview route driven from rendered content — and what does not: Harny is not a sandbox, prompt injection from repository content is documented behaviour and Analyze is not a defence against it, and nothing that needs an attacker who already has your account. Reporting is the repository's private GitHub advisory link, and the response promise is honest about being one maintainer: no SLA, an acknowledgement, a patch release with a CHANGELOG entry and credit.
+
 ## [2.3.1] - 2026-12-04
 
 ### Security

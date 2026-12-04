@@ -53,8 +53,10 @@ information in plain text, for tools that read text more reliably than they read
 - Session history and the API key live outside the project, in the extension's data folder — not in
   your repo, so neither lands in a commit. "Outside the project" is not "unreadable by the agent":
   `Read` opens absolute paths and `~`, so it can open `config.json` (the key is plaintext) and the
-  session database. The tools cannot WRITE either. Both files are written `0600` (the data folder
-  `0700`; on Windows the bits are advisory and the ACL decides), and `remotes` / `config` mask a URL's
+  session database. The tools cannot WRITE either. Both files are written `0600`, and so are the
+  database's `-wal`/`-shm`; the data folder is `0700` when it is the one Harny created (its own
+  globalStorage, or a `HARNY_HOME` that did not exist yet — a folder you already had keeps the mode you
+  gave it), and on Windows the bits are advisory and the ACL decides. `remotes` / `config` mask a URL's
   password and the value of `extraheader` / `credential.*` — accident control, not a boundary.
 - Nothing is parked on disk twice: there is no attachments/ or downloads/ folder, and deleting,
   emptying or rewinding a session drops its bytes with its rows.

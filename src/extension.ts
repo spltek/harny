@@ -70,12 +70,19 @@ function singleWorkspaceRoot(): string | undefined {
  * already has them `0644`. Side files are chmod'ed too, because a `0600` database does not retro-fix
  * files an older version created; they are rewritten by the next checkpoint anyway.
  *
+ * `dirMode` is passed only when the FOLDER is ours: the extension's own globalStorage (the host
+ * creates it `0755`) or one this launch just created. A `HARNY_HOME` the user pointed at may be a
+ * shared folder, or one they already use for other things: its mode is left exactly as they set it,
+ * because tightening the two of OUR files inside it and re-permissioning THEIR directory are
+ * different claims — a tool that silently chmods `$HOME/Documents` cannot undo it for whoever else
+ * was using it.
+ *
  * Best effort, and silent on failure: on Windows the bits are advisory and the ACL decides, a network
  * home may refuse, and a tool must not fail to start over a permission bit it could not set.
  * `0o700` on the directory is the same idea one level up: a name is not a secret, but a listing is
  * not the user's business either.
  */
-function hardenHome(home: string): void {
+function hardenHome(home: string, dirMode?: number): void {
   const best = (path: string, mode: number): void => {
     try {
       chmodSync(path, mode);
@@ -83,7 +90,7 @@ function hardenHome(home: string): void {
       /* no POSIX modes here (Windows, FAT/exFAT, SMB): the platform's own access control decides */
     }
   };
-  best(home, 0o700);
+  if (dirMode !== undefined) best(home, dirMode);
   // `appendFileSync` creates the file WITHOUT truncating an existing one and applies `mode` only on
   // creation — the chmod right after is what repairs a database an older version left `0644`.
   const db = join(home, "sessions.db");
@@ -110,12 +117,16 @@ export async function activate(context: ExtensionContext) {
     globalStorageFsPath: context.globalStorageUri.fsPath,
     env: process.env,
   });
+  // Whether the folder existed BEFORE we touch it decides who may set its mode: one we are about to
+  // create is ours (`mkdirSync` already asks for `0700`), while one the user pointed `HARNY_HOME` at
+  // AND that was already there is theirs — its permissions are left exactly as found.
+  const homeExisted = existsSync(resolved.home);
   try {
     mkdirSync(resolved.home, { recursive: true, mode: 0o700 });
   } catch (e) {
     debugLog("could not create storage home", e);
   }
-  hardenHome(resolved.home);
+  hardenHome(resolved.home, resolved.source === "default" || !homeExisted ? 0o700 : undefined);
   infoLog("storage home=", resolved.home);
 
   const fileConfig = new HarnyFileConfigProvider(() => resolved.home, nodeFileSystem);

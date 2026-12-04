@@ -197,7 +197,7 @@
             "name": "Where do my chats and API keys live?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Outside the project. Sessions go into a central SQLite database and keys into Harny's configuration; the agent's tools cannot write either, and deleting a repository never deletes the history. They are files on your disk, not a vault: Read can open them the way it opens anything your account can open, and the key sits in that file as plaintext."
+              "text": "Outside the project. Sessions go into a central SQLite database and keys into Harny's configuration; in Analyze nothing is written at all (the file tools return a diff), and in Build they write where you point them, so deleting a repository never deletes the history. They are files on your disk, not a vault: Read can open them the way it opens anything your account can open, and the key sits in that file as plaintext."
             }
           },
           {
@@ -2321,10 +2321,11 @@
           <article class="card">
             <h3>Where do my chats and API keys live?</h3>
             <p>
-              Outside the project. Sessions go into a central SQLite database, keys into Harny's configuration — the
-              agent's tools cannot write either, and deleting a repository never deletes the history. They are files on
-              your disk, not a vault: <code>Read</code> opens them the way it opens anything your account can open, and
-              the key is plaintext in a file written <code>0600</code>.
+              Outside the project. Sessions go into a central SQLite database, keys into Harny's configuration — Harny
+              owns both files, <strong>in Analyze the agent's tools write nothing at all</strong> (they return a diff),
+              and in Build they write where you point them; deleting a repository never deletes the history. They are
+              files on your disk, not a vault: <code>Read</code> opens them the way it opens anything your account can
+              open, and the key is plaintext in a file written <code>0600</code>.
             </p>
           </article>
 

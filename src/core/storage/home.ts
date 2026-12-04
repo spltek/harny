@@ -3,6 +3,13 @@ export const HARNY_HOME_ENV = "HARNY_HOME";
 interface ResolvedHome {
   /** Base directory for extension data (env override or VS Code globalStorage). */
   home: string;
+  /**
+   * WHOSE folder it is. `default` is the extension's own globalStorage, created by the host on our
+   * behalf: its mode is ours to set. `env` is a folder the user pointed `HARNY_HOME` at, which may
+   * be shared, may already hold other things, and whose permissions are then their business — see
+   * `hardenHome` in `extension.ts`.
+   */
+  source: "default" | "env";
 }
 
 interface ResolveHomeOptions {
@@ -33,6 +40,5 @@ interface ResolveHomeOptions {
  */
 export function resolveHome(opts: ResolveHomeOptions): ResolvedHome {
   const envOverride = opts.env?.[HARNY_HOME_ENV]?.trim();
-  const home = envOverride || opts.globalStorageFsPath;
-  return { home };
+  return envOverride ? { home: envOverride, source: "env" } : { home: opts.globalStorageFsPath, source: "default" };
 }
