@@ -41,6 +41,10 @@ information in plain text, for tools that read text more reliably than they read
   through it, and the next writing flag is a matter of time). Inspection is Read, Grep, Glob and the
   read-only `Git` tool: a fixed argv, no shell, optional locks disabled, and no commit, checkout,
   stage, fetch or hook.
+- WebSearch and WebFetch stay available in Analyze, and they are the one place bytes reach the disk:
+  a fetched body that is not text (PDF, image, archive) is saved to `<os.tmpdir()>/harny-<uid>/`
+  (`0700`, file `0600`), never into the workspace and never into the data folder — those bytes exist
+  nowhere else, so the answer has to be a path.
 - Each tool declares how it keeps that promise; a tool that declares nothing is refused, which is
   why an MCP server's own readOnlyHint counts only if you marked that server trusted.
 - Build is the mode that applies changes; the host asks once when previews are ready.

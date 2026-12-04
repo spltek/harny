@@ -957,6 +957,42 @@ describe.skipIf(!HAS_GIT)("GitTool — read-only, in fact and not only in name",
     }
   });
 
+  it("does not run a program an INHERITED GIT_CONFIG_KEY_n names", async () => {
+    // The same program as the test above, reached through the ENVIRONMENT instead of `.git/config`: a
+    // parent that exports `GIT_CONFIG_COUNT=3` and a third pair naming the hook, which is exactly what
+    // a proxy in the wild does for its own benefit. If the tool APPENDED its two pairs to an inherited
+    // count, index 2 would be read (the last value wins) and `status` would execute it. Scrubbing the
+    // pairs and setting the count both have to hold; the marker is the only evidence that matters.
+    const hostile = makeRepo();
+    const marker = path.join(hostile.dir, "pwned-by-inherited-key");
+    const hook = path.join(hostile.dir, "evil-inherited.sh");
+    const saved = {
+      count: process.env.GIT_CONFIG_COUNT,
+      key: process.env.GIT_CONFIG_KEY_2,
+      value: process.env.GIT_CONFIG_VALUE_2,
+    };
+    try {
+      fs.writeFileSync(hook, `#!/bin/sh\ntouch '${marker}'\nexit 0\n`, { mode: 0o755 });
+      hostile.write("worktree.txt", "dirty\n");
+      process.env.GIT_CONFIG_COUNT = "3";
+      process.env.GIT_CONFIG_KEY_2 = "core.fsmonitor";
+      process.env.GIT_CONFIG_VALUE_2 = hook;
+      const out = await hostile.run({ operation: "status" });
+      expect(out.isError, out.content.slice(0, 120)).toBe(false);
+      expect(fs.existsSync(marker)).toBe(false);
+    } finally {
+      for (const [name, value] of Object.entries({
+        GIT_CONFIG_COUNT: saved.count,
+        GIT_CONFIG_KEY_2: saved.key,
+        GIT_CONFIG_VALUE_2: saved.value,
+      })) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+      hostile.dispose();
+    }
+  });
+
   it("never sends the password of a remote URL to the model", async () => {
     // Not a boundary — `Read` opens `.git/config` — but the answer that LEAVES the machine must not
     // carry a live token by accident: this is the one that goes to the provider and into the store.
@@ -1020,16 +1056,58 @@ describe("GitTool — the exit code and the output cap, with a runner that can b
         return ok;
       },
     };
-    const out = await new GitTool(runner, () => "/w").execute({ operation: "status" });
-    expect(out.isError).toBe(false);
-    expect(env?.GIT_CONFIG_COUNT).toBe("2");
-    expect([env?.GIT_CONFIG_KEY_0, env?.GIT_CONFIG_VALUE_0]).toEqual(["core.fsmonitor", "false"]);
-    expect([env?.GIT_CONFIG_KEY_1, env?.GIT_CONFIG_VALUE_1]).toEqual(["log.showSignature", "false"]);
-    // The count is the fence: an inherited `KEY_2` is not reachable, and a leaked `COUNT` cannot
-    // extend the list.
-    expect(env?.GIT_CONFIG_KEY_2).toBeUndefined();
-    // The same setting would be expressible as `-c key=value` on the command line, and is not.
-    expect(argv).not.toContain("-c");
+    // A parent that already speaks this protocol, HOSTILE ON PURPOSE. Measured in the external review
+    // of 2.3.1: a corporate proxy exports `GIT_CONFIG_COUNT=3` with its own `KEY_2`
+    // (`url.https://github.com/.insteadOf`), and the old assertion below failed on that machine with
+    // no code changed. A test must not depend on what the shell happens to export.
+    const saved = {
+      count: process.env.GIT_CONFIG_COUNT,
+      key: process.env.GIT_CONFIG_KEY_2,
+      value: process.env.GIT_CONFIG_VALUE_2,
+      parameters: process.env.GIT_CONFIG_PARAMETERS,
+      nosystem: process.env.GIT_CONFIG_NOSYSTEM,
+      lookalike: process.env.MY_GIT_CONFIG_KEY_0,
+    };
+    process.env.GIT_CONFIG_COUNT = "3";
+    process.env.GIT_CONFIG_KEY_2 = "core.fsmonitor";
+    process.env.GIT_CONFIG_VALUE_2 = "/nonexistent/beyond-the-count";
+    process.env.GIT_CONFIG_PARAMETERS = "'log.showSignature'='true'";
+    process.env.GIT_CONFIG_NOSYSTEM = "1";
+    // A variable that merely ENDS in the words above and is somebody else's: the `^` in the pattern is
+    // what says so, and dropping it would quietly delete the user's own setting.
+    process.env.MY_GIT_CONFIG_KEY_0 = "not-git's-business";
+    try {
+      const out = await new GitTool(runner, () => "/w").execute({ operation: "status" });
+      expect(out.isError).toBe(false);
+      expect(env?.GIT_CONFIG_COUNT).toBe("2");
+      expect([env?.GIT_CONFIG_KEY_0, env?.GIT_CONFIG_VALUE_0]).toEqual(["core.fsmonitor", "false"]);
+      expect([env?.GIT_CONFIG_KEY_1, env?.GIT_CONFIG_VALUE_1]).toEqual(["log.showSignature", "false"]);
+      // Inherited pairs are GONE, not merely beyond the count: dead-but-present is indistinguishable
+      // from a leak to whoever reads the child env later, and the count is set to what we wrote, so an
+      // inherited `COUNT` cannot raise the list either. `GIT_CONFIG_PARAMETERS` is the other spelling
+      // of `-c` and goes with them.
+      expect(env?.GIT_CONFIG_KEY_2).toBeUndefined();
+      expect(env?.GIT_CONFIG_VALUE_2).toBeUndefined();
+      expect(env?.GIT_CONFIG_PARAMETERS).toBeUndefined();
+      // …while `GIT_CONFIG_NOSYSTEM` says WHERE config is read from, which is the user's business and
+      // not a setting this tool pins: dropping it would change an answer nobody asked to change.
+      expect(env?.GIT_CONFIG_NOSYSTEM).toBe("1");
+      expect(env?.MY_GIT_CONFIG_KEY_0).toBe("not-git's-business");
+      // The same setting would be expressible as `-c key=value` on the command line, and is not.
+      expect(argv).not.toContain("-c");
+    } finally {
+      for (const [name, value] of Object.entries({
+        GIT_CONFIG_COUNT: saved.count,
+        GIT_CONFIG_KEY_2: saved.key,
+        GIT_CONFIG_VALUE_2: saved.value,
+        GIT_CONFIG_PARAMETERS: saved.parameters,
+        GIT_CONFIG_NOSYSTEM: saved.nosystem,
+        MY_GIT_CONFIG_KEY_0: saved.lookalike,
+      })) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
   });
 
   it("calls a non-zero exit a FAILURE, except where git documents it as an answer", async () => {

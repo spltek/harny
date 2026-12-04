@@ -197,7 +197,7 @@
             "name": "Where do my chats and API keys live?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Outside the project. Sessions go into a central SQLite database and keys into Harny's configuration; in Analyze nothing is written at all (the file tools return a diff), and in Build they write where you point them, so deleting a repository never deletes the history. They are files on your disk, not a vault: Read can open them the way it opens anything your account can open, and the key sits in that file as plaintext."
+              "text": "Outside the project. Sessions go into a central SQLite database and keys into Harny's configuration; in Analyze nothing is written into your project or your home (the file tools return a diff — the only bytes that reach the disk are a fetched body in the OS temp folder), and in Build they write where you point them, so deleting a repository never deletes the history. They are files on your disk, not a vault: Read can open them the way it opens anything your account can open, and the key sits in that file as plaintext."
             }
           },
           {
@@ -2322,10 +2322,11 @@
             <h3>Where do my chats and API keys live?</h3>
             <p>
               Outside the project. Sessions go into a central SQLite database, keys into Harny's configuration — Harny
-              owns both files, <strong>in Analyze the agent's tools write nothing at all</strong> (they return a diff),
-              and in Build they write where you point them; deleting a repository never deletes the history. They are
-              files on your disk, not a vault: <code>Read</code> opens them the way it opens anything your account can
-              open, and the key is plaintext in a file written <code>0600</code>.
+              owns both files, <strong>in Analyze nothing is written into your project or your home</strong> (the file
+              tools return a diff; the only bytes that reach the disk are a fetched body in the OS temp folder), and in
+              Build they write where you point them; deleting a repository never deletes the history. They are files on
+              your disk, not a vault: <code>Read</code> opens them the way it opens anything your account can open, and
+              the key is plaintext in a file written <code>0600</code>.
             </p>
           </article>
 

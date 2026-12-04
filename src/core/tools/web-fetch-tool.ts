@@ -19,8 +19,10 @@ export class WebFetchTool implements Tool {
   readonly name = "WebFetch";
   /** Read-only for Analyze, but NOT cacheable: the page can change between two calls.
    *
-   * The only thing it ever writes is a NON-TEXT body, into Harny's own media directory — never
-   * the workspace: the fetch stays read-only with respect to the user's code. */
+   * The only thing it ever writes is a NON-TEXT body, into the OS scratch directory
+   * (`<os.tmpdir()>/harny-<uid>/`, `0700` with the file `0600`) — never the workspace and never the
+   * data folder: the fetch stays read-only with respect to the user's code, and this one write is the
+   * row of the README table that names it. */
   readonly analyzePolicy = "read-only" as const;
   readonly definition: ToolDefinition = {
     name: "WebFetch",

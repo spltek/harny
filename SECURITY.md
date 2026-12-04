@@ -39,9 +39,9 @@ Something that breaks a row of that table, or that a user could not have known f
 <https://github.com/spltek/harny/security/advisories/new> ("Report a vulnerability" on the repository's
 Security tab). Please do not open a public issue for a live vulnerability.
 
-A useful report has: the version (`Harny: 2.3.1` in the panel, or the `.vsix` filename), your OS, the
-mode you were in (Analyze or Build), the exact steps, and what you expected instead — a row of the
-README table is the ideal reference.
+A useful report has: the version — the `Harny: …` line in the panel, the `.vsix` filename, or
+`code --list-extensions --show-versions` — your OS, the mode you were in (Analyze or Build), the exact
+steps, and what you expected instead; a row of the README table is the ideal reference.
 
 ## What happens next
 

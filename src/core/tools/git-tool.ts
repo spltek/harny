@@ -174,7 +174,19 @@ function gitEnvironment(): NodeJS.ProcessEnv {
   for (const key of REDIRECTS) delete env[key];
   // The environment spelling of `-c`: a COUNT plus one key/value pair per index. The count is SET, so
   // an inherited `GIT_CONFIG_KEY_9` cannot be reached and an inherited `GIT_CONFIG_COUNT` cannot
-  // raise the list above what is written here.
+  // raise the list above what is written here. The inherited pairs are also DELETED, not left in the
+  // child env unreachable: a corporate proxy that exports `GIT_CONFIG_COUNT=3` with its own
+  // `KEY_2=https://…insteadOf` is real (measured by an external review of 2.3.1, whose test then
+  // failed on a machine where no code had changed), and a value that is dead but present is
+  // indistinguishable from a leak when someone reads the child env later. (`GIT_CONFIG_PARAMETERS`,
+  // the other spelling of `-c` and the one git puts in the environment of hooks, is already removed
+  // above as a redirect — same reason, and the `^` here is what keeps a variable that merely ENDS in
+  // these words, like `MY_GIT_CONFIG_KEY_0`, out of it.) `GIT_CONFIG_NOSYSTEM` / `_GLOBAL` /
+  // `_SYSTEM` are NOT touched: they say WHERE config is read from, which is the user's business, not
+  // a setting this tool pins.
+  for (const key of Object.keys(env)) {
+    if (/^GIT_CONFIG_(COUNT|KEY_|VALUE_)/.test(key)) delete env[key];
+  }
   env.GIT_CONFIG_COUNT = String(PINNED_CONFIG.length);
   PINNED_CONFIG.forEach(([key, value], i) => {
     env[`GIT_CONFIG_KEY_${i}`] = key;
