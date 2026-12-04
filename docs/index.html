@@ -98,7 +98,8 @@
           "A picture the agent Reads reaches a vision model as pixels, for the current turn only and never stored",
           "Files classified by their bytes, not their extension: a screenshot with no extension still travels, a failed download named .png never does",
           "Binary-safe tool output: bytes are kept, counted and handed over with the projection that reads them, never decoded into mojibake",
-          "Analyze can inspect a binary with xxd, od, hexdump, strings, nm, readelf, objdump, otool and base64"
+          "In Analyze there is no Shell at all: inspection is Read, Grep, Glob and a read-only Git tool with a fixed argv",
+          "A binary is readable where it sits: Read prints an xxd-shaped hex window, Grep searches its printable runs and answers in byte offsets"
         ],
         "softwareRequirements": "VS Code 1.101+ or VSCodium 1.101+; Node 22.5+ for node:sqlite",
         "screenshot": "https://harny.dev/assets/img/harny_wall.jpg",
@@ -368,9 +369,9 @@
             </div>
 
             <dl class="hero__stats">
-              <div><dt>Tools</dt><dd data-count="13">13</dd></div>
+              <div><dt>Tools</dt><dd data-count="14">14</dd></div>
               <div><dt>Providers</dt><dd data-count="8">8</dd></div>
-              <div><dt>Unit tests</dt><dd data-count="3000" data-suffix="+">3000+</dd></div>
+              <div><dt>Unit tests</dt><dd data-count="3500" data-suffix="+">3500+</dd></div>
               <div><dt>License</dt><dd>MIT</dd></div>
             </dl>
           </div>
@@ -1324,14 +1325,15 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
       <section class="sect" id="tools">
         <div class="sect__head">
           <p class="sect__idx">05 <span>/</span> THE HARNESS</p>
-          <h2 class="sect__title">Thirteen tools.<br /><span class="grad">Zero magic.</span></h2>
+          <h2 class="sect__title">Fourteen tools.<br /><span class="grad">Zero magic.</span></h2>
           <p class="sect__lede">
             Every tool is a class in its own file behind a small interface. Adding one is registering it — the agent
             and the providers never change. MCP servers arrive as <code>mcp__&lt;server&gt;__&lt;tool&gt;</code>. In
             Analyze there is no Shell at all: a command line cannot be declared read-only one call at a time, so the
             capability is left out instead of filtered, and inspection belongs to Read, Grep, Glob and the argv-only
             <code>Git</code> tool. Output that is not text is never decoded: it is kept as bytes, counted, and
-            handed over with the projection that reads it.
+            handed over with the projection that reads it — and a binary the agent <em>names</em> is read where it
+            sits, with <code>Read</code>'s hex window or <code>Grep</code>'s search through its printable runs.
           </p>
         </div>
 
@@ -1696,7 +1698,7 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
           <h2 class="sect__title">SOLID first.<br /><span class="grad">Testable to the core.</span></h2>
           <p class="sect__lede">
             The core layer has <strong>zero VS Code imports</strong> — every collaborator is created in the composition
-            root and injected through constructors. Which is why the suite has 3000+ unit tests.
+            root and injected through constructors. Which is why the suite has 3500+ unit tests.
           </p>
         </div>
 
@@ -1710,14 +1712,14 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
 │  ├─ <span class="t-dir">agent/</span>   <span class="t-cm"># loop, LoopGuard, orchestration</span>
 │  ├─ <span class="t-dir">sessions/</span><span class="t-cm"># sqlite + FTS5, Compactor</span>
 │  ├─ <span class="t-dir">skills/</span>  <span class="t-dir">mcp/</span>    <span class="t-dir">storage/</span>
-│  └─ <span class="t-dir">tools/</span>   <span class="t-cm"># 13 tools, one file each</span>
+│  └─ <span class="t-dir">tools/</span>   <span class="t-cm"># 14 tools, one file each</span>
 ├─ <span class="t-dir">chat/</span>                 <span class="t-cm"># webview provider + client</span>
 └─ <span class="t-file">logger.ts</span>
 <span class="t-dir">tests/</span>                    <span class="t-cm"># vitest, guards, mutation matrices</span></code></pre>
 
           <div class="arch__side">
             <div class="arch__stat">
-              <b data-count="3000" data-suffix="+">3000+</b>
+              <b data-count="3500" data-suffix="+">3500+</b>
               <span>unit tests</span>
             </div>
             <div class="arch__stat">
@@ -1725,7 +1727,7 @@ Tip: restart the chat — a clean Build context applies more reliably than conti
               <span>wire rules checked pre-flight</span>
             </div>
             <div class="arch__stat">
-              <b>12</b>
+              <b>15</b>
               <span>mutation matrices</span>
             </div>
             <ul class="ticks ticks--tight">

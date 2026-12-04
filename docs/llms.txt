@@ -12,8 +12,9 @@ information in plain text, for tools that read text more reliably than they read
 ## What it is
 
 - An AI coding agent that runs as a chat panel in the VS Code / VSCodium Activity Bar.
-- It reads the project, writes and edits files, runs shell commands, searches with grep and glob,
-  reads diagnostics, searches the web, and keeps one persistent conversation per folder.
+- It reads the project, writes and edits files, runs shell commands (in Build), searches with grep
+  and glob, reads git history read-only, reads diagnostics, searches the web, and keeps one
+  persistent conversation per folder.
 - Tool calls, reasoning and the final answer stream into the transcript as they happen.
 - It is OpenAI-compatible by design: anything implementing `/v1/chat/completions` works.
 
@@ -33,7 +34,15 @@ information in plain text, for tools that read text more reliably than they read
 ## Safety
 
 - New sessions start in Analyze: every file-modifying tool is a dry run that returns the exact diff
-  and writes nothing. Reads, greps and searches still run.
+  and writes nothing.
+- Shell is not offered in Analyze at all — not filtered, absent. A command line cannot be declared
+  read-only one invocation at a time, and the per-call denylist of writing flags that tried was the
+  wrong shape (`sort -o`, `less -o`, `xxd <in> <out>`, `file -C`, `curl -c`, `date -s` each wrote
+  through it, and the next writing flag is a matter of time). Inspection is Read, Grep, Glob and the
+  read-only `Git` tool: a fixed argv, no shell, optional locks disabled, and no commit, checkout,
+  stage, fetch or hook.
+- Each tool declares how it keeps that promise; a tool that declares nothing is refused, which is
+  why an MCP server's own readOnlyHint counts only if you marked that server trusted.
 - Build is the mode that applies changes; the host asks once when previews are ready.
 - Switching to Analyze or Build is accepted and lands on the next turn. Only a run that orchestrates
   (Parallel on) holds its mode to its last tool result, and its pill wears a padlock instead of the
@@ -51,8 +60,8 @@ information in plain text, for tools that read text more reliably than they read
   "Nudge" correction aimed at the loop instead of only stopping the run. Four presets, 12 knobs.
 - Context compaction on long sessions: cut at turn boundaries, keep the recent part verbatim, carry
   the previous summary forward, and mask old tool output as one-line stubs.
-- 13 built-in tools: Read, Write, StrReplace, Edit, Delete, Shell, Grep, Glob, Skill, WebSearch,
-  WebFetch, ReadLints, Delegate.
+- 14 built-in tools: Read, Write, StrReplace, Edit, Delete, Shell, Grep, Glob, Git, Skill,
+  WebSearch, WebFetch, ReadLints, Delegate.
 - Images: a picture the agent Reads reaches a vision model as pixels — one user message per request,
   current turn only, never stored in the session. A model declared text-only gets the reason and the
   file's path instead, and every image that is not sent names which of four reasons stopped it.
@@ -62,8 +71,11 @@ information in plain text, for tools that read text more reliably than they read
 - Binary-safe tool output: a stream that is not text is never decoded into mojibake — the bytes are
   kept in a private temp file, counted past the 50MB cap, and the model is told how to read them.
   WebFetch bodies are bounded at 5MB and cancelled past it.
-- Analyze can look at a binary: xxd, od, hexdump, strings, nm, readelf, objdump, otool and base64 are
-  allowlisted because they print text; the spellings that write stay refused.
+- A binary is readable where it sits, without a shell: Read with `byte_offset`/`byte_limit` prints
+  an xxd-shaped window (offset column, ASCII gutter, 256 bytes by default and 1024 at most), and
+  Grep pointed at a named binary searches its printable ASCII runs (4+ characters, like `strings`)
+  and answers in byte offsets — the parameter Read takes back. A directory walk skips binaries and
+  reports how many it skipped.
 - MCP (Model Context Protocol) servers, installed once and scoped per conversation, with an
   `analyzeTools` allow-list that denies writes during previews by default.
 - Bubbles carry actions: branch a reply, cut the session at a prompt, and copy either — the copy
@@ -82,6 +94,14 @@ information in plain text, for tools that read text more reliably than they read
 
 - License: MIT. Price: free; you pay only the model provider, and nothing for a local model.
 - Requirements: VS Code 1.101+ or VSCodium 1.101+; Node 22.5+ for `node:sqlite`.
+- Evidence, if you would rather check than trust: 3500+ unit tests in 150+ files (`npm test`, about
+  30 s, no network), 15 Stryker mutation matrices that measure the agent loop, the mode policy, the
+  tool scope, `Git`, the byte tools, the webview and the harness, each gated on "no NEW surviving
+  mutant" against a committed baseline, plus guard tests that pin the repo invariants (what ships
+  and what does not, the CI workflows, the stylesheet tokens, the one vitest config).
+- No telemetry, no account, no server of ours: nothing is collected and nothing is sent. The only
+  "telemetry" in the tree is a local debug line about event-loop lag, written to the output channel
+  only when `HARNY_DEBUG` is set. The agent loop runs in the extension host, in-process.
 - Publisher: SPLTek. Extension id: `spltek.harny`.
 - Canonical URL: https://harny.dev/
 
