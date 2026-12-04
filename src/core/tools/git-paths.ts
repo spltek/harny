@@ -19,6 +19,23 @@ export type PathMapper = (repoPath: string) => string;
 /** The identity, for the common case where the workspace IS the repository root. */
 export const IDENTITY: PathMapper = (p) => p;
 
+/**
+ * `<root>` + the segments of a "/"-separated path, where every segment is a NAME and nothing
+ * else.
+ *
+ * `path.resolve` is the obvious call and it is the wrong one. On Windows a segment that contains
+ * a colon — `docs/a:C/notes.ts`, legal on POSIX and reported verbatim by `git grep -z` — is read
+ * as a DRIVE-RELATIVE path, so `resolve` throws the root away and answers `a:\C\notes.ts`: a
+ * path on a different drive, which the caller then refuses as "outside the repository", or
+ * rebases into `a:/...` and hands back a filename nobody typed. `path.join` concatenates and
+ * normalises only the separators, so a colon stays part of the name on all three platforms. The
+ * drive-letter rule is applied ONCE, at the start, by the caller (`isAbsolute` and the anchored
+ * `^[A-Za-z]:[\\/]` test) — never per segment.
+ */
+function absoluteFrom(root: string, segments: readonly string[]): string {
+  return path.join(root, ...segments);
+}
+
 export function createPathMapper(toplevel: string, workspace: string): PathMapper {
   const root = path.resolve(toplevel);
   const base = path.resolve(workspace);
@@ -27,7 +44,7 @@ export function createPathMapper(toplevel: string, workspace: string): PathMappe
   if (root === base) return IDENTITY;
   return (repoPath) => {
     if (!repoPath || repoPath === ".") return repoPath;
-    const abs = path.resolve(root, ...repoPath.split("/"));
+    const abs = absoluteFrom(root, repoPath.split("/"));
     const rel = path.relative(base, abs);
     // A path OUTSIDE the workspace is legitimate (the repo root is above us): it becomes
     // "../src/a.ts", which the file tools resolve correctly instead of silently failing.
@@ -51,7 +68,7 @@ export function createToRepoPath(toplevel: string, workspace: string): (workspac
     // into the workspace ("" segments dropped), so `/etc/passwd` would silently become
     // `<workspace>/etc/passwd` — a different file that happens to be allowed.
     if (path.isAbsolute(workspacePath) || /^[A-Za-z]:[\\/]/.test(workspacePath)) return undefined;
-    const abs = path.resolve(base, ...workspacePath.split("/"));
+    const abs = absoluteFrom(base, workspacePath.split("/"));
     const rel = path.relative(root, abs);
     if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return undefined;
     // Nothing to translate when the workspace IS the root: hand git the path as it was given.
