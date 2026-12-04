@@ -24,17 +24,45 @@ import { NodeCommandRunner, type CommandResult, type CommandRunner } from "./com
 import { acceptedParameters, GIT_OPERATIONS, type GitOperation } from "./git-args";
 import { GitTool } from "./git-tool";
 import type { ToolResult } from "./tool";
+import { emptyGitConfig, fixtureGitEnv } from "../../../tests/helpers/git-env.test-utils";
 
 // A clean environment for the FIXTURES only: the tool builds its own, and the GIT_DIR test below
-// needs a machine that is not already pointing git somewhere else.
-const FIXTURE_ENV: NodeJS.ProcessEnv = { ...process.env };
-for (const key of Object.keys(FIXTURE_ENV)) if (key.startsWith("GIT_")) delete FIXTURE_ENV[key];
-FIXTURE_ENV.GIT_CONFIG_NOSYSTEM = "1";
-FIXTURE_ENV.GIT_CONFIG_GLOBAL = os.devNull;
-FIXTURE_ENV.GIT_AUTHOR_NAME = FIXTURE_ENV.GIT_AUTHOR_NAME ?? "Ada Lovelace";
-FIXTURE_ENV.GIT_AUTHOR_EMAIL = FIXTURE_ENV.GIT_AUTHOR_EMAIL ?? "ada@example.com";
-FIXTURE_ENV.GIT_COMMITTER_NAME = FIXTURE_ENV.GIT_COMMITTER_NAME ?? "Ada Lovelace";
-FIXTURE_ENV.GIT_COMMITTER_EMAIL = FIXTURE_ENV.GIT_COMMITTER_EMAIL ?? "ada@example.com";
+// needs a machine that is not already pointing git somewhere else. The Windows trap that lives in
+// this env (`GIT_CONFIG_GLOBAL`) is documented, and pinned by a test, in the helper.
+const FIXTURE_ENV = fixtureGitEnv();
+
+/**
+ * The fixtures are real repositories, so their environment is a file this suite depends on
+ * without looking at it. On Windows the obvious spelling of "no global config" kills every
+ * fixture before the first test — which is why this asserts on the two OSes where it costs
+ * nothing to get wrong, instead of waiting for the one where it costs a red pipeline.
+ */
+describe("the fixture git environment", () => {
+  it("neutralises the machine's global config with a real, empty FILE", () => {
+    const global = FIXTURE_ENV.GIT_CONFIG_GLOBAL;
+    expect(global).toBeDefined();
+    // Not a device: `os.devNull` is `\\.\nul` on Windows, and git's access() refuses it.
+    expect(global).not.toBe(os.devNull);
+    expect(fs.statSync(global as string).isFile()).toBe(true);
+    expect(fs.readFileSync(global as string, "utf8")).toBe("");
+    expect(global).toBe(emptyGitConfig());
+  });
+
+  it("carries no GIT_ variable the fixtures did not ask for", () => {
+    // An inherited GIT_DIR/GIT_INDEX_FILE would make `git init` describe another repository.
+    const inherited = Object.keys(FIXTURE_ENV).filter((k) => k.startsWith("GIT_"));
+    expect(inherited.sort()).toEqual(
+      [
+        "GIT_AUTHOR_EMAIL",
+        "GIT_AUTHOR_NAME",
+        "GIT_COMMITTER_EMAIL",
+        "GIT_COMMITTER_NAME",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_NOSYSTEM",
+      ].sort(),
+    );
+  });
+});
 
 /** `git` may be absent on a machine that only builds the extension: skip, never fail. */
 const HAS_GIT = ((): boolean => {
