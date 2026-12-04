@@ -59,6 +59,9 @@ tsconfig.webview.json
 prettier.config.mjs
 .prettierignore
 .git-blame-ignore-revs
+# Root POINTER to the test config (the config itself lives in tests/, excluded above).
+# The TypeScript glob above does not match .mts, and no runtime reads this re-export.
+vitest.config.mts
 # The stylesheet reaches the panel through the GENERATED module src/chat/view-css.ts
 # (scripts/gen-view-css.mjs): shipping the .css source too would be a second, dead copy of it.
 media/view.css

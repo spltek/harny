@@ -245,6 +245,7 @@ describe("what leaves the working tree", () => {
       ".cache/mutation/mutation.json",
       "media/view.css",
       "prettier.config.mjs",
+      "vitest.config.mts",
       ".cache/stryker-tmp/sandbox-x/package.json",
       "tests/mcp-hello/server.js",
       "harny-1.1.0.vsix",
