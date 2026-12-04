@@ -25,6 +25,7 @@ import { acceptedParameters, GIT_OPERATIONS, type GitOperation } from "./git-arg
 import { GitTool } from "./git-tool";
 import type { ToolResult } from "./tool";
 import { emptyGitConfig, fixtureGitEnv } from "../../../tests/helpers/git-env.test-utils";
+import { canonicalPath } from "./path-utils";
 
 // A clean environment for the FIXTURES only: the tool builds its own, and the GIT_DIR test below
 // needs a machine that is not already pointing git somewhere else. The Windows trap that lives in
@@ -87,7 +88,11 @@ interface Repo {
 }
 
 function mktemp(prefix: string): string {
-  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  // `canonicalPath`, not `realpathSync`: on Windows the JS walk leaves an 8.3 short name
+  // (`C:\Users\RUNNER~1\…`) as it found it, while git answers `--show-toplevel` with the long
+  // one — and a fixture whose own spelling disagrees with git's makes every path assertion a
+  // coin toss. The tool canonicalises too; this is the fixture meeting it halfway.
+  return canonicalPath(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 }
 
 /**
@@ -715,6 +720,42 @@ describe.skipIf(!HAS_GIT)("GitTool — blame, branches, tags, files, grep", () =
   it("supports case-insensitive search", async () => {
     const out = await repo.run({ operation: "grep", pattern: "EXPORT CONST X = 2", fixed: true, ignore_case: true });
     expect(out.content).toContain("packages/app/src/index.ts");
+  });
+});
+
+describe.skipIf(!HAS_GIT)("GitTool — the workspace reached under a SECOND spelling of its own path", () => {
+  it("treats an alias of the root as the root, not as a directory beside it", async (ctx) => {
+    // One directory, two names. Windows does it for free with an 8.3 short name
+    // (`C:\\Users\\RUNNER~1\\…` for the workspace, `C:/Users/runneradmin/…` from git); POSIX does it
+    // with a link. Compared as strings, the workspace falls OUTSIDE the root: every path the tool
+    // printed came back as `../../../../..` and every path the model asked for was refused as
+    // "outside the repository" — the twenty-one red Windows tests, in one sentence.
+    const parent = mktemp("harny-alias-");
+    const alias = path.join(parent, "workspace");
+    try {
+      // A junction needs no elevation on Windows; on POSIX the type argument is ignored.
+      try {
+        fs.symlinkSync(repo.dir, alias, "junction");
+      } catch {
+        ctx.skip(); // this process may not create links here: nothing to assert
+      }
+      const run = (args: Record<string, unknown>) => new GitTool(new NodeCommandRunner(), () => alias).execute(args);
+
+      const info = await run({ operation: "info" });
+      expect(info.content).toContain(`repository root: ${repo.dir}`);
+      expect(info.content).not.toContain("SUBDIRECTORY");
+
+      const status = await run({ operation: "status" });
+      expect(status.content).toContain(".M packages/app/src/index.ts");
+      expect(status.content).not.toContain("..");
+
+      // …and the model's own path still reaches the file, which is what the aliased spelling
+      // used to make impossible.
+      const narrowed = await run({ operation: "status", path: "packages/app/src/index.ts" });
+      expect(narrowed.content).toContain(".M packages/app/src/index.ts");
+    } finally {
+      fs.rmSync(parent, { recursive: true, force: true });
+    }
   });
 });
 

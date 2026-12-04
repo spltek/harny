@@ -1,7 +1,49 @@
 import { describe, it, expect } from "vitest";
-import { homedir } from "node:os";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { formatSize, isImagePath, resolvePath } from "./path-utils";
+import { canonicalPath, formatSize, isImagePath, resolvePath } from "./path-utils";
+
+describe("canonicalPath", () => {
+  it("returns a directory's ONE spelling, and it is stable", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harny-canon-"));
+    try {
+      const once = canonicalPath(dir);
+      expect(canonicalPath(once)).toBe(once);
+      // Absolute and without a trailing separator: it is a NAME, not a decoration.
+      expect(once).not.toMatch(/[\\/]$/);
+      expect(resolve(once)).toBe(once);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("resolves a link to its TARGET, so an aliased workspace is the workspace", (ctx) => {
+    const parent = mkdtempSync(join(tmpdir(), "harny-canon-"));
+    const target = join(parent, "real");
+    const alias = join(parent, "alias");
+    try {
+      mkdirSync(target);
+      // A junction needs no elevation on Windows; on POSIX the type argument is ignored.
+      try {
+        symlinkSync(target, alias, "junction");
+      } catch {
+        ctx.skip(); // this process may not create links here: nothing to assert
+      }
+      expect(canonicalPath(alias)).toBe(canonicalPath(target));
+      expect(canonicalPath(alias)).not.toBe(alias);
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
+  it("hands back a path that does not exist instead of throwing", () => {
+    // Canonicalising is an improvement, never a requirement: the caller may be asking about a file
+    // it is about to create.
+    const missing = join(tmpdir(), "harny-not-here", "nope", "a.ts");
+    expect(canonicalPath(missing)).toBe(missing);
+  });
+});
 
 describe("resolvePath", () => {
   it("returns the cwd for empty input", () => {

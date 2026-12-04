@@ -10,6 +10,7 @@ import {
 } from "./git-args";
 import { RENDERERS } from "./git-format";
 import { createPathMapper, createToRepoPath } from "./git-paths";
+import { canonicalPath } from "./path-utils";
 import { safeSlice, toolOutputCapChars, truncationNote } from "./output-budget";
 import { DEFAULT_PAGE, pageBounds } from "./paging";
 import type { Tool, ToolContext, ToolDefinition, ToolResult } from "./tool";
@@ -351,8 +352,14 @@ export class GitTool implements Tool {
       };
     }
     const toplevel = probe.stdout.trim();
-    const map = createPathMapper(toplevel, workspace);
-    const toRepo = createToRepoPath(toplevel, workspace);
+    // git speaks the OS's spelling of the root; the workspace can arrive in another one (8.3 vs
+    // long name, case, a symlink). Both sides are canonicalised BEFORE they are compared, or a
+    // workspace that IS the root reads as a directory beside it and every path in the answer is
+    // translated through `../../..`. See `canonicalPath`.
+    const root = canonicalPath(toplevel);
+    const base = canonicalPath(workspace);
+    const map = createPathMapper(root, base);
+    const toRepo = createToRepoPath(root, base);
 
     // A path the model gave is workspace-relative; git will run at the root. Translating it is
     // the difference between narrowing the answer and answering about a DIFFERENT file.
@@ -360,7 +367,7 @@ export class GitTool implements Tool {
     const repoPath = askedPath ? toRepo(askedPath) : undefined;
     if (askedPath && !repoPath) {
       return {
-        content: `Git: "${askedPath}" is outside the repository (root: ${toplevel}). Pass a path inside it.`,
+        content: `Git: "${askedPath}" is outside the repository (root: ${root}). Pass a path inside it.`,
         isError: true,
       };
     }
@@ -413,8 +420,10 @@ export class GitTool implements Tool {
     const rendered = RENDERERS[built.operation](text, {
       args,
       map,
-      toplevel,
-      workspace,
+      // Canonical, so the renderer's "is the workspace the root?" comparison is a comparison of
+      // two spellings of the same directory rather than of two strings (see `canonicalPath`).
+      toplevel: root,
+      workspace: base,
       code: result.code,
       ...bounds,
       // The stream was CUT before it got here: the totals the renderer prints are floors, and it
