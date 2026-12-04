@@ -902,7 +902,11 @@ describe("GrepTool (pure Node, cross-platform)", () => {
     const fs: FileSystem = {
       ...inner,
       readText: (p) => {
-        if (p === "/w/locked.ts") throw new Error("EACCES");
+        // Compared the way `memFs` compares its own keys: on Windows the walk hands the reader
+        // `\\w\\locked.ts` (a separator the POSIX spelling below never matches), so a raw `===`
+        // would let the file be read and the test would "pass" the branch it never entered.
+        const key = p.replace(/^[A-Za-z]:/, "").replace(/\\/g, "/");
+        if (key === "/w/locked.ts") throw new Error("EACCES");
         return inner.readText(p);
       },
     };
