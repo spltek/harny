@@ -4,9 +4,7 @@ import type { FileSystem } from "../core/tools/file-system";
 import { formatSize, isImagePath } from "../core/tools/path-utils";
 import { classifyContent, describeBinary, isBinaryText, type BinaryInfo, type ContentType } from "../core/tools/binary";
 import type { AttachmentInfo, AttachmentPart } from "./attachment-types";
-
-const MAX_ATTACHMENT_CHARS = 30000;
-const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
+import { MAX_ATTACHMENT_CHARS, MAX_IMAGE_BYTES } from "./attachment-limits";
 
 export interface AttachmentContext {
   /** Text context (file contents / image notes) prepended to the user message. */

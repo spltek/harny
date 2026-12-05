@@ -53,6 +53,18 @@ const ANCHORS: Record<string, string[]> = {
     // the rule, in three parts: the switch is the only author, the enforcement obeys it, and a HOLD
     // is the one thing it must not fight
     "function gapFromEnd(): number {",
+    // the ONE position rule, and every moment the ratchet MEASURES that asks it: written once so no
+    // caller can have the guard missing (a run-end rebuild did, and dropped a reader at the top of
+    // the chat). The `otherwise` half is per-caller because the three have nothing in common.
+    "function recoverPosition(atEnd: boolean, otherwise?: () => void): void {",
+    "if (atEnd && !handHeld) landOnEnd();",
+    "else otherwise?.();",
+    // …and the three moments: the way back from another tab (position read on the way OUT, before
+    // the layout goes away), the run-end rebuild (position read before the wipe), the turn closing
+    "const wasAtEnd = gapWhenHidden !== null && gapWhenHidden <= BOTTOM_EPS;",
+    "recoverPosition(wasAtEnd, syncLedger);",
+    "const wasAtEnd = gapFromEnd() <= BOTTOM_EPS;",
+    "recoverPosition(wasAtEnd, () => restoreScrollAnchor(anchor));",
     "settle(back);",
     "if (handHeld) return;",
     "function releaseHand(): void {",
@@ -74,7 +86,7 @@ const ANCHORS: Record<string, string[]> = {
     "function endTurn(): void {",
     // …and the CLOSE takes the end BEFORE it stops the clock: the pin is the statement the whole
     // half-track repair is, so a range that slides off it must fail here, not ratchet nothing
-    "if (autoScroll && !handHeld) landOnEnd();",
+    "recoverPosition(autoScroll);",
     "function releaseActive(): void {",
     "if (activeId) workingIds.delete(activeId);",
     "else if (msg.active === false) releaseActive();",

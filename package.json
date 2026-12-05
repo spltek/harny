@@ -2,7 +2,7 @@
   "name": "harny",
   "displayName": "Harny - AI Coding Harness",
   "description": "AI coding harness for VSCodium and VS Code — fast and packed with features, built on a SOLID core. Any OpenAI-compatible endpoint works out of the box.",
-  "version": "2.3.2",
+  "version": "2.3.3",
   "publisher": "spltek",
   "license": "MIT",
   "repository": {
@@ -132,8 +132,9 @@
     "mutate:paste-assets": "stryker run tests/mutation/paste-assets.conf.json && node build/scripts/mutation-gate.mjs paste-assets",
     "mutate:git": "stryker run tests/mutation/git.conf.json && node build/scripts/mutation-gate.mjs git",
     "mutate:bytes": "stryker run tests/mutation/bytes.conf.json && node build/scripts/mutation-gate.mjs bytes",
-    "mutate:baseline": "node build/scripts/mutation-gate.mjs default --update && node build/scripts/mutation-gate.mjs compactor --update && node build/scripts/mutation-gate.mjs loop-guard --update && node build/scripts/mutation-gate.mjs overflow --update && node build/scripts/mutation-gate.mjs tool-scope --update && node build/scripts/mutation-gate.mjs mode-policy --update && node build/scripts/mutation-gate.mjs webview --update && node build/scripts/mutation-gate.mjs syntax --update && node build/scripts/mutation-gate.mjs find --update && node build/scripts/mutation-gate.mjs num-field --update && node build/scripts/mutation-gate.mjs chat-panel --update && node build/scripts/mutation-gate.mjs session-recovery --update && node build/scripts/mutation-gate.mjs paste-assets --update && node build/scripts/mutation-gate.mjs git --update && node build/scripts/mutation-gate.mjs bytes --update",
-    "mutate:ratchet": "npm run mutate:compactor && npm run mutate:loop-guard && npm run mutate:overflow && npm run mutate:tool-scope && npm run mutate:mode-policy && npm run mutate:webview && npm run mutate:syntax && npm run mutate:find && npm run mutate:num-field && npm run mutate:chat-panel && npm run mutate:session-recovery && npm run mutate:paste-assets && npm run mutate:git && npm run mutate:bytes",
+    "mutate:attach-gesture": "stryker run tests/mutation/attach-gesture.conf.json && node build/scripts/mutation-gate.mjs attach-gesture",
+    "mutate:baseline": "node build/scripts/mutation-gate.mjs default --update && node build/scripts/mutation-gate.mjs compactor --update && node build/scripts/mutation-gate.mjs loop-guard --update && node build/scripts/mutation-gate.mjs overflow --update && node build/scripts/mutation-gate.mjs tool-scope --update && node build/scripts/mutation-gate.mjs mode-policy --update && node build/scripts/mutation-gate.mjs webview --update && node build/scripts/mutation-gate.mjs syntax --update && node build/scripts/mutation-gate.mjs find --update && node build/scripts/mutation-gate.mjs num-field --update && node build/scripts/mutation-gate.mjs chat-panel --update && node build/scripts/mutation-gate.mjs session-recovery --update && node build/scripts/mutation-gate.mjs paste-assets --update && node build/scripts/mutation-gate.mjs git --update && node build/scripts/mutation-gate.mjs bytes --update && node build/scripts/mutation-gate.mjs attach-gesture --update",
+    "mutate:ratchet": "npm run mutate:compactor && npm run mutate:loop-guard && npm run mutate:overflow && npm run mutate:tool-scope && npm run mutate:mode-policy && npm run mutate:webview && npm run mutate:syntax && npm run mutate:find && npm run mutate:num-field && npm run mutate:chat-panel && npm run mutate:session-recovery && npm run mutate:paste-assets && npm run mutate:attach-gesture && npm run mutate:git && npm run mutate:bytes",
     "package": "vsce package --no-dependencies",
     "format": "prettier --write 'src/**/*.ts' 'tests/**/*.ts' 'media/*.css' CHANGELOG.md",
     "format:check": "prettier --check 'src/**/*.ts' 'tests/**/*.ts' 'media/*.css' CHANGELOG.md"

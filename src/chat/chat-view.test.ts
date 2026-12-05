@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { MODAL_STALL_MS } from "./modal-stall-guard";
 import { memoryStore } from "../../tests/helpers/webview-bridge.test-utils";
@@ -1642,6 +1642,105 @@ describe("ChatViewProvider", () => {
       path: "/tmp/some-folder",
       reason: "folder",
     });
+  });
+
+  it("attachPath hands the RAW pasted text back with a refusal, and only for a TEXT gesture", async () => {
+    const attachments = {
+      fromPaths: vi.fn(() => []),
+      refusalReason: vi.fn(() => "missing"),
+    } as unknown as AttachmentService;
+    const { provider } = buildHarness({ attachments });
+    const { handler, view } = resolveWith(provider);
+    await provider.createNew();
+    view.webview.postMessage.mockClear();
+
+    // A `file://` URI: `path` in the refusal is the DECODED local path, so the panel could not use it
+    // to restore what the reader pasted. `text` is the raw string — and it rides along ONLY when the
+    // gesture was text (`gesture: "text"`), because only then was something swallowed.
+    await handler({ type: "attachPath", path: "file:///tmp/a%20b.txt", gesture: "text" });
+
+    expect(view.webview.postMessage).toHaveBeenCalledWith({
+      type: "attachRefused",
+      path: "/tmp/a b.txt",
+      reason: "missing",
+      gesture: "text",
+      text: "file:///tmp/a%20b.txt",
+    });
+
+    // A DRAG carries no text back: nothing was swallowed, so nothing is given back.
+    view.webview.postMessage.mockClear();
+    await handler({ type: "attachPath", path: "/tmp/a b.txt" });
+    expect(view.webview.postMessage).toHaveBeenCalledWith({
+      type: "attachRefused",
+      path: "/tmp/a b.txt",
+      reason: "missing",
+    });
+  });
+
+  it("resolves a HOME path and a WORKSPACE-relative one before attaching", async () => {
+    const attachments = {
+      fromPaths: vi.fn(() => [{ name: "notes.md", path: "/x", size: 1, isImage: false }]),
+      refusalReason: vi.fn(() => "missing"),
+    } as unknown as AttachmentService;
+    const { provider } = buildHarness({ attachments, currentFolder: () => "/work/app" });
+    const { handler } = resolveWith(provider);
+    await provider.createNew();
+
+    // `~/proj` is how people type a home folder and there is no shell to expand it: the panel is a
+    // webview, so the tilde survives all the way here and the path would simply not exist.
+    await handler({ type: "attachPath", path: "~/proj/notes.md", gesture: "text" });
+    expect(attachments.fromPaths).toHaveBeenCalledWith([join(homedir(), "proj/notes.md")]);
+
+    // `src/chat/view.ts` is how a file is named in a conversation. The workspace is the only base
+    // the panel and the host share, and resolving against it is what makes the paste meaningful.
+    await handler({ type: "attachPath", path: "src/chat/view.ts", gesture: "text" });
+    expect(attachments.fromPaths).toHaveBeenCalledWith([join("/work/app", "src/chat/view.ts")]);
+
+    // An absolute path is left exactly as written — no workspace in front of it.
+    await handler({ type: "attachPath", path: "/tmp/a b.txt", gesture: "text" });
+    expect(attachments.fromPaths).toHaveBeenCalledWith(["/tmp/a b.txt"]);
+  });
+
+  it("leaves a drive path, a UNC path and a bare tilde alone or expands it — never a half-resolved name", async () => {
+    const attachments = {
+      fromPaths: vi.fn(() => [{ name: "a.txt", path: "/x", size: 1, isImage: false }]),
+      refusalReason: vi.fn(() => "missing"),
+    } as unknown as AttachmentService;
+    const { provider } = buildHarness({ attachments, currentFolder: () => "/work/app" });
+    const { handler, view } = resolveWith(provider);
+    await provider.createNew();
+
+    // A Windows path on a POSIX host is still ABSOLUTE to the reader: resolving it against the
+    // workspace would invent `/work/app/C:\dev\app`, a name that esteems nobody. It fails to
+    // attach, and the panel gives the text back.
+    await handler({ type: "attachPath", path: "C:\\dev\\app", gesture: "text" });
+    expect(attachments.fromPaths).toHaveBeenLastCalledWith(["C:\\dev\\app"]);
+    await handler({ type: "attachPath", path: "\\\\server\\share\\x", gesture: "text" });
+    expect(attachments.fromPaths).toHaveBeenLastCalledWith(["\\\\server\\share\\x"]);
+
+    // `~` alone is the home folder; `~/x` is inside it.
+    await handler({ type: "attachPath", path: "~", gesture: "text" });
+    expect(attachments.fromPaths).toHaveBeenLastCalledWith([homedir()]);
+    await handler({ type: "attachPath", path: "~/proj", gesture: "text" });
+    expect(attachments.fromPaths).toHaveBeenLastCalledWith([join(homedir(), "proj")]);
+    // …but only at the START: a `~` in the middle of a real path is a directory called `~user`.
+    await handler({ type: "attachPath", path: "/home/~user/x", gesture: "text" });
+    expect(attachments.fromPaths).toHaveBeenLastCalledWith(["/home/~user/x"]);
+
+    // An EMPTY path is not a gesture at all: nothing to resolve, nothing asked to the service — a
+    // `missing` refusal for "" would put an empty line in the prompt.
+    view.webview.postMessage.mockClear();
+    vi.mocked(attachments.fromPaths).mockClear();
+    await handler({ type: "attachPath", path: "", gesture: "text" });
+    expect(attachments.fromPaths).not.toHaveBeenCalled();
+    expect(view.webview.postMessage).toHaveBeenCalledWith({ type: "attachments", files: [] });
+
+    // A message with no `path` at all is the same nothing, and must not become the string
+    // "undefined" asked of the file system.
+    view.webview.postMessage.mockClear();
+    await handler({ type: "attachPath" });
+    expect(attachments.fromPaths).not.toHaveBeenCalled();
+    expect(view.webview.postMessage).toHaveBeenCalledWith({ type: "attachments", files: [] });
   });
 
   it("attachPath attaches a real file and says nothing", async () => {

@@ -11,6 +11,8 @@ import {
 import type { McpServerStatus } from "../core/mcp/types";
 import { Uri, window, workspace } from "vscode";
 import * as fs from "fs";
+import { homedir } from "node:os";
+import { isAbsolute, join, resolve } from "node:path";
 import type {
   ConfigProvider,
   HarnyConfig,
@@ -179,6 +181,32 @@ function toLocalPath(input: string): string {
     }
   }
   return raw;
+}
+
+/** What a pasted or dropped string NAMED, as something the attachment service can look at.
+ *
+ * A path reaches the panel in three shapes and all three mean "go and look here", which is why none
+ * of them may be thrown away for being written differently:
+ *   · absolute — `/Users/me/proj`, `\\\\server\\share`, `C:\\dev\\app`;
+ *   · HOME-relative — `~/proj` is how people type a home folder, and no shell is involved to expand
+ *     the tilde for them;
+ *   · WORKSPACE-relative — `src/chat/webview/view.ts` is how a file is named in a conversation, and
+ *     the workspace is the only base the panel and the host share.
+ *
+ * Anything else comes back unchanged: `fromPaths` will not find it and `refusalReason` will say so,
+ * which is exactly how the reader's text gets back into the prompt (see the panel's `attachRefused`
+ * handler). Nothing here can lose a character. */
+function resolvePastedPath(input: string, root: string | undefined): string {
+  const local = toLocalPath(input);
+  if (!local) return "";
+  if (local === "~") return homedir();
+  if (/^~[\\/]/.test(local)) return join(homedir(), local.slice(2));
+  if (isAbsolute(local)) return local;
+  // A Windows path on a POSIX host (or the reverse) is left alone: `C:\dev` is absolute to the
+  // READER even where `isAbsolute` disagrees, and resolving it against the workspace would invent a
+  // file name. It fails to attach, and the text comes back.
+  if (/^[A-Za-z]:[\\/]/.test(local) || /^\\\\/.test(local)) return local;
+  return root ? resolve(root, local) : local;
 }
 
 /**
@@ -2454,8 +2482,10 @@ export class ChatViewProvider implements WebviewViewProvider {
         }
         break;
       case "attachPath": {
-        // A pasted/dropped absolute path or file:// URI: attach it if it exists.
-        const local = toLocalPath(String(msg.path ?? ""));
+        // A pasted/dropped path or file:// URI: attach it if it exists. `resolvePastedPath` is what
+        // makes `~/proj` and `src/chat` mean the same thing as `/Users/me/proj/src/chat`.
+        const raw = String(msg.path ?? "");
+        const local = resolvePastedPath(raw, this.currentFolder());
         const files = local ? this.attachments.fromPaths([local]) : [];
         this.view?.webview.postMessage({ type: "attachments", files });
         // A gesture that pointed at something we cannot attach is REFUSED OUT LOUD, on its own
@@ -2468,6 +2498,12 @@ export class ChatViewProvider implements WebviewViewProvider {
             type: "attachRefused",
             path: local,
             reason: this.attachments.refusalReason(local),
+            // A path that arrived as TEXT (`gesture: "text"`: a paste or a text drop) had to be
+            // SWALLOWED by the panel to be tried at all, so a refusal owes the reader the very
+            // string back — and `path` cannot serve: it is the DECODED local path (`file://`
+            // unwrapped, surrounding space trimmed). The raw text rides along here instead, and
+            // only for that gesture: a drag swallowed nothing, so nothing is given back.
+            ...(msg.gesture === "text" ? { gesture: "text", text: raw } : {}),
           });
         }
         break;

@@ -1713,18 +1713,38 @@ describe("view webview client", () => {
     }
   });
 
-  it("a path the host refused is said out loud, with the reason it gave", async () => {
+  it("a folder the host refused lands in the prompt AS TEXT, where Harny can use it", async () => {
     await loadView();
     const notice = document.getElementById("attach-notice") as HTMLDivElement;
+    const input = document.getElementById("user-input") as HTMLTextAreaElement;
 
     hostMessage({ type: "attachRefused", path: "/Users/me/proj/src", reason: "folder" });
 
     // The prose lives in the panel: the host ships a CODE, so a message about a gesture never
-    // arrives in the transcript's voice. The name is the basename — the whole path is noise.
+    // arrives in the transcript's voice. The SENTENCE names the basename — the whole path would be
+    // noise in a one-line notice — but the PROMPT gets the whole path, which is the point: a folder
+    // cannot be attached and can absolutely be inspected. RED before the fix: the path was thrown
+    // away with "Nothing to attach”, the most useful thing a folder drag can carry.
     expect(notice.classList.contains("hidden")).toBe(false);
     expect(notice.textContent).toContain("“src” is a folder");
     expect(notice.textContent).not.toContain("/Users/me/proj");
+    expect(input.value).toBe("/Users/me/proj/src");
     expect(document.querySelectorAll(".attach-chip").length).toBe(0);
+  });
+
+  it("names the THING a refusal is about, never its location", async () => {
+    await loadView();
+    const notice = document.getElementById("attach-notice") as HTMLDivElement;
+
+    // The path that moved is a location, and a one-line notice is about the FILE. `attachName` is
+    // the split on both separators, with the empty segments dropped — so a path that ENDS on a
+    // separator names the segment above it, not nothing at all.
+    hostMessage({ type: "attachRefused", path: "C:\\Users\\me\\report.pdf", reason: "missing" });
+    expect(notice.textContent).toContain("“report.pdf” is not there any more");
+    expect(notice.textContent).not.toContain("Users");
+
+    hostMessage({ type: "attachRefused", path: "/Users/me/target/", reason: "missing" });
+    expect(notice.textContent).toContain("“target”");
   });
 
   it("an empty `attachments` (a cancelled picker) still says NOTHING", async () => {
@@ -1815,7 +1835,744 @@ describe("view webview client", () => {
       getData: (t: string) => (t === "text/plain" ? "/Users/x/report.pdf" : ""),
     };
     input.dispatchEvent(ev);
-    expect(posted).toContainEqual({ type: "attachPath", path: "/Users/x/report.pdf" });
+    // `gesture: "text"` rides along: the paste is SWALLOWED to make the attempt, so the host must
+    // be able to tell the panel how to give it back if it refuses (see the next test).
+    expect(posted).toContainEqual({ type: "attachPath", path: "/Users/x/report.pdf", gesture: "text" });
+  });
+
+  it("a pasted URL stays TEXT: it is a reference to read, not a file on disk", async () => {
+    await loadView();
+    const input = document.getElementById("user-input") as HTMLTextAreaElement;
+    const paste = (text: string): Event => {
+      const ev = new Event("paste", { cancelable: true }) as unknown as ClipboardEvent & { clipboardData: unknown };
+      (ev as unknown as { clipboardData: unknown }).clipboardData = {
+        items: [],
+        getData: (t: string) => (t === "text/plain" ? text : ""),
+      };
+      input.dispatchEvent(ev);
+      return ev;
+    };
+
+    // A URL is path-SHAPED and it is not a path: `WebFetch` reads it, and the prompt is where Harny
+    // can see it. Taking the paste (and `preventDefault`ing it) to try a stat on `https:` was the
+    // same mistake as `/qualcosa`, one scheme over.
+    expect(paste("https://example.com/api/orders").defaultPrevented).toBe(false);
+    expect(posted).not.toContainEqual(expect.objectContaining({ type: "attachPath" }));
+
+    // A multi-line paste is a SNIPPET, whatever its first line looks like.
+    expect(paste("src/a.ts\nsrc/b.ts").defaultPrevented).toBe(false);
+    expect(posted).not.toContainEqual(expect.objectContaining({ type: "attachPath" }));
+  });
+
+  it("tries a HOME path and a workspace-relative one, which the old rule never saw", async () => {
+    await loadView();
+    const input = document.getElementById("user-input") as HTMLTextAreaElement;
+    const paste = (text: string): void => {
+      const ev = new Event("paste", { cancelable: true }) as unknown as ClipboardEvent & { clipboardData: unknown };
+      (ev as unknown as { clipboardData: unknown }).clipboardData = {
+        items: [],
+        getData: (t: string) => (t === "text/plain" ? text : ""),
+      };
+      input.dispatchEvent(ev);
+    };
+
+    // Both are places a reader writes, and both were refused even a LOOK before: `looksLikePath`
+    // wanted a leading `/`. The host expands the tilde and resolves the relative one against the
+    // workspace (`resolvePastedPath`), so the attempt is what makes them meaningful.
+    paste("~/proj/notes.md");
+    expect(posted).toContainEqual({ type: "attachPath", path: "~/proj/notes.md", gesture: "text" });
+    paste("src/chat/webview/view.ts");
+    expect(posted).toContainEqual({ type: "attachPath", path: "src/chat/webview/view.ts", gesture: "text" });
+
+    // Prose with a slash in it is prose: a space is the fence.
+    paste("either/or both");
+    expect(posted).not.toContainEqual(expect.objectContaining({ path: "either/or both" }));
+  });
+
+  it("decides what a paste NAMES from the shape of the text, in one table", async () => {
+    await loadView();
+    const input = document.getElementById("user-input") as HTMLTextAreaElement;
+    const paste = (text: string): Event => {
+      posted.length = 0;
+      const ev = new Event("paste", { cancelable: true }) as unknown as ClipboardEvent & { clipboardData: unknown };
+      (ev as unknown as { clipboardData: unknown }).clipboardData = {
+        items: [],
+        getData: (t: string) => (t === "text/plain" ? text : ""),
+      };
+      input.dispatchEvent(ev);
+      return ev;
+    };
+    /** An attempt is visible in two places, and both must agree: the paste is SWALLOWED (the panel
+     *  had to take the text to ask), and the host is asked about exactly that path. */
+    const attempted = (text: string): string | undefined => {
+      expect(paste(text).defaultPrevented).toBe(true);
+      const sent = posted.find((m) => (m as { type?: string }).type === "attachPath") as { path?: string } | undefined;
+      expect(sent).toBeDefined();
+      return sent?.path;
+    };
+    const leftAlone = (text: string): void => {
+      expect(paste(text).defaultPrevented).toBe(false);
+      expect(posted).not.toContainEqual(expect.objectContaining({ type: "attachPath" }));
+    };
+
+    // Every shape that names a location, with the spaces a real path may hold, and the trim that
+    // makes a paste with stray whitespace the same paste.
+    expect(attempted("  /Users/x/report.pdf  ")).toBe("/Users/x/report.pdf");
+    expect(attempted("/Users/a b/report.pdf")).toBe("/Users/a b/report.pdf");
+    expect(attempted("~/proj/my notes.md")).toBe("~/proj/my notes.md");
+    expect(attempted("C:/Users/x/report.pdf")).toBe("C:/Users/x/report.pdf");
+    expect(attempted("c:\\Users\\x\\report.pdf")).toBe("c:\\Users\\x\\report.pdf");
+    expect(attempted("\\\\server\\share\\f.txt")).toBe("\\\\server\\share\\f.txt");
+    expect(attempted("file:///Users/x/a.txt")).toBe("file:///Users/x/a.txt");
+    // …a scheme is case-insensitive, and it is a URI either way.
+    expect(attempted("FILE:///Users/x/a.txt")).toBe("FILE:///Users/x/a.txt");
+    expect(attempted("./src")).toBe("./src");
+    expect(attempted("../lib")).toBe("../lib");
+    expect(attempted("src/a/")).toBe("src/a/");
+
+    // The shapes that are NOT a location: a scheme that is not a drive letter, a snippet, a bare
+    // word, prose, a root or a dot that names no file at all.
+    leftAlone("");
+    leftAlone("   ");
+    leftAlone("https://example.com/api/orders");
+    leftAlone("mailto:someone@example.com");
+    leftAlone("vscode-remote://ssh-remote+host/Users/x");
+    leftAlone("src/a.ts\nsrc/b.ts");
+    leftAlone("src/a.ts\r\nsrc/b.ts");
+    leftAlone("src/a.ts\rsrc/b.ts");
+    leftAlone("just-text");
+    leftAlone("either/or both");
+    leftAlone("/");
+    leftAlone("~");
+    leftAlone(".");
+    leftAlone("..");
+
+    // The length fence: a 4096-character path is still a path, one more character is a document.
+    expect(attempted(`/${"a".repeat(4095)}`)).toBe(`/${"a".repeat(4095)}`);
+    leftAlone(`/${"a".repeat(4096)}`);
+  });
+
+  it("drops a Makefile WITH its content: the name is not what decides text", async () => {
+    await loadView();
+    const input = document.getElementById("user-input") as HTMLTextAreaElement;
+    const file = new File(["all:\n\techo hi\n"], "Makefile", { type: "" });
+    const ev = new Event("paste", { cancelable: true }) as unknown as ClipboardEvent & { clipboardData: unknown };
+    (ev as unknown as { clipboardData: unknown }).clipboardData = {
+      items: [{ kind: "file", type: "", getAsFile: () => file }],
+    };
+    input.dispatchEvent(ev);
+    const chips = document.getElementById("attachment-chips") as HTMLDivElement;
+    await vi.waitFor(() => expect(chips.querySelectorAll(".attach-chip").length).toBe(1));
+
+    input.value = "what does this do?";
+    posted.length = 0;
+    (document.getElementById("send-btn") as HTMLButtonElement).click();
+    const sendMsg = posted.find((m) => (m as { type?: string }).type === "send") as Record<string, unknown>;
+    const atts = sendMsg.attachments as Array<Record<string, unknown>>;
+    // RED before the fix: `Makefile` has no extension, `isTextLikeFile` said no, and the chip carried
+    // NO content — a file the reader can see, handed over and turned into "content not available" one
+    // turn later. The first bytes decide now.
+    expect(String(atts[0].content)).toContain("echo hi");
+  });
+
+  it("does NOT inline a binary file with an unhelpful name", async () => {
+    await loadView();
+    const input = document.getElementById("user-input") as HTMLTextAreaElement;
+    const file = new File([new Uint8Array([1, 0, 2, 0, 3])], "blob", { type: "" });
+    const ev = new Event("paste", { cancelable: true }) as unknown as ClipboardEvent & { clipboardData: unknown };
+    (ev as unknown as { clipboardData: unknown }).clipboardData = {
+      items: [{ kind: "file", type: "", getAsFile: () => file }],
+    };
+    input.dispatchEvent(ev);
+    const chips = document.getElementById("attachment-chips") as HTMLDivElement;
+    await vi.waitFor(() => expect(chips.querySelectorAll(".attach-chip").length).toBe(1));
+
+    input.value = "it is a chip";
+    posted.length = 0;
+    (document.getElementById("send-btn") as HTMLButtonElement).click();
+    const sendMsg = posted.find((m) => (m as { type?: string }).type === "send") as Record<string, unknown>;
+    const atts = sendMsg.attachments as Array<Record<string, unknown>>;
+    // A NUL byte is the fence: the same one the host uses in `isBinaryText`. Sniffing must not turn
+    // a binary into megabytes of mojibake in the prompt.
+    expect(atts[0].content).toBeUndefined();
+  });
+
+  it("attaches a HUGE log by its head instead of refusing it", async () => {
+    await loadView();
+    const notice = document.getElementById("attach-notice") as HTMLDivElement;
+    const input = document.getElementById("user-input") as HTMLTextAreaElement;
+    const file = new File(["the first line\n"], "app.log", { type: "text/plain" });
+    Object.defineProperty(file, "size", { value: 40 * 1024 * 1024 });
+    const ev = new Event("paste", { cancelable: true }) as unknown as ClipboardEvent & { clipboardData: unknown };
+    (ev as unknown as { clipboardData: unknown }).clipboardData = {
+      items: [{ kind: "file", type: "text/plain", getAsFile: () => file }],
+    };
+    input.dispatchEvent(ev);
+    const chips = document.getElementById("attachment-chips") as HTMLDivElement;
+    await vi.waitFor(() => expect(chips.querySelectorAll(".attach-chip").length).toBe(1));
+    expect(notice.classList.contains("hidden")).toBe(true);
+
+    input.value = "what failed?";
+    posted.length = 0;
+    (document.getElementById("send-btn") as HTMLButtonElement).click();
+    const sendMsg = posted.find((m) => (m as { type?: string }).type === "send") as Record<string, unknown>;
+    const atts = sendMsg.attachments as Array<Record<string, unknown>>;
+    // A 40 MB log is a GOOD attachment: only its head ever reaches the prompt. RED before the fix:
+    // one flat 15 MB cap refused it outright, while the host would have truncated it happily.
+    expect(String(atts[0].content)).toContain("the first line");
+    expect(String(atts[0].content)).toContain("Content truncated");
+  });
+
+  it("recognises every SHAPE of path a reader can paste — and nothing else", async () => {
+    await loadView();
+    const input = document.getElementById("user-input") as HTMLTextAreaElement;
+    const paste = (text: string): void => {
+      const ev = new Event("paste", { cancelable: true }) as unknown as ClipboardEvent & { clipboardData: unknown };
+      (ev as unknown as { clipboardData: unknown }).clipboardData = {
+        items: [],
+        getData: (t: string) => (t === "text/plain" ? text : ""),
+      };
+      input.dispatchEvent(ev);
+    };
+    const tried = (): string[] =>
+      posted
+        .filter((m) => (m as { type?: string }).type === "attachPath")
+        .map((m) => String((m as { path?: unknown }).path));
+
+    // The shapes that ARE a place. The two with a space are deliberate: "/Users/me/My Project" is a
+    // folder people have, and the old rule accepted it only by accident of the leading slash.
+    for (const path of [
+      "/Users/me/a b.txt",
+      "~/proj",
+      "C:\\dev\\app",
+      "\\\\server\\share\\x",
+      "file:///tmp/x.txt",
+      "./src/main.ts",
+      "../lib/util.ts",
+    ]) {
+      posted.length = 0;
+      paste(path);
+      expect(tried(), path).toEqual([path]);
+    }
+
+    // The shapes that are NOT, each for its own reason: nothing to open, a scheme that is a URL,
+    // two lines, a sentence, a payload too long to be a path, and prose with a slash in it.
+    for (const text of [
+      "/",
+      "~",
+      ".",
+      "..",
+      "https://x.dev/a",
+      "mailto:me@x.dev",
+      "src/a.ts\nsrc/b.ts",
+      "open src/a.ts and/or src/b.ts",
+      `src/${"x".repeat(5000)}`,
+    ]) {
+      posted.length = 0;
+      paste(text);
+      expect(tried(), text.slice(0, 40)).toEqual([]);
+    }
+  });
+
+  it("gives the text back at the CARET, replacing the selection, as if it had been typed", async () => {
+    await loadView();
+    const input = document.getElementById("user-input") as HTMLTextAreaElement;
+
+    input.value = "see: [here]";
+    input.setSelectionRange(5, 11);
+    hostMessage({ type: "attachRefused", path: "/qualcosa", reason: "missing", text: "", gesture: "text" });
+    expect(input.value, "an EMPTY payload is not a paste: nothing to restore").toBe("see: [here]");
+
+    input.setSelectionRange(5, 11);
+    hostMessage({ type: "attachRefused", path: "/qualcosa", reason: "folder", text: "/qualcosa", gesture: "text" });
+    // `setRangeText`: the text lands where the caret was, over the selection, and the undo stack
+    // survives — a paste the panel swallowed must be indistinguishable from one it did not.
+    expect(input.value).toBe("see: /qualcosa");
+    expect(document.getElementById("attach-notice")?.textContent ?? "").toContain("“qualcosa” is a folder");
+  });
+
+  it("names the file when a DRAGGED path is gone or unreadable, and gives nothing back", async () => {
+    await loadView();
+    const notice = document.getElementById("attach-notice") as HTMLDivElement;
+    const input = document.getElementById("user-input") as HTMLTextAreaElement;
+
+    // A drag swallowed nothing, so there is no text to return — what it earns is the NAME of the
+    // thing it pointed at, which is the one piece of information the reader does not already have.
+    hostMessage({ type: "attachRefused", path: "/Users/me/proj/gone.txt", reason: "missing" });
+    expect(notice.textContent).toContain("“gone.txt” is not there any more");
+    expect(input.value).toBe("");
+
+    hostMessage({ type: "attachRefused", path: "/Users/me/proj/locked.bin", reason: "unreadable" });
+    expect(notice.textContent).toContain("“locked.bin” could not be read");
+  });
+
+  it("takes an image of exactly the cap and refuses the next byte", async () => {
+    await loadView();
+    const notice = document.getElementById("attach-notice") as HTMLDivElement;
+    const chips = document.getElementById("attachment-chips") as HTMLDivElement;
+    const pasteImage = (size: number): void => {
+      const file = new File([new Uint8Array([1, 2, 3])], "shot.png", { type: "image/png" });
+      Object.defineProperty(file, "size", { value: size });
+      const ev = new Event("paste", { cancelable: true }) as unknown as ClipboardEvent & { clipboardData: unknown };
+      (ev as unknown as { clipboardData: unknown }).clipboardData = {
+        items: [{ kind: "file", type: "image/png", getAsFile: () => file }],
+      };
+      (document.getElementById("user-input") as HTMLTextAreaElement).dispatchEvent(ev);
+    };
+
+    pasteImage(15 * 1024 * 1024);
+    await vi.waitFor(() => expect(chips.querySelectorAll(".attach-chip").length).toBe(1));
+    expect(notice.classList.contains("hidden")).toBe(true);
+
+    pasteImage(15 * 1024 * 1024 + 1);
+    // The limit is a LIMIT, not an approximation: 15 MB travels, 15 MB + 1 byte does not.
+    expect(chips.querySelectorAll(".attach-chip").length).toBe(1);
+    expect(notice.textContent).toContain("too large");
+  });
+
+  it("reads the head of a text file and SAYS it was cut; a short one travels whole", async () => {
+    await loadView();
+    const input = document.getElementById("user-input") as HTMLTextAreaElement;
+    const chips = document.getElementById("attachment-chips") as HTMLDivElement;
+    const contentOf = async (file: File): Promise<string> => {
+      const ev = new Event("paste", { cancelable: true }) as unknown as ClipboardEvent & { clipboardData: unknown };
+      (ev as unknown as { clipboardData: unknown }).clipboardData = {
+        items: [{ kind: "file", type: file.type, getAsFile: () => file }],
+      };
+      input.dispatchEvent(ev);
+      await vi.waitFor(() => expect(chips.querySelectorAll(".attach-chip").length).toBe(1));
+      input.value = "read it";
+      posted.length = 0;
+      (document.getElementById("send-btn") as HTMLButtonElement).click();
+      const sendMsg = posted.find((m) => (m as { type?: string }).type === "send") as Record<string, unknown>;
+      const atts = sendMsg.attachments as Array<Record<string, unknown>>;
+      return String(atts[0].content ?? "");
+    };
+
+    const short = await contentOf(new File(["short and sweet"], "a.txt", { type: "text/plain" }));
+    expect(short).toBe("short and sweet");
+
+    const long = await contentOf(new File(["a".repeat(30050)], "b.log", { type: "text/plain" }));
+    // Cut exactly at the prompt's own limit (`MAX_ATTACHMENT_CHARS`), and never silently: a
+    // truncation the reader was not told about is a lie about the file.
+    expect(long).toContain("Content truncated: the first 30000 characters");
+    expect(long.length).toBeGreaterThan(30000);
+    expect(long.length).toBeLessThan(30100);
+  });
+
+  it("takes a declared non-text file at its word, and inlines a declared text one", async () => {
+    await loadView();
+    const input = document.getElementById("user-input") as HTMLTextAreaElement;
+    const chips = document.getElementById("attachment-chips") as HTMLDivElement;
+    const contentOf = async (file: File): Promise<unknown> => {
+      const ev = new Event("paste", { cancelable: true }) as unknown as ClipboardEvent & { clipboardData: unknown };
+      (ev as unknown as { clipboardData: unknown }).clipboardData = {
+        items: [{ kind: "file", type: file.type, getAsFile: () => file }],
+      };
+      input.dispatchEvent(ev);
+      await vi.waitFor(() => expect(chips.querySelectorAll(".attach-chip").length).toBe(1));
+      input.value = "and this?";
+      posted.length = 0;
+      (document.getElementById("send-btn") as HTMLButtonElement).click();
+      const sendMsg = posted.find((m) => (m as { type?: string }).type === "send") as Record<string, unknown>;
+      return (sendMsg.attachments as Array<Record<string, unknown>>)[0].content;
+    };
+
+    // `application/pdf` is a binary answer we do not have to sniff twice…
+    expect(await contentOf(new File(["%PDF-1.4"], "doc.pdf", { type: "application/pdf" }))).toBeUndefined();
+    // …while a JSON payload declares itself text without being `text/*`.
+    expect(await contentOf(new File(['{"a":1}'], "x.json", { type: "application/json" }))).toBe('{"a":1}');
+  });
+
+  it("trims, bounds and refuses what only LOOKS like a place", async () => {
+    await loadView();
+    const input = document.getElementById("user-input") as HTMLTextAreaElement;
+    const paste = (text: string): Event => {
+      const ev = new Event("paste", { cancelable: true }) as unknown as ClipboardEvent & { clipboardData: unknown };
+      (ev as unknown as { clipboardData: unknown }).clipboardData = {
+        items: [],
+        getData: (t: string) => (t === "text/plain" ? text : ""),
+      };
+      input.dispatchEvent(ev);
+      return ev;
+    };
+    const tried = (): string[] =>
+      posted
+        .filter((m) => (m as { type?: string }).type === "attachPath")
+        .map((m) => String((m as { path?: unknown }).path));
+
+    // The caret never sees the padding: a path copied out of a chat that wrapped it arrives with
+    // spaces around it, and those are not part of a file name.
+    expect(paste("  /tmp/a.txt  ").defaultPrevented).toBe(true);
+    expect(tried()).toEqual(["/tmp/a.txt"]);
+
+    // Swallowing a paste is what the whole gesture costs, so it must be PREVENTED when tried…
+    posted.length = 0;
+    expect(paste("/tmp/b.txt").defaultPrevented).toBe(true);
+    // …and a whitespace-only payload is nothing at all.
+    posted.length = 0;
+    expect(paste("   ").defaultPrevented).toBe(false);
+    expect(tried()).toEqual([]);
+
+    // TWO paths on two lines: the first one is absolute, so only the newline guard keeps this a
+    // snippet instead of an attachment.
+    posted.length = 0;
+    paste("/tmp/a.txt\n/tmp/b.txt");
+    expect(tried()).toEqual([]);
+
+    // 4096 characters is a path; 4097 is a payload pretending to be one.
+    posted.length = 0;
+    paste(`/${"a".repeat(4095)}`);
+    expect(tried().length).toBe(1);
+    posted.length = 0;
+    paste(`/${"a".repeat(4096)}`);
+    expect(tried()).toEqual([]);
+  });
+
+  it("an image travels as an IMAGE, under the name its gesture deserves", async () => {
+    await loadView();
+    const input = document.getElementById("user-input") as HTMLTextAreaElement;
+    const notice = document.getElementById("attach-notice") as HTMLDivElement;
+    const chips = document.getElementById("attachment-chips") as HTMLDivElement;
+    const sendNow = (): Array<Record<string, unknown>> => {
+      input.value = "what is this?";
+      posted.length = 0;
+      (document.getElementById("send-btn") as HTMLButtonElement).click();
+      const sendMsg = posted.find((m) => (m as { type?: string }).type === "send") as Record<string, unknown>;
+      return sendMsg.attachments as Array<Record<string, unknown>>;
+    };
+
+    const pasteImage = (size?: number): void => {
+      const file = new File([new Uint8Array([137, 80, 78, 71])], "shot.png", { type: "image/png" });
+      if (size !== undefined) Object.defineProperty(file, "size", { value: size });
+      const ev = new Event("paste", { cancelable: true }) as unknown as ClipboardEvent & { clipboardData: unknown };
+      (ev as unknown as { clipboardData: unknown }).clipboardData = {
+        items: [{ kind: "file", type: "image/png", getAsFile: () => file }],
+      };
+      input.dispatchEvent(ev);
+    };
+
+    // A refusal leaves a line behind; the paste that SUCCEEDS is what retires it. If a good image
+    // reported `false` on the way out, the old line would outlive the gesture it described.
+    pasteImage(20 * 1024 * 1024);
+    await vi.waitFor(() => expect(notice.textContent).toContain("too large"));
+    pasteImage();
+    await vi.waitFor(() => expect(notice.classList.contains("hidden")).toBe(true));
+    await vi.waitFor(() => expect(chips.querySelectorAll(".attach-chip").length).toBe(1));
+
+    // …and a second one is numbered instead of stacking two chips with the same label.
+    pasteImage();
+    await vi.waitFor(() => expect(chips.querySelectorAll(".attach-chip").length).toBe(2));
+    expect(chips.textContent).toContain("Image from clipboard 2");
+
+    const first = sendNow()[0];
+    // A clipboard image has no file name worth showing, so the chip NAMES the gesture — and the
+    // payload stays an image (`isImage` + a data URI), not text that happens to look like one.
+    expect(first.name).toBe("Image from clipboard");
+    expect(first.isImage).toBe(true);
+    expect(String(first.dataUri)).toMatch(/^data:image\/png/);
+    await vi.waitFor(() => expect(chips.querySelectorAll(".attach-chip").length).toBe(0));
+
+    // A DROP keeps the real name: it came with one.
+    const dropped = new File([new Uint8Array([137, 80, 78, 71])], "diagram.png", { type: "image/png" });
+    const ev = new Event("drop", { cancelable: true }) as unknown as DragEvent & { dataTransfer: unknown };
+    (ev as unknown as { dataTransfer: unknown }).dataTransfer = {
+      files: [dropped],
+      items: [dropped],
+      types: ["Files"],
+      getData: () => "",
+    };
+    document.body.dispatchEvent(ev);
+    await vi.waitFor(() => expect(chips.querySelectorAll(".attach-chip").length).toBe(1));
+    expect(chips.textContent).toContain("diagram.png");
+
+    // …and a dropped image that arrives with NO name gets one from its type, never an empty chip.
+    input.value = "";
+    (document.getElementById("send-btn") as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(chips.querySelectorAll(".attach-chip").length).toBe(0));
+    const nameless = new File([new Uint8Array([137, 80, 78, 71])], "", { type: "image/png" });
+    const ev2 = new Event("drop", { cancelable: true }) as unknown as DragEvent & { dataTransfer: unknown };
+    (ev2 as unknown as { dataTransfer: unknown }).dataTransfer = {
+      files: [nameless],
+      items: [nameless],
+      types: ["Files"],
+      getData: () => "",
+    };
+    document.body.dispatchEvent(ev2);
+    await vi.waitFor(() => expect(chips.querySelectorAll(".attach-chip").length).toBe(1));
+    expect(chips.textContent).toContain("image.png");
+  });
+
+  it("a file the webview cannot READ is a refusal, not silence", async () => {
+    await loadView();
+    const notice = document.getElementById("attach-notice") as HTMLDivElement;
+    const chips = document.getElementById("attachment-chips") as HTMLDivElement;
+    const input = document.getElementById("user-input") as HTMLTextAreaElement;
+    const paste = (file: File): void => {
+      const ev = new Event("paste", { cancelable: true }) as unknown as ClipboardEvent & { clipboardData: unknown };
+      (ev as unknown as { clipboardData: unknown }).clipboardData = {
+        items: [{ kind: "file", type: file.type, getAsFile: () => file }],
+      };
+      input.dispatchEvent(ev);
+    };
+
+    // Before this, a file that could not be decoded simply never produced a chip: the reader was
+    // left to conclude that the paste had not happened.
+    class FailingReader {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      result: unknown = null;
+      error = new Error("cannot read");
+      readAsDataURL(): void {
+        queueMicrotask(() => this.onerror?.());
+      }
+      readAsText(): void {
+        queueMicrotask(() => this.onerror?.());
+      }
+      readAsArrayBuffer(): void {
+        queueMicrotask(() => this.onerror?.());
+      }
+    }
+    const real = window.FileReader;
+    (window as unknown as { FileReader: unknown }).FileReader = FailingReader;
+    try {
+      paste(new File([new Uint8Array([137, 80, 78, 71])], "broken.png", { type: "image/png" }));
+      await vi.waitFor(() => expect(notice.textContent).toContain("could not be read"));
+      // A clipboard image is named after the GESTURE, not after the file it came from.
+      expect(notice.textContent).toContain("Image from clipboard");
+      expect(chips.querySelectorAll(".attach-chip").length).toBe(0);
+
+      // A DROP keeps the real name, and it is the name the notice must use: it is the only way the
+      // reader knows WHICH of the things they dragged failed.
+      const broken = new File([new Uint8Array([137, 80, 78, 71])], "broken.png", { type: "image/png" });
+      const drop = new Event("drop", { cancelable: true }) as unknown as DragEvent & { dataTransfer: unknown };
+      (drop as unknown as { dataTransfer: unknown }).dataTransfer = {
+        files: [broken],
+        items: [broken],
+        types: ["Files"],
+        getData: () => "",
+      };
+      document.body.dispatchEvent(drop);
+      await vi.waitFor(() => expect(notice.textContent).toContain("broken.png"));
+      expect(chips.querySelectorAll(".attach-chip").length).toBe(0);
+
+      // A file we meant to SNIFF and could not read is a plain attachment without inlined content,
+      // not a refusal: the bytes are still the host's to read.
+      notice.textContent = "";
+      paste(new File(["abc"], "mystery"));
+      await vi.waitFor(() => expect(chips.querySelectorAll(".attach-chip").length).toBe(1));
+      input.value = "what is it?";
+      posted.length = 0;
+      (document.getElementById("send-btn") as HTMLButtonElement).click();
+      const sendMsg = posted.find((m) => (m as { type?: string }).type === "send") as Record<string, unknown>;
+      expect((sendMsg.attachments as Array<Record<string, unknown>>)[0].content).toBeUndefined();
+    } finally {
+      (window as unknown as { FileReader: unknown }).FileReader = real;
+    }
+  });
+
+  it("refuses a BINARY over the cap, and inlines nothing it cannot call text", async () => {
+    await loadView();
+    const notice = document.getElementById("attach-notice") as HTMLDivElement;
+    const chips = document.getElementById("attachment-chips") as HTMLDivElement;
+    const input = document.getElementById("user-input") as HTMLTextAreaElement;
+    const sendNow = (): Array<Record<string, unknown>> => {
+      input.value = "read it";
+      posted.length = 0;
+      (document.getElementById("send-btn") as HTMLButtonElement).click();
+      const sendMsg = posted.find((m) => (m as { type?: string }).type === "send") as Record<string, unknown>;
+      return sendMsg.attachments as Array<Record<string, unknown>>;
+    };
+    /** Paste ONE file, wait for its chip, then send it: the payload is the whole story. */
+    const pasteOnce = async (file: File): Promise<Record<string, unknown>> => {
+      const before = chips.querySelectorAll(".attach-chip").length;
+      const ev = new Event("paste", { cancelable: true }) as unknown as ClipboardEvent & { clipboardData: unknown };
+      (ev as unknown as { clipboardData: unknown }).clipboardData = {
+        items: [{ kind: "file", type: file.type, getAsFile: () => file }],
+      };
+      input.dispatchEvent(ev);
+      await vi.waitFor(() => expect(chips.querySelectorAll(".attach-chip").length).toBe(before + 1));
+      return sendNow()[0];
+    };
+    const sizedPdf = (name: string, size: number): File => {
+      const file = new File(["%PDF-1.4"], name, { type: "application/pdf" });
+      Object.defineProperty(file, "size", { value: size });
+      return file;
+    };
+
+    // A binary has to travel WHOLE, so the hard cap still applies — the text rule must not leak
+    // into it just because the reader dropped it.
+    const ev = new Event("paste", { cancelable: true }) as unknown as ClipboardEvent & { clipboardData: unknown };
+    (ev as unknown as { clipboardData: unknown }).clipboardData = {
+      items: [{ kind: "file", type: "application/pdf", getAsFile: () => sizedPdf("huge.pdf", 20 * 1024 * 1024) }],
+    };
+    input.dispatchEvent(ev);
+    await vi.waitFor(() => expect(notice.textContent).toContain("too large"));
+    expect(chips.querySelectorAll(".attach-chip").length).toBe(0);
+    posted.length = 0;
+
+    // The cap is a LIMIT: a binary of exactly 15 MB still travels, and travels as a FILE.
+    const exact = await pasteOnce(sizedPdf("exact.pdf", 15 * 1024 * 1024));
+    expect(exact.name).toBe("exact.pdf");
+    expect(exact.isImage).toBe(false);
+    expect(exact.content).toBeUndefined();
+
+    // A file with no name at all still needs a label: the chip cannot be blank.
+    expect((await pasteOnce(new File(["anon"], "", { type: "text/plain" }))).content).toBe("anon");
+    expect((await pasteOnce(new File(["named"], "notes.txt", { type: "text/plain" }))).name).toBe("notes.txt");
+
+    // An EMPTY file is not text: there is nothing to inline.
+    expect((await pasteOnce(new File([], "empty"))).content).toBeUndefined();
+
+    // The NAME wins where it is a text extension, even with a NUL byte inside: a `.ts` is text
+    // because the reader said so, and `attachedFiles` must not second-guess it.
+    expect((await pasteOnce(new File(["a\u0000b"], "weird.ts", { type: "" }))).content).toBe("a\u0000b");
+
+    // A declared `application/*` that is not the json/xml family is a binary answer, and a
+    // LOOKALIKE of one (“application/jsonx”) does not get in on the prefix.
+    expect((await pasteOnce(new File(["abc"], "x", { type: "application/xtext/" }))).content).toBeUndefined();
+    expect((await pasteOnce(new File(["abc"], "y", { type: "application/jsonx" }))).content).toBeUndefined();
+  });
+
+  it("sniffs only the HEAD of the bytes: a NUL deeper in the file is not a reason to refuse", async () => {
+    await loadView();
+    const chips = document.getElementById("attachment-chips") as HTMLDivElement;
+    const input = document.getElementById("user-input") as HTMLTextAreaElement;
+
+    // No extension and no mime: the bytes have to answer. They answer about the first 512 of them,
+    // because that is what a person means by “is this file text” — reading gigabytes to find one
+    // stray byte the prompt would never show is the cost this decision must not pay.
+    const file = new File([`${"a".repeat(600)}\u0000tail`], "notes");
+    const ev = new Event("paste", { cancelable: true }) as unknown as ClipboardEvent & { clipboardData: unknown };
+    (ev as unknown as { clipboardData: unknown }).clipboardData = {
+      items: [{ kind: "file", type: "", getAsFile: () => file }],
+    };
+    input.dispatchEvent(ev);
+    await vi.waitFor(() => expect(chips.querySelectorAll(".attach-chip").length).toBe(1));
+
+    input.value = "and?";
+    posted.length = 0;
+    (document.getElementById("send-btn") as HTMLButtonElement).click();
+    const sendMsg = posted.find((m) => (m as { type?: string }).type === "send") as Record<string, unknown>;
+    const atts = sendMsg.attachments as Array<Record<string, unknown>>;
+    expect(String(atts[0].content)).toContain("aaaa");
+    expect(atts[0].isImage).toBe(false);
+  });
+
+  it("cuts at exactly 30 000 characters and says nothing it did not have to", async () => {
+    await loadView();
+    const chips = document.getElementById("attachment-chips") as HTMLDivElement;
+    const input = document.getElementById("user-input") as HTMLTextAreaElement;
+
+    const file = new File(["a".repeat(30000)], "exact.log", { type: "text/plain" });
+    const ev = new Event("paste", { cancelable: true }) as unknown as ClipboardEvent & { clipboardData: unknown };
+    (ev as unknown as { clipboardData: unknown }).clipboardData = {
+      items: [{ kind: "file", type: "text/plain", getAsFile: () => file }],
+    };
+    input.dispatchEvent(ev);
+    await vi.waitFor(() => expect(chips.querySelectorAll(".attach-chip").length).toBe(1));
+
+    input.value = "all of it";
+    posted.length = 0;
+    (document.getElementById("send-btn") as HTMLButtonElement).click();
+    const sendMsg = posted.find((m) => (m as { type?: string }).type === "send") as Record<string, unknown>;
+    const atts = sendMsg.attachments as Array<Record<string, unknown>>;
+    // The limit is INCLUSIVE: a file that fits is not “truncated”, and saying it was would teach the
+    // reader to distrust a marker that is otherwise always true.
+    expect(String(atts[0].content).length).toBe(30000);
+    expect(String(atts[0].content)).not.toContain("Content truncated");
+  });
+
+  it("a DROPPED path is tried as an attachment, and nothing is inserted behind its back", async () => {
+    await loadView();
+    const input = document.getElementById("user-input") as HTMLTextAreaElement;
+
+    const ev = new Event("drop", { cancelable: true }) as unknown as DragEvent & { dataTransfer: unknown };
+    (ev as unknown as { dataTransfer: unknown }).dataTransfer = {
+      files: [],
+      items: [],
+      types: ["text/plain"],
+      getData: (t: string) => (t === "text/plain" ? "src/chat/view.ts" : ""),
+    };
+    document.body.dispatchEvent(ev);
+
+    // Text that NAMES a place is the same gesture as pasting it: tried ONCE, and only inserted if
+    // the host says there is nothing there (see the refusal handler).
+    await vi.waitFor(() =>
+      expect(posted).toContainEqual({ type: "attachPath", path: "src/chat/view.ts", gesture: "text" }),
+    );
+    expect(posted.filter((m) => (m as { type?: string }).type === "attachPath").length).toBe(1);
+    expect(input.value).toBe("");
+  });
+
+  it("puts the returned text back the way an `input` event would: sized, menu-aware, focused", async () => {
+    await loadView();
+    const input = document.getElementById("user-input") as HTMLTextAreaElement;
+    const menu = document.getElementById("slash-menu") as HTMLDivElement;
+
+    // A paste the panel swallowed must leave the composer in the state TYPING would have: this is
+    // the difference between “the text came back” and “the text was dropped into an unattended box”.
+    hostMessage({ type: "attachRefused", path: "/skill", reason: "missing", text: "/skill", gesture: "text" });
+    expect(input.value).toBe("/skill");
+    expect(document.activeElement).toBe(input);
+    expect(input.style.height).not.toBe("");
+    expect(menu.classList.contains("hidden")).toBe(false);
+  });
+
+  it("a refusal payload that is not text does not reach the prompt", async () => {
+    await loadView();
+    const notice = document.getElementById("attach-notice") as HTMLDivElement;
+    const input = document.getElementById("user-input") as HTMLTextAreaElement;
+
+    // The host sends `text` only for a TEXT gesture, and this is the panel's own fence: something
+    // typed, or nothing. A number would become the string "42" in the reader's prompt.
+    hostMessage({ type: "attachRefused", path: "/Users/me/proj/gone.txt", reason: "missing", text: 42 });
+    expect(input.value).toBe("");
+    expect(notice.textContent).toContain("“gone.txt” is not there any more");
+  });
+
+  it("a pasted path the host cannot attach comes back as TEXT, not as an accusation", async () => {
+    await loadView();
+    const input = document.getElementById("user-input") as HTMLTextAreaElement;
+    const notice = document.getElementById("attach-notice") as HTMLDivElement;
+
+    const ev = new Event("paste", { cancelable: true }) as unknown as ClipboardEvent & { clipboardData: unknown };
+    (ev as unknown as { clipboardData: unknown }).clipboardData = {
+      items: [],
+      getData: (t: string) => (t === "text/plain" ? "/qualcosa" : ""),
+    };
+    input.dispatchEvent(ev);
+    expect(posted).toContainEqual({ type: "attachPath", path: "/qualcosa", gesture: "text" });
+
+    // The host answers "there is nothing there", and the text the reader pasted goes back in the
+    // prompt — SILENTLY: they pasted text, they get text. RED before the fix: the paste vanished and
+    // the line read “Nothing to attach: “qualcosa” is not there any more”, which is a strange thing
+    // to say about a placeholder the reader meant to type.
+    hostMessage({ type: "attachRefused", path: "/qualcosa", reason: "missing", text: "/qualcosa" });
+    expect(input.value).toBe("/qualcosa");
+    expect(notice.classList.contains("hidden")).toBe(true);
+  });
+
+  it("drops PLAIN TEXT into the prompt instead of swallowing it", async () => {
+    await loadView();
+    const input = document.getElementById("user-input") as HTMLTextAreaElement;
+    const notice = document.getElementById("attach-notice") as HTMLDivElement;
+
+    const ev = new Event("drop", { cancelable: true }) as unknown as DragEvent & { dataTransfer: unknown };
+    (ev as unknown as { dataTransfer: unknown }).dataTransfer = {
+      files: [],
+      items: [],
+      types: ["text/plain"],
+      getData: (t: string) => (t === "text/plain" ? "line one\nline two" : ""),
+    };
+    document.body.dispatchEvent(ev);
+
+    // A selection dragged out of the editor is a PASTE. The whole window takes the drop with
+    // `preventDefault`, so before this the text vanished and “nothing to attach” blamed the reader
+    // for text that never had anything to attach — and only its FIRST line was ever looked at.
+    await vi.waitFor(() => expect(input.value).toBe("line one\nline two"));
+    expect(posted).not.toContainEqual(expect.objectContaining({ type: "attachPath" }));
+    expect(notice.classList.contains("hidden")).toBe(true);
   });
 
   it("ignores a plain-text paste (keeps default behaviour)", async () => {
@@ -2038,6 +2795,44 @@ describe("view webview client", () => {
     // The halo beats on the bubble's ::after, and a pseudo-element takes no inline style: the same
     // offset has to reach it as a custom property, or the glow starts a full cycle late.
     expect(bubble.style.getPropertyValue("--pulse-delay")).toMatch(/^-\d+(\.\d+)?ms$/);
+  });
+
+  it("the pulse sweep survives an animation whose target is not an element", async () => {
+    await loadView();
+    // A attended surface: born mid-run, phase-locked by an offset the sweep has to retire.
+    const surface = document.createElement("div");
+    surface.style.animationDelay = "-300ms";
+    surface.style.setProperty("--pulse-delay", "-300ms");
+    document.body.appendChild(surface);
+    const anim = (animationName: string, target: unknown): Record<string, unknown> => ({
+      animationName,
+      effect: { target },
+      startTime: 5,
+    });
+    const real = document.getAnimations;
+    (document as unknown as { getAnimations: () => unknown[] }).getAnimations = () => [
+      anim("harny-pulse", surface),
+      // A cancelled animation keeps its `effect`, but the effect's target is gone — and `null` has
+      // no `style`: an unconditional write would throw out of the keydown that started the turn.
+      anim("harny-pulse", null),
+      // An SVG node is not an HTMLElement, and the sweep is written for inline HTML styles.
+      anim("harny-pulse", document.createElementNS("http://www.w3.org/2000/svg", "circle")),
+      // A finished animation can lose its effect entirely: reading `.target` off `null` throws.
+      { animationName: "harny-pulse", effect: null, startTime: 5 },
+      anim("other-animation", surface),
+    ];
+    try {
+      const prompt = document.getElementById("user-input") as HTMLTextAreaElement;
+      prompt.value = "start the run";
+      // A turn START is what adopts the page onto the origin clock (`rebasePulse`).
+      prompt.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      expect(surface.style.animationDelay).toBe("");
+      expect(surface.style.getPropertyValue("--pulse-delay")).toBe("");
+      expect(posted.some((m) => (m as { type?: string }).type === "send")).toBe(true);
+    } finally {
+      (document as unknown as { getAnimations: typeof real }).getAnimations = real;
+      surface.remove();
+    }
   });
 
   it("the Working bar and the play key land on the ONE clock, not on their own zero", async () => {
@@ -2992,6 +3787,123 @@ describe("view webview client", () => {
 
     expect(msgs.querySelector(".msg.error")?.textContent).toContain("interrupted");
     expect(msgs.scrollTop).toBe(900);
+  });
+
+  // ── The tab goes away and comes back (retainContextWhenHidden: the DOM survives, the GEOMETRY
+  // does not) ──
+  // Reported defect: coming back to the panel from another tab, the last shell block of the turn
+  // was not on screen and the stop line sat higher than the end of the list — the transcript had
+  // grown while the tab was hidden and nothing had taken the end back. While the view is away the
+  // box is COLLAPSED (`clientHeight` 0), so no pin taken there means anything: the position has to
+  // be re-taken on the way BACK, and the run may even have finished meanwhile (the Follow is out
+  // and `pinToBottom` refuses), which is exactly the case that leaves the tail below the fold.
+  it("coming back to the panel takes the end a hidden stream grew away from", async () => {
+    await loadView();
+    const box = stubTranscriptBox();
+    box.scrollTo(200); // at the end: 500 - 300
+    hostMessage({ type: "status", workingIds: ["a"], active: true });
+    hostMessage({ type: "textDelta", content: "one" });
+    nextFrame();
+    expect(box.top).toBe(200);
+
+    // Away: the box collapses and the stream keeps arriving (only frames and timers are throttled).
+    setVisibility("hidden");
+    box.hide();
+    box.grow(900);
+    hostMessage({ type: "textDelta", content: " and two" });
+
+    box.show();
+    setVisibility("visible");
+    nextFrame();
+
+    expect(box.top).toBe(600); // 900 - 300: the END, not the offset from before the switch
+  });
+
+  it("…and takes it even when the run ENDED while the tab was away", async () => {
+    // The reported case: the Interrupt landed while another tab was in front, so on the way back the
+    // clock is stopped and `pinToBottom` refuses — yet a reader who was AT the end is entitled to
+    // find it again: the stop line lives at the end of the turn, not below the fold.
+    await loadView();
+    const box = stubTranscriptBox();
+    box.scrollTo(200);
+    hostMessage({ type: "status", workingIds: ["a"], active: true });
+    hostMessage({ type: "textDelta", content: "half an ans" });
+    nextFrame();
+    expect(box.top).toBe(200);
+
+    setVisibility("hidden");
+    box.hide();
+    box.grow(900);
+    hostMessage({ type: "textDelta", content: "wer" });
+    hostMessage({ type: "interrupted" });
+    // The host also stops the clock — the set first, then the terminal `done` (which is what
+    // `endTurn` needs before it can put the panel's own flag out). From here `sessionBusy()` is
+    // false, so `pinToBottom` refuses every geometry that lands from now on: including the one that
+    // arrives on the way BACK. That is the whole defect.
+    hostMessage({ type: "status", workingIds: [], active: true });
+    hostMessage({ type: "done" });
+
+    box.show();
+    setVisibility("visible");
+    nextFrame();
+
+    expect(document.querySelector("#messages .msg.error")?.textContent).toContain("interrupted");
+    expect(box.top).toBe(600);
+  });
+
+  it("…while a PARKED reader comes back exactly where they left the box", async () => {
+    // The return is a pin, not an override: the permission is the same one every other pin asks for,
+    // so a reader who took the Follow back is not dragged to an end they refused — not even once.
+    await loadView();
+    const box = stubTranscriptBox();
+    box.scrollTo(120);
+    hostMessage({ type: "status", workingIds: ["a"], active: true });
+    hostMessage({ type: "textDelta", content: "one" });
+    nextFrame();
+    // The reader takes the box BACK by hand, which is what puts the Follow out (the pill goes dark
+    // from here: the permission the return asks for is the same one every other pin asks for).
+    box.scrollTo(120);
+    (document.getElementById("messages") as HTMLElement).dispatchEvent(new Event("scroll"));
+    expect(document.getElementById("autoscroll")?.getAttribute("aria-pressed")).toBe("false");
+    expect(box.top).toBe(120);
+
+    setVisibility("hidden");
+    box.hide();
+    box.grow(900);
+    hostMessage({ type: "textDelta", content: " and two" });
+
+    box.show();
+    setVisibility("visible");
+    nextFrame();
+
+    expect(box.top).toBe(120); // mid-track: the reader's line, not the end
+  });
+
+  it("a run-end refresh puts a following reader back at the END, not at the top of the chat", async () => {
+    // Reported defect: the run ends, the host re-sends the committed history, and the reader who was
+    // watching the end of the turn lands on the FIRST message of the chat. The wipe does it — an
+    // `innerHTML = ""` resets the offset to the top — and both ways back are closed: a following
+    // reader has no anchor (that is the point of `captureScrollAnchor` returning null) and the net
+    // that would take the end asks `sessionBusy()`, which the `done` just stopped.
+    await loadView();
+    const box = stubTranscriptBox(900);
+    box.scrollTo(600); // the end: 900 - 300
+    hostMessage({ type: "status", workingIds: ["a"], active: true });
+    hostMessage({ type: "textDelta", content: "the answer" });
+    nextFrame();
+    expect(box.top).toBe(600);
+    hostMessage({ type: "done" }); // the clock stops here: nothing may follow on its own from now on
+
+    hostMessage({
+      type: "refresh",
+      messages: [
+        { role: "user", content: "hi", timestamp: 1 },
+        { role: "assistant", content: "the answer", timestamp: 2 },
+      ],
+    });
+    nextFrame();
+
+    expect(box.top).toBe(600); // the end, 900 - 300 — not the top the wipe left behind
   });
 
   it("applies a switchView in place: restores the working state and locks delete for working sessions", async () => {
@@ -9694,6 +10606,91 @@ const fireResize = (el?: Element): void =>
  * test that adds content and then asserts the position is the one that says "the box has now been
  * laid out". Nothing pins before this — which is why every assertion about the end goes after it. */
 const nextFrame = (): void => fireResize(document.getElementById("messages") as HTMLElement);
+
+/** The tab going away and coming back, as far as a retained webview's document can tell: VS Code
+ * keeps the DOM, hides the frame (so the box collapses) and flips `visibilityState` at both ends of
+ * the trip. */
+function setVisibility(state: "hidden" | "visible"): void {
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+  Object.defineProperty(document, "hidden", { configurable: true, get: () => state === "hidden" });
+  document.dispatchEvent(new Event("visibilitychange"));
+}
+
+/** The transcript box as the BROWSER treats it across a tab switch. jsdom's own `scrollTop` is a
+ * plain field with no range, which lets a pin taken while the view is HIDDEN "succeed" — the one
+ * thing a collapsed box never allows: no layout means the offset reads 0 and every write is dropped.
+ * Back from the tab the offset returns where the reader left it, and every write clamps. */
+function stubTranscriptBox(initialHeight = 500, clientHeight = 300) {
+  const msgs = document.getElementById("messages") as HTMLElement;
+  let height = initialHeight;
+  let client = clientHeight;
+  let top = 0;
+  let parked = 0;
+  // While the box is empty after a wipe it has no content to scroll: the height is gone with the
+  // children and comes back with them (read lazily below, because the rebuild appends before
+  // anything asks again).
+  let wiped = false;
+  let savedHeight = initialHeight;
+  Object.defineProperty(msgs, "scrollHeight", {
+    configurable: true,
+    get: () => {
+      if (wiped && msgs.children.length > 0) {
+        wiped = false;
+        height = savedHeight;
+      }
+      return height;
+    },
+  });
+  Object.defineProperty(msgs, "clientHeight", { configurable: true, get: () => client });
+  Object.defineProperty(msgs, "scrollTop", {
+    configurable: true,
+    get: () => (client === 0 ? 0 : top),
+    set: (v: number) => {
+      if (client === 0) return; // no layout: the write goes nowhere
+      top = Math.max(0, Math.min(v, height - client));
+    },
+  });
+  // The WIPE, modelled where the browser does it: `innerHTML = ""` leaves the box empty for a
+  // moment, its content height goes with the children, and the offset is clamped to 0 — the rebuild
+  // that follows in the same handler grows the content again, and that new end is nobody's unless
+  // somebody takes it. Swallowing the assignment would leave the real children in place and the
+  // transcript doubled, so the real setter runs first and the clamp comes after.
+  let real = msgs.innerHTML;
+  const proto = Object.getOwnPropertyDescriptor(Element.prototype, "innerHTML")!;
+  Object.defineProperty(msgs, "innerHTML", {
+    configurable: true,
+    get: () => real,
+    set: (v: string) => {
+      proto.set!.call(msgs, v);
+      real = v;
+      if (v === "") {
+        top = 0;
+        savedHeight = height;
+        wiped = true;
+        height = 0;
+      }
+    },
+  });
+  return {
+    scrollTo(v: number): void {
+      top = Math.max(0, Math.min(v, height - client));
+    },
+    hide(): void {
+      parked = top;
+      client = 0;
+    },
+    show(): void {
+      client = clientHeight;
+      top = Math.min(parked, Math.max(0, height - client));
+    },
+    grow(to: number): void {
+      height = to;
+    },
+    get top(): number {
+      return top;
+    },
+  };
+}
 
 describe("context metrics line", () => {
   it("shows tokens, percent and bar, and posts compact", async () => {

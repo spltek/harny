@@ -1,3 +1,4 @@
+import { MAX_ATTACHMENT_CHARS, MAX_IMAGE_BYTES } from "../attachment-limits";
 import { renderMarkdown } from "./markdown";
 import { createPendingSection } from "./pending-section";
 import type { PendingViewItem } from "./pending-section";
@@ -639,8 +640,8 @@ let pendingSeq = 0;
  * ✂ cut key is this value (the new message is appended at that position). */
 let historyLength = 0;
 
-/** Max size of a clipboard image pasted into the chat (matches the host cap). */
-const MAX_PASTE_IMAGE_BYTES = 15 * 1024 * 1024;
+/** Bytes sniffed to decide whether a File with an unhelpful name is text (see looksLikeTextFile). */
+const TEXT_SNIFF_BYTES = 512;
 
 // ── Throttled markdown rendering for LONG streaming text ──
 // Re-rendering markdown on every delta janks the panel with long outputs
@@ -1519,6 +1520,12 @@ let handHeld = false;
 let lastOffset = messagesEl.scrollTop;
 let lastMax = messagesEl.scrollHeight - messagesEl.clientHeight;
 
+/** Where the reader stood when the panel went AWAY — the distance to the end, read on the way OUT
+ * of the tab. It has to be read there: while the view is hidden the box has no layout at all
+ * (`clientHeight` is 0), so `gapFromEnd()` is arithmetic on nothing and every pin taken in that
+ * window is a write to a range that does not exist. `null` = nobody has gone away yet. */
+let gapWhenHidden: number | null = null;
+
 /** The ledger, re-read: OUR writes and OUR surgery are not hands, and both are only known to us.
  * A write has its own number (`landOnEnd`), but a RESTRUCTURE does not: moving a node — a diff is
  * rebuilt in place — removes content
@@ -1607,10 +1614,11 @@ function pinToBottom(): void {
   landOnEnd();
 }
 
-/** The end, unconditionally. Three callers, and none of them is a follow that forgot to ask: a pin
- * that already asked its questions, the PAINT of a fresh context (see `paintPin`), and the CLOSE of
- * a turn (`endTurn`) — which asks the same two questions as `pinToBottom`, but cannot go through it,
- * because the clock `pinToBottom` checks is stopped by the statement right after. */
+/** The end, unconditionally. Four callers, and none of them is a follow that forgot to ask: a pin
+ * that already asked its questions, the PAINT of a fresh context (see `paintPin`), the CLOSE of a
+ * turn (`endTurn`) — which asks the same two questions as `pinToBottom`, but cannot go through it,
+ * because the clock `pinToBottom` checks is stopped by the statement right after — and, through
+ * `recoverPosition` below, every rebuild that destroyed a position instead of giving it up. */
 function landOnEnd(): void {
   const height = messagesEl.scrollHeight;
   const max = Math.max(0, height - messagesEl.clientHeight);
@@ -1619,6 +1627,28 @@ function landOnEnd(): void {
   // height was measured once, above: measuring is the only thing a pin costs.
   lastOffset = messagesEl.scrollTop;
   lastMax = max;
+}
+
+/** THE position rule, written once: the END belongs to whoever was AT it, and everyone else keeps the
+ * place they chose. Three moments have to answer it — a turn closing, a tab coming back, a transcript
+ * rebuilt from the host's history — and they are three moments of ONE question, so they ask it here
+ * instead of each spelling out the same `if` (three spellings is how one of them ends up with the
+ * guard missing, which is precisely what a run-end rebuild did: it dropped the only reader who was
+ * watching the end of the turn at the top of the chat).
+ *
+ * What a caller passes is what IT can know at that moment, never a second opinion on the rule:
+ * `atEnd` is the PILL while the clock is live (`endTurn`, where “following” is enforced and so also
+ * true), and the DISTANCE TO THE END once the clock is out (`recoverPosition` callers after a hidden
+ * tab or a wipe, where the pill is dark by definition and the geometry is the only witness left).
+ *
+ * The `otherwise` continuation is the parked reader's half, and it is a callback because there is
+ * nothing in common between them: off the clock with a collapsed box there is only a ledger to
+ * re-read, while a rebuild has an anchor to put back. Passing none IS the answer “there is nothing
+ * to restore” (`endTurn`). A HOLD outranks the end here too: a hand ON the box is not a reader who
+ * left, and it is the one thing this rule must never fight. */
+function recoverPosition(atEnd: boolean, otherwise?: () => void): void {
+  if (atEnd && !handHeld) landOnEnd();
+  else otherwise?.();
 }
 
 /** The END is following, and nothing is asked about who brought the box there — a drag, the wheel, a
@@ -3929,12 +3959,21 @@ function extFromMime(mime: string): string {
   return map[mime] ?? "png";
 }
 
-function readAsText(file: File): Promise<string> {
+function readAsText(file: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result ?? ""));
     reader.onerror = () => reject(reader.error);
     reader.readAsText(file);
+  });
+}
+
+function readAsBytes(blob: Blob): Promise<Uint8Array> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsArrayBuffer(blob);
   });
 }
 
@@ -3947,10 +3986,64 @@ function isTextLikeFile(mime: string, name: string): boolean {
   );
 }
 
-/** True for a single-line absolute path or file:// URI (a pasted path). */
+/** True for a single-line absolute path or file:// URI (a pasted path).
+ *
+ * Kept for the ONE caller that has an authoritative answer already — Electron's `File.path` on an
+ * OS drag — where the question is "did the drag hand me a real location?" and not "does this text
+ * look like one?". Everything a READER types goes through `pathCandidate`, which is generous on
+ * purpose and cannot lose text (see there). */
 function looksLikePath(text: string): boolean {
   if (!text || text.includes("\n")) return false;
   return /^(file:\/\/|\/|[A-Za-z]:[\\/]|\\\\)/.test(text.trim());
+}
+
+/** Recognise a pasted or dropped string as a PLACE, and return it as written (`undefined` = text).
+ *
+ * This is the decision the whole gesture hangs on, and it decides an ATTEMPT — never an outcome: a
+ * candidate the host cannot take comes back as text (see the `attachRefused` handler), so a generous
+ * guess costs one round trip and nothing else. Generosity is the point. The old rule demanded a
+ * leading `/`, so `~/proj`, `src/chat/webview/view.ts` and `C:\dev\app` were never even TRIED,
+ * while `/qualcosa` — a placeholder as often as it is a path — was tried and then loudly refused.
+ *
+ * Deliberately NOT a path, however path-shaped it looks:
+ *   · anything spanning lines — a path is one line, a snippet is not;
+ *   · a URL (`https://…`, `mailto:`): that is a reference to READ, and Harny acts on it as a link in
+ *     the prompt (`WebFetch` is the tool for it), not as a file on disk;
+ *   · a lone `/`, `~`, `.` or `..` — nothing there to open.
+ *
+ * A space is allowed in an ABSOLUTE shape only (`/Users/me/My Project` is a folder people have), and
+ * never in the relative one: prose carries slashes too (`and/or`, `12/04`, `GET /api/health`), and
+ * a space is the fence that keeps a sentence from becoming an attachment attempt. A command line
+ * (`/bin/zsh -lc …`) therefore IS a candidate — it resolves to nothing, and comes back as text. */
+function pathCandidate(raw: string): string | undefined {
+  const text = raw.trim();
+  if (text === "" || text.length > 4096) return undefined;
+  if (/[\r\n]/.test(text)) return undefined;
+  if (/^file:\/\//i.test(text)) return text;
+  // A scheme that is not a drive letter is a URL (http, https, mailto, vscode-remote…).
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(text) && !/^[A-Za-z]:[\\/]/.test(text)) return undefined;
+  if (text === "/" || text === "~" || text === "." || text === "..") return undefined;
+  // Absolute, home-relative, drive and UNC shapes: these may hold a SPACE.
+  if (/^([\\/]|~[\\/]|[A-Za-z]:[\\/])/.test(text)) return text;
+  // Workspace- or dot-relative: `src/chat/webview/view.ts`, `./src`, `../lib` — ONE token.
+  if (/^[\w.@+-]+(?:[\\/][\w.@+-]+)+[\\/]?$/.test(text)) return text;
+  return undefined;
+}
+
+/** Put text into the prompt at the caret, as if it had been typed there.
+ *
+ * The callers are the gestures that had to SWALLOW text to find out whether it named a file — a
+ * path-like paste, a plain-text drop — and had to give it back when it did not. `setRangeText`
+ * keeps the textarea's undo stack; the two `input` listeners are run by hand because no event is
+ * dispatched, and resize + slash menu is all an `input` event would do anyway. */
+function insertIntoPrompt(text: string): void {
+  if (text === "") return;
+  const start = inputEl.selectionStart ?? inputEl.value.length;
+  const end = inputEl.selectionEnd ?? start;
+  inputEl.setRangeText(text, start, end, "end");
+  resizeInput();
+  updateSlashMenu();
+  inputEl.focus();
 }
 
 /** A unique "Image from clipboard" label (numbering extra ones). */
@@ -3963,39 +4056,63 @@ function uniqueClipboardImageName(): string {
   return `${base} ${n}`;
 }
 
-/** The host refused a path this gesture pointed at (a folder, a file that moved mid-drag, one it
- * cannot read). The reason travels as a code and the SENTENCE lives here: the panel is where the
- * reader is looking, and a message the host wrote would land in the transcript's voice. */
-function attachRefusalText(path: string, reason: unknown): string {
-  const name =
+/** The last segment of a path: the sentence names the thing, not its location. */
+function attachName(path: string): string {
+  return (
     path
       .split(/[\\/]/)
       .filter((p) => p.length > 0)
-      .pop() ?? path;
-  if (reason === "folder") {
-    return `Nothing to attach: “${name}” is a folder. Open it and drop the files inside.`;
-  }
+      .pop() ?? path
+  );
+}
+
+/** The host refused a path this gesture DRAGGED at (a file that moved mid-drag, one it cannot
+ * read). The reason travels as a code and the SENTENCE lives here: the panel is where the reader is
+ * looking, and a message the host wrote would land in the transcript's voice. A folder never gets
+ * here — it is not a refusal, it is a place Harny can go and look (see folderAsTextText). */
+function attachRefusalText(path: string, reason: unknown): string {
+  const name = attachName(path);
   if (reason === "missing") {
     return `Nothing to attach: “${name}” is not there any more. It may have moved since the drag started.`;
   }
   return `Nothing to attach: “${name}” could not be read.`;
 }
 
+/** A folder is not a thing to attach, and it is not a failure either: the PATH is what Harny needs
+ * to go and look inside, so the path goes into the prompt as text.
+ *
+ * Refusing a folder — worse, swallowing the text it was pasted AS — was a limit with nothing behind
+ * it: `/qualcosa`, `~/proj`, `src/chat` are PLACES, and telling the model where to look is exactly
+ * what a prompt is for. Harny can inspect a folder; it just cannot attach one. */
+function folderAsTextText(path: string): string {
+  return `“${attachName(path)}” is a folder: the path is in the prompt, so Harny can look inside.`;
+}
+
 /** Attach one pasted/dropped File: images inline as a data URI, text files
- * inline as text; binary files (e.g. PDF) are attached with a clear note.
+ * inline as their head; binary files (e.g. PDF) are attached with a clear note.
  *
  * Returns TRUE when something was actually attached. The caller needs the difference: a gesture can
  * be HANDLED and still have attached nothing (a file over the limit, an image whose bytes cannot be
  * read), and it used to count those as successes, so the one line that said why was wiped by the
- * same gesture that produced it. The refusal wording belongs here, next to the test that decides it. */
+ * same gesture that produced it. The refusal wording belongs here, next to the test that decides it.
+ *
+ * The SIZE rule is not the same for every kind, and the difference is what a file is FOR:
+ *   · an image travels INLINE as a data URI, so its size is the panel's memory and the host cap —
+ *     a hard limit, said out loud;
+ *   · text is CONTEXT, and only its head is context (30 000 characters survive into the prompt —
+ *     see `readTextHead`), so a 40 MB log is a perfectly good attachment and refusing it was a
+ *     limit pretending to know better than the reader;
+ *   · anything else (a PDF, a zip) has to travel WHOLE, so the same hard limit applies. */
 async function attachPastedFile(file: File, source: "clipboard" | "drop" = "clipboard"): Promise<boolean> {
-  if (file.size > MAX_PASTE_IMAGE_BYTES) {
-    // A rejected paste/drop reports itself beside the chips too: it is the same gesture, and a
-    // bubble in the transcript would interrupt a live answer to say no.
-    showAttachNotice(`That file is too large (${formatBytes(file.size)}): the limit is 15 MB.`);
-    return false;
-  }
   if (file.type.startsWith("image/")) {
+    if (file.size > MAX_IMAGE_BYTES) {
+      // A rejected paste/drop reports itself beside the chips too: it is the same gesture, and a
+      // bubble in the transcript would interrupt a live answer to say no.
+      showAttachNotice(
+        `That image is too large (${formatBytes(file.size)}): a preview travels inline, and the limit is ${formatBytes(MAX_IMAGE_BYTES)}.`,
+      );
+      return false;
+    }
     // Clipboard images have no meaningful file name: call them
     // "Image from clipboard". Dropped images keep their real name.
     const name = source === "clipboard" ? uniqueClipboardImageName() : file.name || `image.${extFromMime(file.type)}`;
@@ -4009,16 +4126,65 @@ async function attachPastedFile(file: File, source: "clipboard" | "drop" = "clip
       return false;
     }
   }
+  const textLike = await looksLikeTextFile(file);
+  if (!textLike && file.size > MAX_IMAGE_BYTES) {
+    showAttachNotice(
+      `That file is too large (${formatBytes(file.size)}): the limit is ${formatBytes(MAX_IMAGE_BYTES)}.`,
+    );
+    return false;
+  }
   let content: string | undefined;
-  if (isTextLikeFile(file.type, file.name)) {
+  if (textLike) {
     try {
-      content = await readAsText(file);
+      content = await readTextHead(file);
     } catch {
       /* ignore */
     }
   }
   attachedFiles.push({ name: file.name || "file", path: "", size: file.size, isImage: false, content });
   return true;
+}
+
+/** Can this File be inlined as TEXT? The NAME is a hint, not the answer.
+ *
+ * `isTextLikeFile` knows the extensions a reader expects to be text, and `Makefile`, `Dockerfile`,
+ * `.gitignore` (no extension at all), `.tsv`, `.kt`, `.proto` are not on that list — so they were
+ * attached as an empty chip whose only payload, one turn later, was a note saying its content was
+ * not available: a file the reader can SEE, handed over and lost. The first bytes decide instead,
+ * which is what the host already does for a path (`classifyContent`) — and a declared mime that is
+ * not text (pdf, image, zip) is an answer we do not have to sniff twice. */
+async function looksLikeTextFile(file: File): Promise<boolean> {
+  if (isTextLikeFile(file.type, file.name)) return true;
+  if (file.size === 0) return false; // nothing to inline, and "empty" is not "binary"
+  const declared = file.type;
+  if (
+    declared !== "" &&
+    !declared.startsWith("text/") &&
+    !/^application\/(json|xml|javascript|x-yaml|yaml)\b/.test(declared)
+  ) {
+    return false;
+  }
+  try {
+    const head = await readAsBytes(file.slice(0, TEXT_SNIFF_BYTES));
+    // The same fence `isBinaryText` uses on the host: no text encoding produces a NUL byte.
+    for (let i = 0; i < head.length; i++) if (head[i] === 0) return false;
+    return head.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** The HEAD of a text file, and only the head — cut where the prompt would cut it anyway, and SAYING
+ * so. Reading the whole file would spend the webview's memory on bytes the host drops one message
+ * later (`MAX_ATTACHMENT_CHARS`), and it is what made a big log a refusal rather than an attachment.
+ * The slice asks for `MAX_ATTACHMENT_CHARS * 4` bytes because UTF-8 spends at most 4 on a character,
+ * so the prefix always holds enough; the character cut then happens on the decoded string, where the
+ * limit actually lives. */
+async function readTextHead(file: File): Promise<string> {
+  const slice = file.slice(0, MAX_ATTACHMENT_CHARS * 4);
+  const head = await readAsText(slice);
+  if (slice.size >= file.size && head.length <= MAX_ATTACHMENT_CHARS) return head;
+  return `${head.slice(0, MAX_ATTACHMENT_CHARS)}\n\n[Content truncated: the first ${MAX_ATTACHMENT_CHARS} characters of ${formatBytes(file.size)}]`;
 }
 
 /** Drag & drop: VS Code explorer drags arrive as text/uri-list; OS drags as
@@ -4066,10 +4232,23 @@ async function handleDrop(e: DragEvent): Promise<void> {
     attached = true;
   }
 
-  // 3) A plain-text path.
-  const plain = (dt?.getData("text/plain") || "").split(/\r?\n/).map((l) => l.trim())[0] ?? "";
-  if (!attached && plain && looksLikePath(plain)) {
-    vscode.postMessage({ type: "attachPath", path: plain });
+  // 3) Plain text: a PATH (try to attach it) or anything else (it is a PASTE — see below).
+  // `pathCandidate` already refuses a multi-line payload, so no first-line trimming here: cutting at
+  // the first newline was why a dropped SNIPPET kept only its first line.
+  const rawPlain = dt?.getData("text/plain") ?? "";
+  const candidate = pathCandidate(rawPlain);
+  if (!attached && candidate) {
+    // `gesture: "text"`: the host may refuse it, and then the TEXT must come back (a path that
+    // arrived as text is a place to look, not a broken attachment).
+    vscode.postMessage({ type: "attachPath", path: candidate, gesture: "text" });
+    attached = true;
+  } else if (!attached && rawPlain.trim() !== "") {
+    // A selection dragged out of the editor arrives as text/plain, and the WHOLE window takes the
+    // drop with `preventDefault` — so without this the text was swallowed and the reader was told
+    // "nothing to attach" about text that never had anything to attach. The WHOLE payload goes in,
+    // not the first line: a dropped snippet is a snippet, and cutting it at its first newline lost
+    // every line after it. (Paths are the only single-line case, and they are handled above.)
+    insertIntoPrompt(rawPlain);
     attached = true;
   }
 
@@ -4174,10 +4353,17 @@ async function handlePaste(e: ClipboardEvent): Promise<void> {
     return;
   }
   const rawText = data && typeof data.getData === "function" ? data.getData("text/plain") : "";
-  const text = (rawText ?? "").trim();
-  if (looksLikePath(text)) {
+  // `pathCandidate` and not "starts with a slash": pasted text can name a HOME folder (`~/proj`) or
+  // a workspace one (`src/chat`), which the old rule never even tried — and a URL is left as a URL,
+  // because a link belongs in the prompt where Harny can read it, not in a chip.
+  const candidate = pathCandidate(rawText ?? "");
+  if (candidate) {
     e.preventDefault();
-    vscode.postMessage({ type: "attachPath", path: text });
+    // `gesture: "text"` says HOW this path arrived: pasted, not dragged. The host tries the same
+    // attachment, but if it cannot be made the reader gets the text BACK in the prompt instead of
+    // a refusal — `/<qualcosa>` is a placeholder as often as it is a path, and losing it to
+    // "Nothing to attach" was the whole bug (see the `attachRefused` handler).
+    vscode.postMessage({ type: "attachPath", path: candidate, gesture: "text" });
   }
   // Otherwise: normal text paste.
 }
@@ -4204,11 +4390,27 @@ window.addEventListener("resize", resizeInputSoon);
 // it comes back (or the resize ends) the buffered stream must show at once
 // instead of waiting for a frame that may not come.
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState !== "visible") return;
+  if (document.visibilityState !== "visible") {
+    // Read the position BEFORE the layout goes away (see `gapWhenHidden`).
+    gapWhenHidden = gapFromEnd();
+    return;
+  }
   flushStreamingMd();
   for (const bubble of Array.from(messagesEl.querySelectorAll(".msg.tool.subagent"))) {
     flushSubAgentMd(bubble);
   }
+  // Everything that landed while the tab was away — the flush just above, the tool bubbles the run
+  // kept appending, the stop line of an interrupt — grew a transcript no pin could follow, because
+  // the box was collapsed. And if the run ENDED meanwhile the clock is stopped, so `pinToBottom`
+  // refuses from here on: the turn's last block was left BELOW the fold, which is what a reader
+  // coming back from another tab saw. A reader who was AT the end when the tab went away finds the
+  // end again; one who had parked stays on their own line (the same permission every other pin
+  // asks for, answered from the geometry read BEFORE the layout went away).
+  const wasAtEnd = gapWhenHidden !== null && gapWhenHidden <= BOTTOM_EPS;
+  gapWhenHidden = null;
+  // The restore also moves the offset under the browser's hand: the ledger takes it where the reader
+  // was not at the end, so the scroll event that follows is not read as a reader going back.
+  recoverPosition(wasAtEnd, syncLedger);
 });
 inputEl.addEventListener("keydown", (e) => {
   // The slash menu captures navigation/selection keys while it is open.
@@ -6255,7 +6457,7 @@ function endTurn(): void {
   // does) and it is the last moment the question has an honest answer. A reader who parked is not
   // moved, and neither is one whose hand is ON the box: those are the net's own two refusals, and
   // the pin asked for here is the same question.
-  if (autoScroll && !handHeld) landOnEnd();
+  recoverPosition(autoScroll);
   releaseActive();
   setStreaming(false);
 }
@@ -7456,7 +7658,29 @@ window.addEventListener("message", (e) => {
     case "attachRefused": {
       // The host took a path from a drag/paste and could NOT attach it (see attachRefusalText):
       // separate from `attachments: []`, which is also a cancelled picker and must stay silent.
-      showAttachNotice(attachRefusalText(String(msg.path ?? ""), (msg as { reason?: unknown }).reason));
+      //
+      // What comes NEXT depends on what the path was and how it arrived, because the panel had to
+      // SWALLOW the reader's text to make the attempt:
+      //   · pasted text (`text`)  → give the very string back, at the caret. The host echoes it RAW
+      //     because `path` is decoded (`file://` unwrapped, spaces trimmed) and the prompt must get
+      //     what was pasted. A folder gets one soft line; a path that simply is not there gets
+      //     none (the reader typed text, and text is what they get back).
+      //   · a DRAGGED folder      → the path goes in as text: Harny cannot attach a folder, but it
+      //     can absolutely look inside one, and the old refusal threw away the only useful part.
+      const path = String(msg.path ?? "");
+      const reason = (msg as { reason?: unknown }).reason;
+      const typed = (msg as { text?: unknown }).text;
+      if (typeof typed === "string" && typed !== "") {
+        insertIntoPrompt(typed);
+        showAttachNotice(reason === "folder" ? folderAsTextText(path) : "");
+        break;
+      }
+      if (reason === "folder") {
+        insertIntoPrompt(path);
+        showAttachNotice(folderAsTextText(path));
+        break;
+      }
+      showAttachNotice(attachRefusalText(path, reason));
       break;
     }
     case "attachments": {
@@ -7799,6 +8023,17 @@ window.addEventListener("message", (e) => {
       // Capture the reading position BEFORE the wipe: without it the rebuild lands at
       // the same pixel offset in a DIFFERENT transcript (see captureScrollAnchor).
       const anchor = captureScrollAnchor();
+      // …and capture the POSITION that anchor does not cover. A following reader gets no anchor on
+      // purpose — the rebuild is supposed to take the end for them — and that promise was never
+      // kept, because the wipe itself is what loses the position: `innerHTML = ""` leaves the box
+      // empty for a moment, the browser clamps the offset to 0 with it, and the rebuild grows the
+      // content again with nobody to take that new end. The run-end refresh makes it the reported
+      // case: it arrives after the `done` that stopped the clock, so the pill is off and
+      // `pinToBottom` refuses every geometry that follows — the reader who was watching the end of a
+      // turn came back to the FIRST message of the chat. Read the distance to the end HERE, while
+      // the old transcript is still on screen and the number is true, and answer it after the
+      // rebuild: a rebuild destroyed that position, the reader did not give it up.
+      const wasAtEnd = gapFromEnd() <= BOTTOM_EPS;
       // Sections survive the rebuild too (the ANCHOR below owns the scroll): folding
       // everything back on every run-end refresh is the same loss as on a switch.
       stashViewMemory(activeId);
@@ -7833,8 +8068,10 @@ window.addEventListener("message", (e) => {
       if (Array.isArray(msg.skills)) renderSkills(msg.skills);
       // Open sections back, scroll NOT (the anchor below is authoritative there).
       restoreViewMemory(activeId);
-      // The content is settled: put the reader back where they were.
-      restoreScrollAnchor(anchor);
+      // The content is settled: put the reader back where they were — the END for whoever was at it,
+      // the ANCHOR for the reader who had parked. Off the clock is not a reason to refuse here: the
+      // clock is what the run took with it, and this position belonged to the reader.
+      recoverPosition(wasAtEnd, () => restoreScrollAnchor(anchor));
       focusPrompt();
       break;
     }
