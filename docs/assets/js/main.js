@@ -74,16 +74,29 @@
   /* ------------------------------------------------------- 02 pointer light */
   const spot = $("#spot");
   if (spot && !reduce) {
+    // HALF THE BOX: the translate places the light's CENTRE, not its corner.
+    const radius = 360;
     let tx = window.innerWidth / 2;
     let ty = window.innerHeight * 0.3;
     let cx = tx;
     let cy = ty;
     let raf = 0;
 
+    // The CSS parks the light with `left: 50%; top: 30%` + `translate(-50%, -50%)`. That is a
+    // RESTING position, and it has to go the moment the pointer takes over: `clientX/clientY` are
+    // viewport coordinates, `.atmos` is `position: fixed; inset: 0` (so 0,0 is the viewport's
+    // corner), and a transform does not replace `left/top` — it is added to it. The light's centre
+    // was therefore the cursor PLUS half a window horizontally and 30% of one vertically: down and
+    // to the right, further the wider the screen, which is exactly how it looked. Zero the origin,
+    // then write the CSS resting centre back as a transform so nothing moves on load.
+    spot.style.left = "0";
+    spot.style.top = "0";
+    spot.style.transform = `translate(${tx - radius}px, ${ty - radius}px)`;
+
     const ease = () => {
       cx += (tx - cx) * 0.08;
       cy += (ty - cy) * 0.08;
-      spot.style.transform = `translate(${cx - 360}px, ${cy - 360}px)`;
+      spot.style.transform = `translate(${cx - radius}px, ${cy - radius}px)`;
       raf = Math.abs(tx - cx) + Math.abs(ty - cy) > 0.5 ? requestAnimationFrame(ease) : 0;
     };
 

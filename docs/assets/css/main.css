@@ -255,11 +255,22 @@ pre code {
   position: absolute;
   width: 720px;
   height: 720px;
+  /* The RESTING place: the middle of the hero, for the page before a pointer has arrived and for
+     a visitor with `prefers-reduced-motion` (main.js bails out and this is all there is). main.js
+     moves it with a `transform` computed from `clientX/clientY`, which are coordinates OF THE
+     VIEWPORT — and `.atmos` is `position: fixed; inset: 0`, so its 0,0 IS the viewport's corner.
+     A translate measured in that space is therefore only correct from `left: 0; top: 0`, so the
+     script zeroes both and reproduces this exact resting centre as a transform. Without that,
+     the translate landed ON TOP of `left: 50%; top: 30%` and the light sat half a window to the
+     right and a third of a window below the cursor: a torch pointing at nobody. */
   left: 50%;
   top: 30%;
   transform: translate(-50%, -50%);
   background: radial-gradient(circle, rgba(35, 182, 205, 0.13), rgba(35, 182, 205, 0.05) 42%, transparent 66%);
-  transition: transform 0.6s linear;
+  /* NO transition on `transform`: main.js eases it itself (a 0.08 lerp per frame), and a CSS
+     transition on a property written every frame interpolates each new value over its own
+     duration, so the light trails the eased position by up to 0.6s for as long as the pointer
+     moves — the second reason it read as detached from the cursor. */
   will-change: transform;
 }
 
