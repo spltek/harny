@@ -2,22 +2,28 @@
 
 > **Your AI coding agent, inside VSCodium and VS Code.** Bring your own model — local or cloud.
 
-<img src="docs/images/harny_wall.jpg" alt="harny screenshot" width="100%" />
+**The project's home page is [harny.dev](https://harny.dev)** — the whole thing on one page: what it does,
+the guarantees table, and every feature with the evidence behind it. That link is the one to share.
 
+<img src="https://harny.dev/assets/img/harny_wall.jpg" alt="Harny in the VS Code Activity Bar" width="100%" />
+
+[![harny.dev](https://img.shields.io/badge/harny.dev-visit-d08856)](https://harny.dev)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 ![VSCodium](https://img.shields.io/badge/VSCodium-1.101%2B-blue?logo=vscodium)
 ![VS Code](https://img.shields.io/badge/VS%20Code-1.101%2B-blue)
 
 <!--
-  🎬 HERO MEDIA — drop your screenshot / GIF in `docs/images/`.
-  That folder is TRACKED by git and EXCLUDED from the .vsix (`docs/**`), so the art renders on
-  GitHub and costs nothing on install — a test pins the whole folder as never-shipped.
-  What it does NOT do is render on open-vsx.org / the Marketplace: those read the README out of
-  the PACKAGE, and the repo is PRIVATE, so raw.githubusercontent is not readable either. For
-  those two surfaces the file has to be hosted publicly and pasted as an absolute URL, or the
-  repo has to become public.
-  For a video, use a clickable thumbnail:
-  [![Watch the demo](PUBLIC_THUMBNAIL_URL)](https://youtu.be/XXXXXXXX)
+  🎬 HERO MEDIA — the hero above is an ABSOLUTE URL, and that is the whole point of it.
+  `docs/images/` stays TRACKED for the presentation art and EXCLUDED from the .vsix (`docs/**`) —
+  a test pins the whole folder as never-shipped. But the art cannot render from there on
+  open-vsx.org or the Marketplace: those two read the README out of the PACKAGE, and the repo is
+  PRIVATE, so a repo-relative path has nothing to resolve against and raw.githubusercontent is
+  not readable either. `docs/assets/img/` IS published (it is what harny.dev serves, and what its
+  og:image points at), so the hero is loaded from there: one URL that renders on GitHub, on Open
+  VSX and on the Marketplace, and a reference to the site from all three.
+  New art goes in `docs/images/` first; the copy the site serves is the one the README uses.
+  For a video, use a clickable thumbnail pointing at the public URL the same way:
+  [![Watch the demo](https://harny.dev/assets/img/PUBLIC_THUMBNAIL.jpg)](https://youtu.be/XXXXXXXX)
 -->
 
 ## Contents
@@ -125,6 +131,9 @@ code --install-extension spltek.harny-<version>.vsix
 ```
 
 Download it from the [Open VSX page](https://open-vsx.org/extension/spltek/harny) (_Download_), or build it yourself with `npm run package`.
+
+The same instructions, without a GitHub account and without cloning anything, are at
+**[harny.dev](https://harny.dev/#install)** — the site is the public face of this README.
 
 **Requirements:** the VS Code extension API **1.101+** — i.e. VSCodium 1.101+ as well (VSCodium tracks it). Harny stores sessions with the built-in `node:sqlite`, which needs Node 22.5+.
 
@@ -735,3 +744,8 @@ Releases are cut from a `vX.Y.Z` git tag: the workflow typechecks, tests, builds
 ## License
 
 MIT
+
+---
+
+**[harny.dev](https://harny.dev)** · [Open VSX](https://open-vsx.org/extension/spltek/harny) ·
+[VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=spltek.harny)

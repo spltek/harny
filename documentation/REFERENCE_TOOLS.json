@@ -1,7 +1,7 @@
 {
   "comment": "REFERENCE ONLY — the Cursor agent tool set (schema and behaviour), used as the reference for the parameter schemas. NOT read at runtime: the definitions the extension actually ships live in src/core/tools/ (one per file, with their own descriptions). This file is NOT a mirror of src/core/tools/: it defines only the subset of the Cursor set that Harny modelled itself on, so Edit / Skill / Delegate have no definition here (they exist in code alone). The two lists below are the only part to keep in sync.",
   "implemented": [
-    "Shell", "Read", "Write", "StrReplace", "Edit", "Delete", "Grep", "Glob",
+    "Shell", "Read", "Write", "StrReplace", "Edit", "Delete", "Grep", "Glob", "Git",
     "WebSearch", "WebFetch", "ReadLints", "Skill", "Delegate"
   ],
   "planned": ["AwaitShell", "SetActiveBranch", "GenerateImage"],
