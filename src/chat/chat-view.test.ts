@@ -6669,6 +6669,32 @@ describe("ChatViewProvider compaction", () => {
     expect(view.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "status", active: false }));
   });
 
+  it("the decision is the REPORTED percentage, not an estimate that can pass it", async () => {
+    const options = {
+      compactor: new Compactor(compactorFactory()),
+      compaction: DEFAULT_COMPACTION,
+    };
+    const { registry, provider } = buildHarness(options);
+    const { handler, view } = resolveWith(provider);
+    await provider.createNew(); // s1
+    await handler({ type: "setModel", model: "m", provider: "p" });
+    const rt = registry.get("s1")!;
+    rt.contextWindow = 200000;
+    // The provider counted HALF the usable budget (whatever the reserve is): the footer says
+    // 50%, and nothing is owed below 80%.
+    rt.contextTokens = 50000;
+    // …while the TEXT alone would estimate 400k tokens, far past the threshold. The estimate
+    // measures the messages, not the request: it cannot see the system prompt, the tool schemas
+    // or the content a serializer replaced with a pointer. It must not decide in the report's
+    // place — that is the number the bar never showed.
+    rt.history.replace([{ role: "user", content: "x".repeat(1_600_000), timestamp: 1 }]);
+
+    await handler({ type: "send", text: "go" });
+
+    expect(view.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "compactStart" }));
+    expect(rt.history.conversation()[0].content).toHaveLength(1_600_000); // the history is untouched
+  });
+
   it("best-effort: a failed auto-compaction does not abort the request or hang", async () => {
     const failingFactory = {
       create: vi.fn(() => ({

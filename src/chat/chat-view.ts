@@ -2732,7 +2732,10 @@ export class ChatViewProvider implements WebviewViewProvider {
   private needsCompact(rt: SessionRuntime, messages: ChatMessage[], knownTokens = 0): boolean {
     if (!this.options.compactor) return false;
     const window = clampContextWindow(rt.contextWindow ?? DEFAULT_CONTEXT_WINDOW);
-    const tokens = Math.max(knownTokens, estimateTokens(serializeConversation(messages)));
+    // The percentage the bar shows, and NOTHING on top of it: the provider's count when there is
+    // one (the same number the footer displays), the estimate only until the first report. A
+    // heuristic max()'d over a real measurement can only agree with the bar by accident.
+    const tokens = knownTokens > 0 ? knownTokens : estimateTokens(serializeConversation(messages));
     return shouldCompact(tokens, usableContext(window, this.budgetReserve(rt)), this.compactionSettings(rt));
   }
 
