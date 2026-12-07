@@ -1681,6 +1681,18 @@ function settle(handWentBack: boolean): void {
  * (any scroll of theirs withdraws it, and so does `setFollow`). */
 let paintPin = false;
 
+/** Set by a WIPE, cleared by the first scroll or geometry delivery that follows it: the movement a
+ * rebuild causes is the BROWSER's — the clamp of the instant the box was empty, or our own
+ * `landOnEnd` reported back — and never a hand. A hand cannot reach the box inside that window: the
+ * wipe and the rebuild are ONE task, and both proofs (`wheel`, `pointerdown`) are dispatched by a
+ * reader, who cannot act inside it.
+ *
+ * Reading that movement as a hand is what spent the opening allowance (`paintPin`) before the box
+ * had ever been measured, and the ledger was read with it: the offset and the ceiling it held
+ * described a transcript that no longer existed, so a clamp that fell with the height was easy to
+ * misread — the coincidence that parks a Follow the open has just granted. */
+let rebuilt = false;
+
 // ── The switch, ENFORCED ──
 //
 // While it is ON the box cannot REST away from the end: a scroll that ends anywhere else is taken
@@ -1714,6 +1726,20 @@ messagesEl.addEventListener(
 messagesEl.addEventListener(
   "scroll",
   () => {
+    // The REBUILD's own movement, not a hand — and only ONE movement wide: a `landOnEnd` the browser
+    // reports back unchanged, or the clamp of the instant the box was empty (offset 0, before the
+    // bubbles were re-appended). Nothing else comes out of a wipe; a hand cannot fit in that window
+    // at all, since both proofs (`wheel`, `pointerdown`) are dispatched by a reader and the wipe and
+    // the rebuild are the same task. Read as a hand it spent the opening allowance before the box
+    // had ever been measured — and off the clock there is no `pinToBottom` and no enabled pill, so
+    // the session was left at the previous one's pixel. See `rebuilt`.
+    if (rebuilt) {
+      rebuilt = false;
+      if (messagesEl.scrollTop === 0 || messagesEl.scrollTop === lastOffset) {
+        syncLedger();
+        return;
+      }
+    }
     const offset = messagesEl.scrollTop;
     // A HAND went back: the offset fell. That alone is not enough, because the browser lowers it too
     // — a fold closing above the viewport, an image removed, a rebuild, and the box getting TALLER —
@@ -1728,7 +1754,7 @@ messagesEl.addEventListener(
       lastMax = max;
     }
     lastOffset = offset;
-    // Any scroll ends the opening paint's allowance: on an idle session we write nothing, so a
+    // Any OTHER scroll ends the opening paint's allowance: on an idle session we write nothing, so a
     // movement there is the reader's, and it is not to be yanked back later.
     paintPin = false;
     if (handHeld) return;
@@ -1780,10 +1806,24 @@ window.addEventListener("pointercancel", releaseHand, PASSIVE);
 // lives inside the pin.
 const geometry = new ResizeObserver(() => {
   if (handHeld) return; // a drag in progress: the release pins, pinning now would fight it
+  // The rebuild has reported a height: from here the box IS the new transcript, and the next
+  // movement in it is read like any other (see `rebuilt`).
+  rebuilt = false;
   if (paintPin) {
     // The opening context has just been laid out, so this is where its end really is. It IS the
     // end: `pinToBottom` below would only repeat the write or refuse it for being off the clock.
     paintPin = false;
+    landOnEnd();
+    return;
+  }
+  // THE END BELONGS TO WHOEVER WAS AT IT — the rule `recoverPosition` already answers with, read
+  // from the LEDGER instead of from `messagesEl.scrollTop`, because a move we never heard is not a
+  // move. Off the clock there is no `pinToBottom` to ask and the pill is disabled, so this is the
+  // ONLY chance an idle session gets, and it is the case the panel kept losing: the opening lands
+  // before the transcript's LAST paint (an image decoding, a font swapping, a coalesced markdown
+  // flush), the ceiling grows under a reader who never touched anything, and the box stays a screen
+  // short of its end for as long as the session is open.
+  if (!sessionBusy() && lastOffset >= lastMax - BOTTOM_EPS && messagesEl.scrollTop === lastOffset) {
     landOnEnd();
     return;
   }
@@ -1819,23 +1859,44 @@ interface ScrollAnchor {
   index: number;
   /** How far ABOVE the edge it started (negative when it started below, i.e. a gap). */
   above: number;
+  /** The END of the transcript was on screen: this reader was reading the end, not a line. */
+  atEnd: boolean;
 }
 
 function captureScrollAnchor(): ScrollAnchor | null {
-  // Following the bottom needs no anchor: the rebuild scrolls there anyway.
-  if (autoScroll) return null;
+  // An anchor is captured for EVERY reader, following included. "Following needs no anchor: the
+  // rebuild scrolls there anyway" was true only when the rebuild TOOK the end, and it does not have
+  // to: the answer it takes is a distance, and a distance is 20px wrong the moment the last paint of
+  // a turn lands after the pin (or the Working bar hands the box back its own height). The `else` of
+  // that answer is this anchor, so a following reader who was not recognized had NOTHING to come
+  // back to, and the wipe's offset 0 — the FIRST message of the chat — became the position.
   const kids = Array.from(messagesEl.children) as HTMLElement[];
   if (kids.length === 0) return null;
-  const edge = messagesEl.getBoundingClientRect().top;
+  const box = messagesEl.getBoundingClientRect();
+  const last = kids[kids.length - 1].getBoundingClientRect();
+  // The END is a GEOMETRY, not an offset: the last block's bottom is inside the box. Generous by
+  // BOTTOM_EPS for the sub-pixel rounding of a zoom that is not 1:1. No second guard is needed for
+  // the last child having something on screen: the loop below only RETURNS for a child that does,
+  // and children stack downward, so the last one straddles that edge too whenever any child does.
+  const atEnd = last.bottom <= box.bottom + BOTTOM_EPS;
+  // `>` and not `>=`: the two differ only for a child whose bottom lands EXACTLY on the box's top
+  // edge, and there the neighbouring child yields the SAME offset (both formulas ask "put this
+  // child's top back where it was"). Stryker's `>=` survives by arithmetic identity, not by a
+  // missing test — accepted in the mutation baseline.
   for (let i = 0; i < kids.length; i++) {
     const r = kids[i].getBoundingClientRect();
-    if (r.bottom > edge) return { index: i, above: edge - r.top };
+    if (r.bottom > box.top) return { index: i, above: box.top - r.top, atEnd };
   }
-  return null; // nothing spans the edge (scrolled into the bottom padding)
+  return null; // nothing spans the edge (scrolled into the bottom padding): nothing to come back to
 }
 
 function restoreScrollAnchor(anchor: ScrollAnchor | null): void {
   if (!anchor) return;
+  // The END was on screen, so the END comes back. Not the arithmetic below: a rebuilt bubble is not
+  // the same height as the one it replaced, so "the same line as before" is a measurement of a list
+  // that no longer exists — and this reader was not parked at all, a drift of our own making was
+  // read as a park. Landing on the end is what the rebuild would have done had it answered right.
+  if (anchor.atEnd) return landOnEnd();
   const el = messagesEl.children[anchor.index] as HTMLElement | undefined;
   // The list changed under us (a compaction rewrites the head of the transcript): do
   // NOTHING. A wrong scroll is worse than no scroll, and falling back to the top or
@@ -2381,7 +2442,7 @@ function revealForMatch(node: Node): void {
   }
 }
 
-/** Keeps the two transcript action pills in sync. They are NEVER hidden — only
+/** Keeps the transcript action pills in sync. They are NEVER hidden — only
  * `disabled` changes — so the row can never reflow under the cursor. */
 function updateTranscriptActions(): void {
   // "Collapse all": only meaningful while at least one transcript section is expanded.
@@ -8038,6 +8099,7 @@ window.addEventListener("message", (e) => {
       // everything back on every run-end refresh is the same loss as on a switch.
       stashViewMemory(activeId);
       messagesEl.innerHTML = "";
+      rebuilt = true; // the wipe's own movement is the browser's, not a hand (see the flag)
       resetStreamState();
       // A refresh rebuilds the transcript from host messages; drop the stale
       // reference to any previously appended compaction bubble (already wiped
@@ -8779,6 +8841,7 @@ function renderViewState(state: {
   // would keep the control stack hidden for good.
   document.body.classList.remove("no-workspace");
   messagesEl.innerHTML = "";
+  rebuilt = true; // what the wipe does to the offset is the browser's (see the flag)
   resetStreamState();
   if (showHome) {
     renderWorkspaceShell();
@@ -8804,6 +8867,12 @@ function renderViewState(state: {
   // The accent fill under every knob follows its value, and a config push is what moves them
   // without an `input` event (renderContextWindow & co. write `.value` directly).
   syncRangeFills();
+  // …and the end is taken HERE, not in a delivery. A notification can be spent by a scroll event
+  // that arrives first (globally that is what `rebuilt` is for), and an idle session has nothing to
+  // fall back on: no `pinToBottom` off the clock, no pill to click. One forced layout per open, the
+  // same price `endTurn` pays for the last paint of a turn; the allowance above still stands for the
+  // growth that follows (fonts, decoded images), which this measurement cannot see yet.
+  landOnEnd();
 }
 
 /**

@@ -3906,6 +3906,128 @@ describe("view webview client", () => {
     expect(box.top).toBe(600); // the end, 900 - 300 — not the top the wipe left behind
   });
 
+  /** `n` committed messages: enough to give the transcript `n` children, which is what the anchor
+   * counts. The roles alternate so the list survives any renderer that treats a turn as a unit. */
+  const turn = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({
+      role: i % 2 === 0 ? "user" : "assistant",
+      content: `line ${i}`,
+      timestamp: i + 1,
+    }));
+
+  describe("a rebuild that cannot put the reader back on the same line", () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    /** A session that is OPEN and painted: a rebuild of the transcript needs one — with no active id
+     * the panel paints the shell and there is no list to be anchored in. */
+    const openSession = (messages: unknown[]) =>
+      hostMessage({
+        type: "switchView",
+        sessions: [{ id: "a", name: "A", createdAt: 1, updatedAt: 2, messageCount: messages.length }],
+        openIds: ["a"],
+        activeId: "a",
+        messages,
+        config: {
+          provider: "openai",
+          model: "gpt-4o",
+          hasKey: true,
+          models: [],
+          providerModels: [],
+          contextWindow: 128000,
+        },
+        workingIds: [],
+        streaming: false,
+      });
+
+    it("lands a following reader on the END, not on the first message of the chat", async () => {
+      await loadView();
+      const box = stubTranscriptBox(900, 300);
+      fakeTranscriptLayout();
+      box.scrollTo(600); // the end
+      hostMessage({ type: "status", workingIds: ["a"], active: true });
+      hostMessage({ type: "refresh", messages: turn(18) });
+      nextFrame();
+      expect(box.top).toBe(600);
+      hostMessage({ type: "done" }); // the clock stops here: nothing takes the end on its own after
+      // …and the LAST PAINT of the turn lands 20px under the pin, so the distance to the end is no
+      // longer zero and the rebuild reads it as a park. It is not one: the reader never moved.
+      box.grow(920);
+      // The host re-sends the committed history, and the five bubbles one turn was on screen
+      // rebuild into ONE: the line they were on does not exist in the new list.
+      hostMessage({ type: "refresh", messages: turn(3) });
+      expect(box.top).toBe(620); // the END of the rebuilt transcript, not the wipe's offset 0
+    });
+
+    it("does the same for a rebuild that arrives while the run is still live", async () => {
+      await loadView();
+      const box = stubTranscriptBox(900, 300);
+      fakeTranscriptLayout();
+      box.scrollTo(600);
+      hostMessage({ type: "status", workingIds: ["a"], active: true });
+      hostMessage({ type: "refresh", messages: turn(18) });
+      nextFrame();
+      box.grow(920); // a coalesced paint landed under the pin; the run is still going
+      hostMessage({ type: "refresh", messages: turn(3) }); // a compaction, a ✂ cut, a new model
+      // No frame: a live run would pin on the next delivery anyway, and the whole point is where the
+      // rebuild leaves a reader who had no anchor to be pinned FROM.
+      expect(box.top).toBe(620);
+    });
+
+    it("…and leaves a PARKED reader on the line they chose", async () => {
+      await loadView();
+      const box = stubTranscriptBox(900, 300);
+      // The panel does not start at the window's 0: the anchor is measured against the box's own top
+      // edge, and an arithmetic that ADDED it instead of subtracting would land 2×40px off.
+      fakeTranscriptLayout(900, 300, 40);
+      openSession(turn(18));
+      // The switch wiped the box, and a wiped box has no height to clamp against: let the geometry
+      // come back before parking on a real offset.
+      nextFrame();
+      box.scrollTo(300); // parked mid-transcript, three screens from the end
+      hostMessage({ type: "refresh", messages: turn(18) }); // a rebuild that keeps the list
+      expect(box.top).toBe(300); // their line — not the end, and not the first message
+    });
+
+    it("keeps the tolerance: 2px above the box's edge is still the END", async () => {
+      await loadView();
+      // 22px of content the offset can never reach (the box's own padding): the distance the rebuild
+      // reads is 20, past BOTTOM_EPS, while the END is 2px under the bottom edge.
+      const box = stubTranscriptBox(920, 300);
+      fakeTranscriptLayout(902, 300);
+      openSession(turn(18));
+      nextFrame();
+      box.scrollTo(600);
+      hostMessage({ type: "refresh", messages: turn(18) });
+      expect(box.top).toBe(620); // the end — BOTTOM_EPS is the allowance, not a special case
+    });
+
+    it("leaves the position alone when the rebuild DELETED the anchored child", async () => {
+      await loadView();
+      const box = stubTranscriptBox(900, 300);
+      fakeTranscriptLayout();
+      openSession(turn(18));
+      nextFrame();
+      box.scrollTo(300); // parked on a line that the next rebuild will not have
+      hostMessage({ type: "refresh", messages: turn(2) });
+      // NOTHING is invented from a list that no longer contains the answer: a wrong scroll is worse
+      // than no scroll. (The wipe's 0 is all we know — the rule is about not guessing.)
+      expect(box.top).toBe(0);
+    });
+
+    it("does not crash a refresh on an EMPTY transcript", async () => {
+      await loadView();
+      const box = stubTranscriptBox(900, 300);
+      fakeTranscriptLayout();
+      const msgs = document.getElementById("messages") as HTMLElement;
+      msgs.innerHTML = ""; // wiped, no children at all
+      hostMessage({ type: "refresh", messages: [] });
+      // The capture runs BEFORE the wipe, and there is no child to read a rect from: the guard is
+      // what keeps it from throwing and taking the whole refresh (and its repaint) down with it.
+      expect(msgs.children.length).toBeGreaterThan(0);
+      expect(box.top).toBe(0);
+    });
+  });
+
   it("applies a switchView in place: restores the working state and locks delete for working sessions", async () => {
     await loadView();
     const off = document.getElementById("thinking-off") as HTMLInputElement;
@@ -5102,6 +5224,176 @@ describe("view webview client", () => {
     msgs.dispatchEvent(new Event("scroll"));
     expect(msgs.scrollTop).toBe(600);
     expect(auto().getAttribute("aria-pressed")).toBe("false");
+  });
+
+  // ── The box you did NOT bring with you ──
+  // Reported defect: switching tabs between two sessions that are both STOPPED, the box came up at
+  // the pixel the session you left was parked at — mid-chat, with the last message below the fold —
+  // and going back and forth made it look as though the two shared a scrollbar.
+  //
+  // They do: `#messages` is ONE element for every session, and the offset in it survives a
+  // wipe-and-re-render, because the wipe and the rebuild are the same task. The panel's answer was
+  // the opening allowance (`paintPin`) plus the geometry net — and off the clock that is the ONLY
+  // way back: `pinToBottom` refuses a stopped session by design, and the Follow pill is DISABLED
+  // there. So every way that allowance can be spent before it is used, or used before the
+  // transcript has finished painting, is a session that opens wherever the last one happened to be.
+  describe("a session is opened from nothing", () => {
+    /** `#messages` as the browser treats it across a tab switch: ONE box, and a content height that
+     * belongs to whichever transcript is in it — so a switch has to be told the height the NEW one
+     * will have, which is exactly what the panel cannot know before the rebuild. */
+    function switchBox(current: number) {
+      const msgs = document.getElementById("messages") as HTMLElement;
+      let height = current;
+      Object.defineProperty(msgs, "scrollHeight", { configurable: true, get: () => height });
+      Object.defineProperty(msgs, "clientHeight", { configurable: true, value: 300 });
+      Object.defineProperty(msgs, "scrollTop", { configurable: true, writable: true, value: 0 });
+      return {
+        msgs,
+        /** The rebuilt transcript: the bubbles are in the box, so this is its height now. */
+        rebuild(to: number) {
+          height = to;
+        },
+        /** The browser reporting a movement of the offset it kept from the other session — the clamp
+         * of a wipe, or the re-anchor onto nodes it has never seen. jsdom emits none of this on its
+         * own, and it always arrives BEFORE the geometry net's notification: that is the race. */
+        report() {
+          msgs.dispatchEvent(new Event("scroll"));
+        },
+      };
+    }
+
+    const A = { id: "a", name: "A", createdAt: 1, updatedAt: 2, messageCount: 1 };
+    const B = { id: "b", name: "B", createdAt: 1, updatedAt: 2, messageCount: 1 };
+    const go = (id: "a" | "b", seq: number, workingIds: string[] = []) =>
+      hostMessage({
+        type: "switchView",
+        switchSeq: seq,
+        sessions: [A, B],
+        openIds: ["a", "b"],
+        activeId: id,
+        messages: [{ role: "user", content: "go", timestamp: 1 }],
+        config: {},
+        workingIds,
+        streaming: workingIds.length > 0,
+      });
+
+    it("lands on the end of the session you ENTER, not on the pixel of the one you left", async () => {
+      await loadView(); // activeId "a"
+      const box = switchBox(500); // A: 500px of transcript, a 300px box → its end is 200
+      box.msgs.scrollTop = 200; // …and that is where A was left
+      box.rebuild(1200); // B's transcript is TALLER, so the carried offset is a valid MID-point of it
+      go("b", 1);
+      box.report(); // the browser's own movement during the rebuild, before the net's notification
+      nextFrame();
+
+      expect(box.msgs.scrollTop).toBe(900); // 1200 - 300, the end of the session that is now open
+    });
+
+    it("…and it does not wait for a frame: a stopped session has no second chance", async () => {
+      await loadView();
+      const box = switchBox(500);
+      box.msgs.scrollTop = 200;
+      box.rebuild(1200);
+      go("b", 1);
+
+      // No `nextFrame()`: the delivery may never come (a webview that is not laid out), or a scroll
+      // event may spend the allowance before it does. Off the clock there is no `pinToBottom` and no
+      // enabled pill, so "the net will take it" is not an answer for a session nobody is running.
+      expect(box.msgs.scrollTop).toBe(900);
+    });
+
+    it("keeps the end when the transcript's LAST paint lands after the opening", async () => {
+      // The opening lands on the end of what is in the DOM at the first layout — and a decoded
+      // image, a swapped font or a coalesced markdown flush lands after it. Nothing follows an idle
+      // transcript by itself, so the box used to stay one screen short of its end for as long as the
+      // session was open: the reported "bar in the middle of the chat".
+      await loadView();
+      const box = switchBox(500);
+      box.msgs.scrollTop = 200;
+      box.rebuild(1200);
+      go("b", 1);
+      nextFrame();
+      expect(box.msgs.scrollTop).toBe(900); // the opening
+
+      box.rebuild(1500); // the last paint grows the ceiling under a reader who never moved
+      nextFrame();
+      expect(box.msgs.scrollTop).toBe(1200); // 1500 - 300
+    });
+
+    it("…and leaves a PARKED reader where they are: that rule is the ceiling's, not the layout's", async () => {
+      await loadView();
+      const box = switchBox(500);
+      box.msgs.scrollTop = 200;
+      box.rebuild(1200);
+      go("b", 1);
+      nextFrame();
+
+      box.msgs.scrollTop = 300; // the reader walks up…
+      box.report(); // …a proven hand, and the ledger now holds THEIR offset
+      box.rebuild(1500);
+      nextFrame();
+
+      expect(box.msgs.scrollTop).toBe(300); // never yanked to an end they refused
+    });
+
+    it("a switch does not put out the Follow of the session it opens", async () => {
+      // The session you enter is WORKING, so this is not about the allowance: the ledger the panel
+      // carries describes the session you LEFT. A clamp delivered during the rebuild moves the offset
+      // down while the ceiling stays where it was — the arithmetic's own signature of a hand — so the
+      // switch parked a Follow it had just granted, and the entered session came up dark and halfway
+      // down. Same heights on both sides is the coincidence that let a broken ledger hide.
+      await loadView();
+      const box = switchBox(500);
+      box.msgs.scrollTop = 200; // A at its end: the ledger says 200 of 200
+      box.report();
+
+      box.rebuild(500); // B has the very same height
+      go("b", 1, ["b"]); // …and it is working, so the Follow is granted by the open itself
+      box.msgs.scrollTop = 0; // the wipe's clamp, as the browser lays the empty box out
+      box.report();
+      nextFrame();
+
+      expect(document.getElementById("autoscroll")?.getAttribute("aria-pressed")).toBe("true");
+      expect(box.msgs.scrollTop).toBe(200);
+    });
+
+    it("the clamp may arrive before a frame, and the opening still takes the end", async () => {
+      // The order of the two is the browser's business, not ours: the clamp is queued while the box
+      // is empty and the geometry net's notification comes from the layout that follows, but a
+      // delivery can also land in between — and the allowance must survive EITHER order.
+      await loadView();
+      const box = switchBox(500);
+      box.msgs.scrollTop = 200; // A at its end
+      box.report();
+
+      box.rebuild(1200); // B is taller
+      go("b", 1);
+      box.msgs.scrollTop = 0; // the wipe's clamp, reported BEFORE any delivery
+      box.report();
+      nextFrame();
+
+      expect(box.msgs.scrollTop).toBe(900);
+    });
+
+    it("two pixels short is the end: the allowance is the EPS, not less", async () => {
+      await loadView();
+      const box = switchBox(500);
+      box.msgs.scrollTop = 200;
+      box.rebuild(1200);
+      go("b", 1);
+      nextFrame();
+      expect(box.msgs.scrollTop).toBe(900);
+
+      // The reader stops 2px short of the end — BOTTOM_EPS, the same allowance the switch and the
+      // net use everywhere else. Then a late paint of the same transcript grows the ceiling: a
+      // reader who was AT the end is owed the new one, and one who was not is owed nothing.
+      box.msgs.scrollTop = 898;
+      box.report();
+      box.rebuild(1000);
+      nextFrame();
+
+      expect(box.msgs.scrollTop).toBe(700); // 1000 - 300
+    });
   });
 
   it("keeps the sections you had opened across a tab switch (and the ones you had not)", async () => {
@@ -10628,18 +10920,19 @@ function stubTranscriptBox(initialHeight = 500, clientHeight = 300) {
   let parked = 0;
   // While the box is empty after a wipe it has no content to scroll: the height is gone with the
   // children and comes back with them (read lazily below, because the rebuild appends before
-  // anything asks again).
+  // anything asks again — and a WRITE asks too: a browser lays the box out before it clamps).
   let wiped = false;
   let savedHeight = initialHeight;
+  const contentHeight = (): number => {
+    if (wiped && msgs.children.length > 0) {
+      wiped = false;
+      height = savedHeight;
+    }
+    return height;
+  };
   Object.defineProperty(msgs, "scrollHeight", {
     configurable: true,
-    get: () => {
-      if (wiped && msgs.children.length > 0) {
-        wiped = false;
-        height = savedHeight;
-      }
-      return height;
-    },
+    get: () => contentHeight(),
   });
   Object.defineProperty(msgs, "clientHeight", { configurable: true, get: () => client });
   Object.defineProperty(msgs, "scrollTop", {
@@ -10647,7 +10940,7 @@ function stubTranscriptBox(initialHeight = 500, clientHeight = 300) {
     get: () => (client === 0 ? 0 : top),
     set: (v: number) => {
       if (client === 0) return; // no layout: the write goes nowhere
-      top = Math.max(0, Math.min(v, height - client));
+      top = Math.max(0, Math.min(v, contentHeight() - client));
     },
   });
   // The WIPE, modelled where the browser does it: `innerHTML = ""` leaves the box empty for a
@@ -10690,6 +10983,26 @@ function stubTranscriptBox(initialHeight = 500, clientHeight = 300) {
       return top;
     },
   };
+}
+
+/** A vertical LAYOUT for the transcript, in exactly the terms `captureScrollAnchor` reads.
+ *
+ * jsdom has none: every `getBoundingClientRect` is a zeroed rect, so the anchor loop finds no child
+ * spanning the edge and "is the END on screen?" is answered by zeros — the position rules are
+ * invisible there, and a regression in them cannot be caught. This stacks the box's children from
+ * the box's top edge, `contentHeight` split evenly between them, moving with the offset. Anything
+ * outside #messages keeps the zeroed rect jsdom gives it. */
+function fakeTranscriptLayout(contentHeight = 900, boxHeight = 300, boxTop = 0): void {
+  const msgs = document.getElementById("messages") as HTMLElement;
+  const rect = (top: number, height: number): DOMRect =>
+    ({ top, height, bottom: top + height, left: 0, right: 0, width: 0, x: 0, y: top }) as DOMRect;
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    if (this === msgs) return rect(boxTop, boxHeight);
+    if (this.parentElement !== msgs) return rect(0, 0);
+    const slice = contentHeight / Math.max(1, msgs.children.length);
+    const index = Array.prototype.indexOf.call(msgs.children, this);
+    return rect(boxTop + index * slice - msgs.scrollTop, slice);
+  });
 }
 
 describe("context metrics line", () => {
