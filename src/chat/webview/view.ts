@@ -1520,10 +1520,8 @@ let handHeld = false;
 let lastOffset = messagesEl.scrollTop;
 let lastMax = messagesEl.scrollHeight - messagesEl.clientHeight;
 
-/** Where the reader stood when the panel went AWAY — the distance to the end, read on the way OUT
- * of the tab. It has to be read there: while the view is hidden the box has no layout at all
- * (`clientHeight` is 0), so `gapFromEnd()` is arithmetic on nothing and every pin taken in that
- * window is a write to a range that does not exist. `null` = nobody has gone away yet. */
+/** The distance to the end, read on the way OUT of the tab: hidden, the box has no layout
+ * (`clientHeight` 0) and `gapFromEnd()` is arithmetic on nothing. `null` = nobody has left yet. */
 let gapWhenHidden: number | null = null;
 
 /** The ledger, re-read: OUR writes and OUR surgery are not hands, and both are only known to us.
@@ -1614,11 +1612,9 @@ function pinToBottom(): void {
   landOnEnd();
 }
 
-/** The end, unconditionally. Four callers, and none of them is a follow that forgot to ask: a pin
- * that already asked its questions, the PAINT of a fresh context (see `paintPin`), the CLOSE of a
- * turn (`endTurn`) — which asks the same two questions as `pinToBottom`, but cannot go through it,
- * because the clock `pinToBottom` checks is stopped by the statement right after — and, through
- * `recoverPosition` below, every rebuild that destroyed a position instead of giving it up. */
+/** The end, unconditionally — each caller has already asked who may take it: `pinToBottom`, a fresh
+ * context's paint (`paintPin`), `endTurn` (whose clock stops on the next line) and, through
+ * `recoverPosition`, every rebuild that owed a position back. */
 function landOnEnd(): void {
   const height = messagesEl.scrollHeight;
   const max = Math.max(0, height - messagesEl.clientHeight);
@@ -1629,23 +1625,11 @@ function landOnEnd(): void {
   lastMax = max;
 }
 
-/** THE position rule, written once: the END belongs to whoever was AT it, and everyone else keeps the
- * place they chose. Three moments have to answer it — a turn closing, a tab coming back, a transcript
- * rebuilt from the host's history — and they are three moments of ONE question, so they ask it here
- * instead of each spelling out the same `if` (three spellings is how one of them ends up with the
- * guard missing, which is precisely what a run-end rebuild did: it dropped the only reader who was
- * watching the end of the turn at the top of the chat).
- *
- * What a caller passes is what IT can know at that moment, never a second opinion on the rule:
- * `atEnd` is the PILL while the clock is live (`endTurn`, where “following” is enforced and so also
- * true), and the DISTANCE TO THE END once the clock is out (`recoverPosition` callers after a hidden
- * tab or a wipe, where the pill is dark by definition and the geometry is the only witness left).
- *
- * The `otherwise` continuation is the parked reader's half, and it is a callback because there is
- * nothing in common between them: off the clock with a collapsed box there is only a ledger to
- * re-read, while a rebuild has an anchor to put back. Passing none IS the answer “there is nothing
- * to restore” (`endTurn`). A HOLD outranks the end here too: a hand ON the box is not a reader who
- * left, and it is the one thing this rule must never fight. */
+/** THE position rule: the END belongs to whoever was AT it, and everyone else keeps the place they
+ * chose. Four moments ask it — a turn closing, a tab coming back, a transcript rebuilt from history,
+ * an idle box that grew — so none of them spells the `if` out on its own (a missing guard is how a
+ * run-end rebuild dropped a reader at the top of the chat). `atEnd` is what the caller can witness:
+ * the pill on the clock, the geometry off it. `otherwise` is the parked half; a HOLD outranks both. */
 function recoverPosition(atEnd: boolean, otherwise?: () => void): void {
   if (atEnd && !handHeld) landOnEnd();
   else otherwise?.();
@@ -1681,17 +1665,17 @@ function settle(handWentBack: boolean): void {
  * (any scroll of theirs withdraws it, and so does `setFollow`). */
 let paintPin = false;
 
-/** Set by a WIPE, cleared by the first scroll or geometry delivery that follows it: the movement a
- * rebuild causes is the BROWSER's — the clamp of the instant the box was empty, or our own
- * `landOnEnd` reported back — and never a hand. A hand cannot reach the box inside that window: the
- * wipe and the rebuild are ONE task, and both proofs (`wheel`, `pointerdown`) are dispatched by a
- * reader, who cannot act inside it.
- *
- * Reading that movement as a hand is what spent the opening allowance (`paintPin`) before the box
- * had ever been measured, and the ledger was read with it: the offset and the ceiling it held
- * described a transcript that no longer existed, so a clamp that fell with the height was easy to
- * misread — the coincidence that parks a Follow the open has just granted. */
+/** Armed by a WIPE, cleared by the first scroll or geometry delivery after it: the movement a
+ * rebuild causes is the browser's — the clamp of the empty box, our own `landOnEnd` read back — and
+ * never a hand, which cannot act inside the one task that wipes and rebuilds. */
 let rebuilt = false;
+
+/** Wipe and arm in one call: the flag is only ever true because a wipe just happened, so no site can
+ * wipe without arming it, or arm it without wiping. */
+function wipeTranscript(): void {
+  messagesEl.innerHTML = "";
+  rebuilt = true;
+}
 
 // ── The switch, ENFORCED ──
 //
@@ -1726,13 +1710,8 @@ messagesEl.addEventListener(
 messagesEl.addEventListener(
   "scroll",
   () => {
-    // The REBUILD's own movement, not a hand — and only ONE movement wide: a `landOnEnd` the browser
-    // reports back unchanged, or the clamp of the instant the box was empty (offset 0, before the
-    // bubbles were re-appended). Nothing else comes out of a wipe; a hand cannot fit in that window
-    // at all, since both proofs (`wheel`, `pointerdown`) are dispatched by a reader and the wipe and
-    // the rebuild are the same task. Read as a hand it spent the opening allowance before the box
-    // had ever been measured — and off the clock there is no `pinToBottom` and no enabled pill, so
-    // the session was left at the previous one's pixel. See `rebuilt`.
+    // The rebuild's own movement, one delivery wide and never a hand (see `rebuilt`): the empty
+    // box's clamp, or our own `landOnEnd` reported back.
     if (rebuilt) {
       rebuilt = false;
       if (messagesEl.scrollTop === 0 || messagesEl.scrollTop === lastOffset) {
@@ -1806,28 +1785,22 @@ window.addEventListener("pointercancel", releaseHand, PASSIVE);
 // lives inside the pin.
 const geometry = new ResizeObserver(() => {
   if (handHeld) return; // a drag in progress: the release pins, pinning now would fight it
-  // The rebuild has reported a height: from here the box IS the new transcript, and the next
-  // movement in it is read like any other (see `rebuilt`).
-  rebuilt = false;
+  rebuilt = false; // the rebuild has reported a height: any movement from here is read like the rest
   if (paintPin) {
     // The opening context has just been laid out, so this is where its end really is. It IS the
-    // end: `pinToBottom` below would only repeat the write or refuse it for being off the clock.
+    // end: `pinToBottom` would only repeat the write, or refuse it for being off the clock.
     paintPin = false;
     landOnEnd();
     return;
   }
-  // THE END BELONGS TO WHOEVER WAS AT IT — the rule `recoverPosition` already answers with, read
-  // from the LEDGER instead of from `messagesEl.scrollTop`, because a move we never heard is not a
-  // move. Off the clock there is no `pinToBottom` to ask and the pill is disabled, so this is the
-  // ONLY chance an idle session gets, and it is the case the panel kept losing: the opening lands
-  // before the transcript's LAST paint (an image decoding, a font swapping, a coalesced markdown
-  // flush), the ceiling grows under a reader who never touched anything, and the box stays a screen
-  // short of its end for as long as the session is open.
-  if (!sessionBusy() && lastOffset >= lastMax - BOTTOM_EPS && messagesEl.scrollTop === lastOffset) {
-    landOnEnd();
+  if (sessionBusy()) {
+    pinToBottom();
     return;
   }
-  pinToBottom();
+  // Off the clock `pinToBottom` refuses and the pill is disabled, so this is the only chance an idle
+  // session gets: the end it was on, read from the LEDGER (a move we never heard is not a move), for
+  // the paints that land after the opening — an image, a font, a markdown flush.
+  recoverPosition(messagesEl.scrollTop === lastOffset && lastOffset >= lastMax - BOTTOM_EPS);
 });
 const watchedGeometry = new WeakSet<Element>();
 function watchGeometry(el: Element): void {
@@ -1842,17 +1815,11 @@ function watchTranscript(): void {
 new MutationObserver(watchTranscript).observe(messagesEl, { childList: true });
 
 /**
- * The READING POSITION, captured before a rebuild destroys the nodes.
- *
- * Anchored on the ELEMENT under the top edge, not on a pixel offset. A refresh can
- * change the transcript's height — a compaction adds the divider and the summary card
- * and re-slices the history — and the same `scrollTop` then lands somewhere else in
- * it, which is how the view used to jump halfway through the chat. Saving and
- * restoring `scrollTop` itself would fix nothing: the browser already keeps it across
- * a wipe-and-re-render in the same task, and THAT is the defect.
- *
- * Measured with getBoundingClientRect, never offsetTop: #messages is not positioned,
- * so a child's offsetTop is measured against some ancestor instead.
+ * The READING POSITION, captured before a rebuild destroys the nodes: the ELEMENT under the top
+ * edge, not a pixel — a refresh can change the height (a compaction rewrites the head) and the same
+ * `scrollTop` then lands elsewhere. `scrollTop` alone fixes nothing: the browser keeps it across a
+ * wipe and re-render in the same task, and THAT is the defect. Measured with `getBoundingClientRect`
+ * (never `offsetTop`: `#messages` is not positioned).
  */
 interface ScrollAnchor {
   /** Which child sat under the top edge, by position among #messages' children. */
@@ -1864,25 +1831,19 @@ interface ScrollAnchor {
 }
 
 function captureScrollAnchor(): ScrollAnchor | null {
-  // An anchor is captured for EVERY reader, following included. "Following needs no anchor: the
-  // rebuild scrolls there anyway" was true only when the rebuild TOOK the end, and it does not have
-  // to: the answer it takes is a distance, and a distance is 20px wrong the moment the last paint of
-  // a turn lands after the pin (or the Working bar hands the box back its own height). The `else` of
-  // that answer is this anchor, so a following reader who was not recognized had NOTHING to come
-  // back to, and the wipe's offset 0 — the FIRST message of the chat — became the position.
+  // EVERY reader gets an anchor, following included: "following needs none, the rebuild goes to the
+  // end anyway" holds only when the rebuild takes the end, and it takes a DISTANCE — 20px wrong the
+  // moment a paint lands after the pin. Without the anchor that reader had nothing to come back to.
   const kids = Array.from(messagesEl.children) as HTMLElement[];
   if (kids.length === 0) return null;
   const box = messagesEl.getBoundingClientRect();
   const last = kids[kids.length - 1].getBoundingClientRect();
-  // The END is a GEOMETRY, not an offset: the last block's bottom is inside the box. Generous by
-  // BOTTOM_EPS for the sub-pixel rounding of a zoom that is not 1:1. No second guard is needed for
-  // the last child having something on screen: the loop below only RETURNS for a child that does,
-  // and children stack downward, so the last one straddles that edge too whenever any child does.
+  // The END is a GEOMETRY, not an offset: the last block's bottom is inside the box, generous by
+  // BOTTOM_EPS for sub-pixel rounding. The loop below only returns for a child that spans the edge,
+  // and children stack downward, so the last one spans it too whenever any child does.
   const atEnd = last.bottom <= box.bottom + BOTTOM_EPS;
-  // `>` and not `>=`: the two differ only for a child whose bottom lands EXACTLY on the box's top
-  // edge, and there the neighbouring child yields the SAME offset (both formulas ask "put this
-  // child's top back where it was"). Stryker's `>=` survives by arithmetic identity, not by a
-  // missing test — accepted in the mutation baseline.
+  // `>`: a child whose bottom lands exactly on the edge yields the same offset as its neighbour
+  // (both put a child's top back), so the `>=` mutant is an identity — known hole, in the baseline.
   for (let i = 0; i < kids.length; i++) {
     const r = kids[i].getBoundingClientRect();
     if (r.bottom > box.top) return { index: i, above: box.top - r.top, atEnd };
@@ -1892,10 +1853,8 @@ function captureScrollAnchor(): ScrollAnchor | null {
 
 function restoreScrollAnchor(anchor: ScrollAnchor | null): void {
   if (!anchor) return;
-  // The END was on screen, so the END comes back. Not the arithmetic below: a rebuilt bubble is not
-  // the same height as the one it replaced, so "the same line as before" is a measurement of a list
-  // that no longer exists — and this reader was not parked at all, a drift of our own making was
-  // read as a park. Landing on the end is what the rebuild would have done had it answered right.
+  // The END was on screen: a rebuilt bubble is not the height of the one it replaced, so "the same
+  // line" measures a list that no longer exists.
   if (anchor.atEnd) return landOnEnd();
   const el = messagesEl.children[anchor.index] as HTMLElement | undefined;
   // The list changed under us (a compaction rewrites the head of the transcript): do
@@ -8084,22 +8043,15 @@ window.addEventListener("message", (e) => {
       // Capture the reading position BEFORE the wipe: without it the rebuild lands at
       // the same pixel offset in a DIFFERENT transcript (see captureScrollAnchor).
       const anchor = captureScrollAnchor();
-      // …and capture the POSITION that anchor does not cover. A following reader gets no anchor on
-      // purpose — the rebuild is supposed to take the end for them — and that promise was never
-      // kept, because the wipe itself is what loses the position: `innerHTML = ""` leaves the box
-      // empty for a moment, the browser clamps the offset to 0 with it, and the rebuild grows the
-      // content again with nobody to take that new end. The run-end refresh makes it the reported
-      // case: it arrives after the `done` that stopped the clock, so the pill is off and
-      // `pinToBottom` refuses every geometry that follows — the reader who was watching the end of a
-      // turn came back to the FIRST message of the chat. Read the distance to the end HERE, while
-      // the old transcript is still on screen and the number is true, and answer it after the
-      // rebuild: a rebuild destroyed that position, the reader did not give it up.
+      // …and the DISTANCE TO THE END, which no anchor covers: the wipe empties the box, the browser
+      // clamps the offset to 0, and the rebuild grows a new end with nobody left to take it. A
+      // run-end refresh arrives off the clock, so `pinToBottom` refuses every geometry that follows.
+      // Read it HERE, while the old transcript is still on screen and the number is true.
       const wasAtEnd = gapFromEnd() <= BOTTOM_EPS;
       // Sections survive the rebuild too (the ANCHOR below owns the scroll): folding
       // everything back on every run-end refresh is the same loss as on a switch.
       stashViewMemory(activeId);
-      messagesEl.innerHTML = "";
-      rebuilt = true; // the wipe's own movement is the browser's, not a hand (see the flag)
+      wipeTranscript();
       resetStreamState();
       // A refresh rebuilds the transcript from host messages; drop the stale
       // reference to any previously appended compaction bubble (already wiped
@@ -8130,9 +8082,8 @@ window.addEventListener("message", (e) => {
       if (Array.isArray(msg.skills)) renderSkills(msg.skills);
       // Open sections back, scroll NOT (the anchor below is authoritative there).
       restoreViewMemory(activeId);
-      // The content is settled: put the reader back where they were — the END for whoever was at it,
-      // the ANCHOR for the reader who had parked. Off the clock is not a reason to refuse here: the
-      // clock is what the run took with it, and this position belonged to the reader.
+      // The content is settled: the END for whoever was at it, the ANCHOR for whoever had parked.
+      // Off the clock is not a reason to refuse: this position belonged to the reader.
       recoverPosition(wasAtEnd, () => restoreScrollAnchor(anchor));
       focusPrompt();
       break;
@@ -8840,8 +8791,7 @@ function renderViewState(state: {
   // a folder opened while this page is alive), and a body class that is only ever ADDED
   // would keep the control stack hidden for good.
   document.body.classList.remove("no-workspace");
-  messagesEl.innerHTML = "";
-  rebuilt = true; // what the wipe does to the offset is the browser's (see the flag)
+  wipeTranscript();
   resetStreamState();
   if (showHome) {
     renderWorkspaceShell();

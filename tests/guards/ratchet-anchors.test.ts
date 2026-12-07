@@ -59,8 +59,9 @@ const ANCHORS: Record<string, string[]> = {
     "function recoverPosition(atEnd: boolean, otherwise?: () => void): void {",
     "if (atEnd && !handHeld) landOnEnd();",
     "else otherwise?.();",
-    // …and the three moments: the way back from another tab (position read on the way OUT, before
-    // the layout goes away), the run-end rebuild (position read before the wipe), the turn closing
+    // …and every moment that ASKS it: the way back from another tab (position read on the way OUT,
+    // before the layout goes away), the run-end rebuild (position read before the wipe), the turn
+    // closing, and the geometry net that answers it off the clock
     "const wasAtEnd = gapWhenHidden !== null && gapWhenHidden <= BOTTOM_EPS;",
     "recoverPosition(wasAtEnd, syncLedger);",
     "const wasAtEnd = gapFromEnd() <= BOTTOM_EPS;",
