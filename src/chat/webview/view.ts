@@ -8462,10 +8462,11 @@ window.addEventListener("message", (e) => {
   }
 });
 
-/** Full in-place view state (init + switchView: no page reload) ──
- * Lock the two setup gears while ANY session works: opening the manage form
- * or the providers editor mid-stream is disabled (they get re-enabled the
- * moment the last working session finishes). Mirrors the per-row locks. */
+/** ── What is inert while a run works: two axes, never one blanket rule ──
+ * The session ON SCREEN freezes the request it already sent (`activeBusy`); ANY run freezes the one
+ * door to every other session (`anyBusy`), because that manager's rows open folders and opening
+ * one reloads the window. Everything else keeps following the session in front of you: the panel
+ * has to stay usable while something runs. Full in-place view state, no page reload. */
 /** Is the session ON SCREEN streaming? The one reading the per-session locks use. */
 function sessionBusy(): boolean {
   return streamingActive || (!!activeId && workingIds.has(activeId));
@@ -8500,9 +8501,6 @@ interface LockRule {
 }
 
 const whenActive = (s: LockSnapshot): boolean => s.activeBusy;
-/** Nothing is machine-wide today: the managers are `never`, and every other lock follows the
- *  session on screen. The axis stays in the snapshot for the day a control needs it. */
-const never = (): boolean => false;
 
 /** The ONE row whose lock also has a FACE (`showModeLock`), kept by NAME because `applyLocks`
  *  reconciles that face on every pass, whatever the table does: a face updated only when its row is
@@ -8520,27 +8518,50 @@ const modeLock: LockRule = {
  * two days: each fix was right and each landed on one path. Two axes, and they are not the same
  * question:
  *
- *   · `activeBusy` — the session you are LOOKING AT is running. Anything that would change the
- *     REQUEST it already sent (model, mode, parameters, the gear managers that edit it, the MCP
- *     editor that reconnects and swaps its tool list).
- *   · `anyBusy` — anything at all is running. Reserved for the few controls that are genuinely
- *     machine-wide.
+ *   · `activeBusy` — the session you are LOOKING AT is running. Everything that would change the
+ *     REQUEST it already sent: the model, the mode and Parallel pills, and the numbers that frame
+ *     the context (window, output, sampling).
+ *   · `anyBusy` — anything at all is running. Every GEAR, because a gear is an editor of what
+ *     OUTLIVES the turn (no test could make this family coherent one control at a time: the first
+ *     four answers all came out different):
+ *     · the door to the all-sessions manager: its rows open folders, and opening a folder reloads
+ *       the window and takes every live run with it (`openSessionAt` → `openFolder` with
+ *       `forceReuseWindow`). The card in the panel already does every per-folder job, so the closed
+ *       door costs nothing day to day;
+ *     · the providers editor: a save rewrites the endpoint and key that EVERY open run resolves on
+ *       its next request — the host already refuses it while anything works (`saveProviders`);
+ *     · the MCP editor: a save reconnects the server and swaps its tools under every run that has
+ *       it in scope. The host's own rule is finer (a REMOVAL is refused only while a working
+ *       session uses that server) and it stays the authority: the door is coarser on purpose,
+ *       since an edit or an addition breaks a turn off screen just the same;
+ *     · the compaction policy: stored per session, so its reach stops at the tab — but read at every
+ *       turn boundary of a run already in flight, and a knob that decides when that run compacts is
+ *       not something to move from behind a modal.
  *
- * A control that is never locked says so (`never`) instead of being absent: the absence is what
- * made "is this a decision or a forgotten line?" unanswerable.
+ * Absence is a decision too: a control that no run can make inert is simply not a row — which is
+ * how "is this a decision or a forgotten line?" gets an answer with no `never` rule to explain it.
  */
 const LOCKS: readonly LockRule[] = [
-  // ── the model, and the manager that edits it ──
+  // ── the model: per REQUEST, so the dropdown follows the session on screen ──
   { el: modelBtn, lock: whenActive }, // its card names the current model (config push)
+  // ── the manager that edits PROVIDERS: machine-wide, like the save behind it ──
+  // A provider edit rewrites the endpoint and key every open run resolves on its NEXT request, so
+  // the host refuses the save while ANY session works. The door follows the same axis: the form is
+  // only worth opening when it can be saved.
   {
     el: gearBtn,
-    lock: whenActive,
+    lock: (s) => s.anyBusy,
     tip: (_s, locked) => (locked ? "locked.gear" : "providers.configure"),
   },
-  // ── the tool list: saving a server reconnects it and swaps the tools mid-turn ──
+  // ── the tool list: saving a server reconnects it and swaps the tools of any turn in flight ──
+  // Machine-wide for the same reason as the providers editor above, and the host draws the line
+  // narrowly (it refuses a REMOVAL only when a working session uses that server, `saveMcpServers`):
+  // an edit or an addition still reconnects the server under every run that has it in scope. The
+  // fine rule stays the host's; the door is coarser on purpose, because a gear that opens onto a
+  // save which can break somebody else's turn is a promise the panel cannot keep either.
   {
     el: mcpConfigure,
-    lock: whenActive,
+    lock: (s) => s.anyBusy,
     tip: (_s, locked) => (locked ? "locked.mcp" : "mcp.configure"),
   },
   // ── a run is born with its Parallel setting, and keeps its mode for as long as that setting
@@ -8557,7 +8578,16 @@ const LOCKS: readonly LockRule[] = [
   { el: parallelBtn, lock: whenActive },
   // ── compaction ──
   { el: compactBtn, lock: whenActive },
-  { el: compactSettingsBtn, lock: whenActive },
+  // The policy is per SESSION (written to `rt.sessionId`), so its reach stops at this tab — and it
+  // still moves on `anyBusy`, with the rest of the gear family: the value is read at every turn
+  // boundary of a run already in flight, and the numbers stay legible in the footer label and the
+  // context bar while the card is shut. The reason goes on the tooltip exactly like the other three:
+  // a gear that is greyed with nothing to say is the question this table exists to answer.
+  {
+    el: compactSettingsBtn,
+    lock: (s) => s.anyBusy,
+    tip: (_s, locked) => (locked ? "locked.compact" : "compact.policy"),
+  },
   // ── the request envelope, fixed for the run ──
   { el: ctxRange, lock: whenActive },
   { el: ctxValue, lock: whenActive },
@@ -8580,11 +8610,18 @@ const LOCKS: readonly LockRule[] = [
   // A model that cannot think AND a live run: the lock is still this table's business.
   ...thinkingRadios.map((r): LockRule => ({ el: r, lock: (s) => s.activeBusy || !thinkingCapable })),
   ...lgRadios.map((r): LockRule => ({ el: r, lock: whenActive })),
-  // ── never locked, and therefore listed: the managers survive a busy day ──
+  // ── the ONE control on the machine-wide axis: the door to EVERY other session ──
+  // The card above already does everything for THIS folder's sessions — rename, branch, delete —
+  // inert only on the rows that are working, so nothing the panel offers day to day is lost while a
+  // run works. What the manager adds is the rows of OTHER folders, and those rows open folders:
+  // `openSessionAt` → `vscode.openFolder(…, { forceReuseWindow: true })` reloads the window and
+  // takes every live run with it, this tab's included. The lock sits on the DOOR and not on the
+  // click that reloads, because with the door shut there is no row to press — and with the modal
+  // open nothing can start a run from behind it.
   {
     el: sessionsGearBtn,
-    lock: never,
-    tip: (s) => (s.anyBusy ? "sessions.manageBusy" : "sessions.manage"),
+    lock: (s) => s.anyBusy,
+    tip: (_s, locked) => (locked ? "sessions.manageBusy" : "sessions.manage"),
   },
   // ── the Follow: the ONE control that is inert the other way round ──
   // It is the light of a LIVE edge, so it exists only while the session on screen works: locked
@@ -8601,7 +8638,14 @@ const LOCKS: readonly LockRule[] = [
 /** Apply the table. Called from the ONE point every way of starting a run passes through (see
  *  setStreaming), plus the status handler that brings `workingIds` in. */
 function applyLocks(): void {
-  const snap: LockSnapshot = { activeBusy: sessionBusy(), anyBusy: workingIds.size > 0 };
+  // `anyBusy` counts the OPTIMISTIC half of a send too: the panel marks its own session streaming
+  // the instant Send is clicked, while the host's `status` (the id landing in `workingIds`) arrives
+  // a frame later. Without it the machine-wide lock would be clickable for exactly that frame —
+  // the worst one, since a send is when a reload costs a run.
+  const snap: LockSnapshot = {
+    activeBusy: sessionBusy(),
+    anyBusy: workingIds.size > 0 || streamingActive,
+  };
   for (const rule of LOCKS) {
     const locked = rule.lock(snap);
     rule.el.disabled = locked;

@@ -12386,10 +12386,10 @@ describe("all-sessions manager (gear)", () => {
     expect(rows[1].textContent).not.toContain("this folder");
   });
 
-  it("the MCP gear is inert while THIS session works: a reconnect would swap the tools mid-turn", async () => {
-    // The MCP editor edits the MACHINE (install/edit/delete, each save reconnecting and rebuilding
-    // the registry). Started from the panel — the path that never sends a `status` message — the
-    // lock must already be on, and another session's run must not freeze it.
+  it("every GEAR locks on ANY run — one axis for the family, whatever the run is doing elsewhere", async () => {
+    // The family's single rule: a gear edits what OUTLIVES the turn (folders, endpoints, tool
+    // servers, the compaction policy), so it closes while any run works. Written down after the
+    // four gears came out answering differently one at a time.
     await loadView();
     const mcpGear = document.getElementById("mcp-configure") as HTMLButtonElement;
     const input = document.getElementById("user-input") as HTMLTextAreaElement;
@@ -12398,16 +12398,16 @@ describe("all-sessions manager (gear)", () => {
     input.value = "go";
     (document.getElementById("send-btn") as HTMLButtonElement).click();
     expect(mcpGear.disabled).toBe(true);
-    expect(tipTextOf(mcpGear)).toContain("Stop the run first");
+    expect(tipTextOf(mcpGear)).toContain("Stop every run first");
 
     hostMessage({ type: "status", active: false });
     expect(mcpGear.disabled).toBe(false);
     expect(tipTextOf(mcpGear)).toContain("Configure MCP servers");
 
-    // ANOTHER session works while this one is idle: the MCP editor stays reachable — it is not a
-    // per-session control, and a blanket lock would make it unreachable on a busy day.
+    // ANOTHER session works while this one is idle: a reconnect would swap the tools under THAT run,
+    // so the editor stays shut — the blanket the old version of this test called a bug.
     hostMessage({ type: "status", active: false, workingIds: ["other"] });
-    expect(mcpGear.disabled).toBe(false);
+    expect(mcpGear.disabled).toBe(true);
   });
 
   it("starting a run FROM this panel locks the models gear immediately (no status message needed)", async () => {
@@ -12425,35 +12425,43 @@ describe("all-sessions manager (gear)", () => {
     expect(gear.disabled).toBe(false);
   });
 
-  it("the session manager stays reachable while sessions work; the per-session gear follows ITS run", async () => {
-    // Two axes. A blanket lock meant that with several concurrent runs you could never open the
-    // managers again — so the MANAGERS stay usable. The models gear acts on the session you are
-    // LOOKING AT, so it follows that session's run: opening it mid-stream offers a model switch
-    // for a request already sent, which the model dropdown and the mode pills already refuse.
+  it("all four gears follow one axis: ANY run, and each says the reason on hover", async () => {
+    // Four gears, one axis — a gear edits what OUTLIVES the turn, so all of them close on `anyBusy`:
+    // the sessions door (its rows open folders, and `openSessionAt` → `openFolder` with
+    // `forceReuseWindow` reloads the window and every live run with it), the providers editor (a save
+    // rewrites the endpoint and key each run resolves on its next request — the host refuses it while
+    // anything works), the MCP editor (a save reconnects the server and swaps its tools under every
+    // run that has it in scope) and the compaction policy (per session, but read at every turn
+    // boundary of a run in flight). Each tooltip names ITS reason, not a generic “busy”.
     setupDom({ workingIds: ["a"] }); // "a" is the ACTIVE session, and it is working
     await loadView();
-    const sessGear = document.getElementById("sessions-gear-btn") as HTMLButtonElement;
-    const provGear = document.getElementById("gear-btn") as HTMLButtonElement;
-    expect(sessGear.disabled).toBe(false);
-    expect(provGear.disabled).toBe(true); // this session streams
-    expect(tipTextOf(sessGear)).toContain("the working ones are locked");
-    expect(tipTextOf(provGear)).toContain("keeps the model it started with");
+    const GEARS = [
+      // [ element, the words when it is SHUT (its own reason), the words when it is open ]
+      ["sessions-gear-btn", "opening a session's folder reloads this window", "Manage all sessions (every folder)"],
+      ["gear-btn", "every open run resolves this endpoint and key", "Configure providers & models"],
+      ["mcp-configure", "swaps the tool list of any turn in flight", "Configure MCP servers"],
+      ["compact-settings-btn", "the policy is read at every turn boundary", "Compaction policy for THIS session"],
+    ] as const;
+    const gears = GEARS.map(([id]) => document.getElementById(id) as HTMLButtonElement);
+    const shuts = (): boolean[] => gears.map((el) => el.disabled);
+    // Every gear is shut, and each one says its OWN reason — not a shared “busy”.
+    expect(shuts()).toEqual([true, true, true, true]);
+    GEARS.forEach(([, locked], i) => expect(tipTextOf(gears[i])).toContain(locked));
 
-    // Nothing working: the titles go back to neutral.
+    // Nothing working: every door opens and every title goes back to neutral.
     hostMessage({ type: "status", active: false, workingIds: [] });
-    expect(tipTextOf(sessGear)).toContain("Manage all sessions (every folder)");
-    expect(tipTextOf(provGear)).toContain("Configure providers & models");
+    expect(shuts()).toEqual([false, false, false, false]);
+    GEARS.forEach(([, , open], i) => expect(tipTextOf(gears[i])).toContain(open));
 
-    // ANOTHER session works while this one is idle: the manager stays usable and the models gear
-    // comes back — the case a global lock punished.
+    // ANOTHER session works while this one is idle: the whole family stays shut, because every one of
+    // these four edits something a run in ANOTHER tab is currently resolving against.
     hostMessage({ type: "status", active: false, workingIds: ["b"] });
-    expect(sessGear.disabled).toBe(false);
-    expect(tipTextOf(sessGear)).toContain("the working ones are locked");
-    expect(provGear.disabled).toBe(false);
-    expect(tipTextOf(provGear)).toContain("Configure providers & models");
+    expect(shuts()).toEqual([true, true, true, true]);
+    GEARS.forEach(([, locked], i) => expect(tipTextOf(gears[i])).toContain(locked));
 
-    // Row buttons in the manage form stay ENABLED regardless (only the gear locks
-    // were ever about the gears — the rows are the host's business).
+    // Row buttons in the manage form stay ENABLED regardless (only the gear locks were ever about
+    // the gears — the rows are the host's business, and a modal already on screen when a run starts
+    // must not fight the user).
     hostMessage({
       type: "sessionsManager",
       currentFolder: "/home/me/a",
@@ -12472,6 +12480,41 @@ describe("all-sessions manager (gear)", () => {
     const row = document.querySelector<HTMLElement>(".sm-row");
     expect(row!.querySelector<HTMLButtonElement>("button.folder-btn")!.disabled).toBe(false);
     expect(row!.querySelector<HTMLButtonElement>("button.del-btn")!.disabled).toBe(false);
+
+    // The OPTIMISTIC half of a send: the host's `status` has not landed yet, so `workingIds` is
+    // still empty — and every door must already be shut. That frame is the worst one, because a Send
+    // is exactly when a reload (or a provider rewrite) costs a run.
+    hostMessage({ type: "status", active: false, workingIds: [] });
+    expect(shuts()).toEqual([false, false, false, false]);
+    const input = document.getElementById("user-input") as HTMLTextAreaElement;
+    input.value = "go";
+    input.dispatchEvent(new Event("input"));
+    (document.getElementById("send-btn") as HTMLButtonElement).click();
+    // …and the frame is caught by `applyLocks()` inside `setStreaming`, not by the round trip: every
+    // gear is already shut, with its own reason on it, before the host has said anything.
+    expect(shuts()).toEqual([true, true, true, true]);
+    GEARS.forEach(([, locked], i) => expect(tipTextOf(gears[i])).toContain(locked));
+  });
+
+  it("a compaction card already OPEN stays open when a run starts: the door shuts, not the dialog", async () => {
+    // The lock is on the DOOR — the same choice the sessions form makes. A modal that vanishes under
+    // the cursor is worse than a knob that commits (the policy is this session's own, so nothing it
+    // writes can reach the run that just started somewhere else), and closing it would also throw
+    // away a draft the reader is in the middle of comparing.
+    await loadView();
+    const gear = document.getElementById("compact-settings-btn") as HTMLButtonElement;
+    const modal = document.getElementById("compact-settings-modal") as HTMLDivElement;
+    gear.click();
+    expect(modal.classList.contains("hidden")).toBe(false);
+
+    hostMessage({ type: "status", active: false, workingIds: ["b"] }); // somebody else's run
+    expect(gear.disabled).toBe(true); // the door is shut for the next open…
+    expect(tipTextOf(gear)).toContain("the policy is read at every turn boundary");
+    expect(modal.classList.contains("hidden")).toBe(false); // …the card you are reading is not
+
+    // And Save still lands: it writes THIS session's policy, which no other run resolves against.
+    (document.getElementById("compact-settings-save") as HTMLButtonElement).click();
+    expect(posted).toContainEqual({ type: "setCompactionThreshold", value: expect.any(Number) });
   });
 
   it("an empty form shows the empty hint and Close hides it", async () => {
@@ -16037,24 +16080,24 @@ describe("the lock table (what is inert while a session works)", () => {
       id: "gear-btn",
       idle: "enabled",
       thisBusy: "disabled",
-      otherBusy: "enabled",
-      why: "offers a model switch for a request already sent",
+      otherBusy: "disabled",
+      why: "its save rewrites the endpoint and key EVERY open run resolves on its next request — the host already refuses that save while anything works",
     },
     {
       what: "MCP gear",
       id: "mcp-configure",
       idle: "enabled",
       thisBusy: "disabled",
-      otherBusy: "enabled",
-      why: "saving a server reconnects and swaps the tool list mid-turn",
+      otherBusy: "disabled",
+      why: "a save reconnects the server and swaps the tool list under EVERY run that has it in scope (the host refuses the dangerous removals finely; the door is coarser on purpose)",
     },
     {
       what: "sessions gear",
       id: "sessions-gear-btn",
       idle: "enabled",
-      thisBusy: "enabled",
-      otherBusy: "enabled",
-      why: "a blanket lock would make the managers unreachable on a busy day",
+      thisBusy: "disabled",
+      otherBusy: "disabled",
+      why: "its rows open folders, and opening a folder reloads the window and every live run with it — the one lock on the machine-wide axis (the card in the panel already covers this folder)",
     },
     // ── per-run policy: Parallel is born with the run, so switching promises nothing; the MODE is
     //    pinned only when the run can be BROKEN by a switch (it orchestrates), and free otherwise ──
@@ -16096,8 +16139,8 @@ describe("the lock table (what is inert while a session works)", () => {
       id: "compact-settings-btn",
       idle: "enabled",
       thisBusy: "disabled",
-      otherBusy: "enabled",
-      why: "same",
+      otherBusy: "disabled",
+      why: "a GEAR: the policy is per session, but it is read at every turn boundary of a run in flight — the family moves together, on the axis of what outlives the turn",
     },
     // ── request parameters ──
     {
