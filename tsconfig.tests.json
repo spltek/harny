@@ -1,0 +1,10 @@
+{
+  "//": "Typecheck dei TEST. Il tsconfig principale li esclude (non finiscono in dist), così un fake che smette di soddisfare un'interfaccia compila lo stesso e fallisce solo a runtime — è già successo con `drain` (Promise<void> contro Promise<boolean>). Qui i test si controllano come il codice che esercitano: stesse opzioni, più i file di test.",
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": "."
+  },
+  "include": ["src/**/*.ts", "tests/**/*.ts"],
+  "exclude": ["node_modules", "dist", "src/chat/webview"]
+}

@@ -111,6 +111,7 @@
     "build": "node build/scripts/gen-view-css.mjs && node build/scripts/build-extension.mjs && node build/scripts/build-webview.mjs",
     "gen:css": "node build/scripts/gen-view-css.mjs",
     "typecheck": "npx tsc --noEmit && npx tsc -p tsconfig.webview.json",
+    "typecheck:tests": "npx tsc -p tsconfig.tests.json",
     "watch": "npx tsc -p tsconfig.json --watch",
     "dev": "node build/scripts/dev.mjs",
     "test": "vitest run --config tests/vitest.config.mts",

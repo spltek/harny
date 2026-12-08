@@ -38,6 +38,7 @@ media/icons/**
 # Repo/tooling files not needed at runtime
 tsconfig.json
 tsconfig.webview.json
+tsconfig.tests.json
 .eslintrc.json
 .gitignore
 *.vsix
