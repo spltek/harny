@@ -7309,6 +7309,32 @@ describe("ChatViewProvider soft steering + queue", () => {
     });
   });
 
+  it("a run that STOPPED on a ready dry run hands the parked steers back and drains nothing", async () => {
+    // The run ends by policy (the modal is asking for the switch), and `drain` dispatches leftover
+    // STEERS first: without this, the correction typed during the run would fire as a fresh
+    // Analyze run underneath the prompt. It goes back to the composer instead — the queue's list
+    // drops it and the panel is told what to put in the box.
+    const { handler, view, agent, pending } = await setupStreaming();
+    await handler({ type: "send", mode: "steer", id: "s1x", text: "use tabs, not spaces" });
+    await vi.waitFor(() => expect(agent.steer).toHaveBeenCalled());
+    agent.streaming = false;
+    agent.stoppedOnPreviews = true;
+    agent.send.mockClear();
+    view.webview.postMessage.mockClear();
+
+    await handler({ type: "send", mode: "send", text: "next request" });
+
+    expect(view.webview.postMessage).toHaveBeenCalledWith({
+      type: "steerReturned",
+      sessionId: "s1",
+      text: "use tabs, not spaces",
+    });
+    expect(pending()).toEqual([]); // nothing left for a drain to pick up
+    expect(agent.cancelSteer).toHaveBeenCalledWith("s1x");
+    // Exactly ONE send: the new message. The steer did not become a second run.
+    expect(agent.send).toHaveBeenCalledTimes(1);
+  });
+
   it("Stop clears the pending queue so the run does not silently restart", async () => {
     const { handler, agent, view, pending } = await setupStreaming();
     await handler({ type: "send", mode: "queue", id: "q1", text: "later" });

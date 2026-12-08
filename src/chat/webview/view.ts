@@ -490,6 +490,39 @@ function restoreComposition(id: string | undefined): void {
 }
 
 /**
+ * A steer that the run could never apply comes BACK as text.
+ *
+ * It was parked for a turn boundary that will never come (the run stopped because the dry run was
+ * ready, see `SessionEngine.send`), so the words return to the composer of THEIR session — right
+ * where the user is about to write the request again — instead of being sent as a fresh run in the
+ * mode they are leaving, or dropped. Session-scoped on purpose: a background tab gets its text
+ * back too, which is why this runs BEFORE the visible-tab guard in the message listener.
+ */
+function returnSteerToComposition(msg: { sessionId?: string; text?: string; attachments?: AttachedFile[] }): void {
+  const text = typeof msg.text === "string" ? msg.text : "";
+  const files = Array.isArray(msg.attachments) ? msg.attachments : [];
+  if (!text && files.length === 0) return;
+  // Append, never overwrite: something may already be drafted there, and a hand-back must not
+  // be the reason a draft disappears.
+  const append = (prev: string): string => (prev ? `${prev}\n\n${text}` : text);
+  if (msg.sessionId === activeId) {
+    // The live box IS this session's composition: the map is only written when switching away.
+    inputEl.value = append(inputEl.value);
+    if (files.length > 0) {
+      attachedFiles = attachedFiles.concat(files);
+      renderAttachmentChips();
+    }
+    resizeInput();
+    focusPrompt();
+    return;
+  }
+  const key = draftKey(msg.sessionId);
+  const saved = compositions.get(key) ?? { text: "", files: [] };
+  compositions.set(key, { text: append(saved.text), files: saved.files.concat(files) });
+  persistCompositions();
+}
+
+/**
  * How much of an attachment's PAYLOAD may live in the webview state.
  *
  * `setState` keeps the value for the whole life of the panel, so it is not the place
@@ -7657,6 +7690,12 @@ outRange.addEventListener("change", () => sendOutputTokens(Number(outRange.value
 // ── Host messages ──
 window.addEventListener("message", (e) => {
   const msg = e.data;
+  // A hand-back is SESSION-SCOPED without being about the visible tab: the words go to the box of
+  // the session they were typed in, so the guard below must not drop them.
+  if (msg?.type === "steerReturned") {
+    returnSteerToComposition(msg);
+    return;
+  }
   // STREAMED messages say WHICH session they belong to. A delta of the session you
   // just switched TO can arrive before its `switchView` (the switch awaits a config
   // build), and it must never be drawn into the tab you are leaving. Dropping it

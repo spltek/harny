@@ -23,6 +23,11 @@ export interface SendOptions {
  */
 export interface ChatController {
   readonly streaming: boolean;
+  /** Did the run that just finished STOP on its own terms — the dry run is ready and Analyze
+   * has nothing left to reach? The host reads it right after `send` returns: the parked steers
+   * must go back to the composer and the queue must not drain, because the next step is the
+   * mode switch, not another Analyze run. */
+  readonly stoppedOnPreviews: boolean;
   /** The mode the RUN in flight is actually enforcing — not the choice made for it (see
    * Agent.runMode). The UI paints the mode pill from this: the choice can move ahead of the run
    * (a switch is accepted at once and lands at the next turn boundary of a run that does not

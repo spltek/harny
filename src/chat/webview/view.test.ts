@@ -13288,6 +13288,35 @@ describe("soft steering + pending bubbles (webview)", () => {
     expect(last.classList.contains("steer-msg")).toBe(true);
   });
 
+  it("puts a HANDED-BACK steer in the box instead of sending it", async () => {
+    await loadView(); // the active session is "a"
+    const input = document.getElementById("user-input") as HTMLTextAreaElement;
+    input.value = "already drafted";
+    hostMessage({ type: "pending", items: [{ id: "s1", mode: "steer", text: "use tabs" }] });
+
+    // The run stopped on its own terms, so this steer has no turn left to land on.
+    hostMessage({ type: "steerReturned", sessionId: "a", text: "use tabs" });
+
+    // APPENDED, never overwritten: a hand-back must not eat what was already there.
+    expect(input.value).toBe("already drafted\n\nuse tabs");
+    // It is NOT a message: the transcript stays as it was, and the words go where a message
+    // that never left the composer belongs.
+    expect(document.querySelector("#messages .msg.user.steer-msg")).toBeNull();
+    //…and it survives the tab going away, like any other draft.
+    expect(persistedState.drafts).toBeUndefined(); // nothing written for the LIVE box
+  });
+
+  it("hands a BACKGROUND session's steer back to ITS OWN draft, not to the visible box", async () => {
+    await loadView(); // active "a", "b" open in the background
+    const input = document.getElementById("user-input") as HTMLTextAreaElement;
+
+    hostMessage({ type: "steerReturned", sessionId: "b", text: "order by name" });
+
+    // The words belong to b: they are not dropped here, and they do not leak into a.
+    expect(input.value).toBe("");
+    expect(persistedState.drafts).toEqual({ b: "order by name" });
+  });
+
   it("renders a QUEUED message's bubble when the host says it started running", async () => {
     await loadView();
     // The view never appends a bubble for a queued message: it waits in the

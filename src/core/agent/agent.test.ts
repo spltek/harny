@@ -126,6 +126,8 @@ function buildHarness(
     /** What THIS session may use, read at every turn — and, since the per-tool Analyze declaration
      *  moved into the session, the only place a test can say "this conversation allows it". */
     toolScope?: () => ToolScope | undefined;
+    /** `false` makes this agent a SUB-AGENT (it owes a report, it never orchestrates). */
+    allowDelegation?: boolean;
   } = {},
 ): Harness {
   const config = new StaticConfigProvider(opts.config ?? VALID_CONFIG);
@@ -160,6 +162,7 @@ function buildHarness(
     streamIdleTimeoutMs: opts.streamIdleTimeoutMs,
     onFileChanged: opts.onFileChanged,
     toolScope: opts.toolScope,
+    allowDelegation: opts.allowDelegation,
   });
   return { agent, factory, events: eventsLog, history };
 }
@@ -1338,11 +1341,13 @@ describe("Agent", () => {
         [{ type: "text", content: "real answer" }],
       ],
     });
+    // In BUILD, on purpose: a preview in Analyze now ENDS the run (see shouldStopOnPreviews), and
+    // this test is about the echo being an empty turn, not about the stop.
+    agent.setMode("agent");
 
     await agent.send("go");
 
     // The echoed label did NOT end the run: the guard nudged and the model answered.
-    // (Analyze mode also appends the preview footer, hence `includes`.)
     expect(history.all().some((m) => m.role === "assistant" && m.content.includes("real answer"))).toBe(true);
     expect(history.all().some((m) => m.role === "user" && /Continue NOW/.test(m.content))).toBe(true);
     expect(factory.calls).toBeGreaterThanOrEqual(3);
@@ -2297,11 +2302,21 @@ describe("Analyze (read-only) mode", () => {
   });
 
   it("lists WHAT needs Build in the preview footer", async () => {
+    // Both files in the SAME turn: a run stops at the first boundary that has a preview (see
+    // shouldStopOnPreviews), so the footer's job is to name what THAT turn prepared — and the
+    // panel cannot apply previews at all, which is why a second turn would prepare nothing the
+    // reader could use anyway.
     const { agent, history } = capturingHarness(
       [previewTool("Edit"), previewTool("Write")],
       [
-        toolCallChunksFromJson("c1", "Edit", '{"path":"src/a.ts","edits":[]}'),
-        toolCallChunksFromJson("c1", "Write", '{"path":"src/b.ts","contents":"x"}'),
+        [
+          { type: "tool_call_start", index: 0, id: "c1", name: "Edit" },
+          { type: "tool_call_delta", index: 0, delta: '{"path":"src/a.ts","edits":[]}' },
+          { type: "tool_call_end", index: 0 },
+          { type: "tool_call_start", index: 1, id: "c2", name: "Write" },
+          { type: "tool_call_delta", index: 1, delta: '{"path":"src/b.ts","contents":"x"}' },
+          { type: "tool_call_end", index: 1 },
+        ],
         [{ type: "text", content: "Prepared the changes." }],
       ],
       "analyze",
@@ -2316,6 +2331,123 @@ describe("Analyze (read-only) mode", () => {
     expect(final?.content).toContain("Edit `src/a.ts`");
     expect(final?.content).toContain("Write `src/b.ts`");
     expect(final?.content).toContain("Switch to **Build**");
+  });
+
+  it("the dry run ENDS the run: a tool-less closing note, then the switch prompt", async () => {
+    // Analyze can reach exactly ONE thing — a prepared change — and the moment it exists there is
+    // nothing left to call: every further turn would spend context on work the reader applies in
+    // Build anyway (or throws away with the tip's new session). So the run stops at that boundary,
+    // on its own terms: one tool-less turn says what is ready, and the CTA is already raised.
+    const { agent, seenDefinitions, history } = capturingHarness(
+      [previewTool("Edit")],
+      [
+        toolCallChunksFromJson("c1", "Edit", '{"path":"src/a.ts","edits":[]}'),
+        [{ type: "text", content: "Prepared `src/a.ts`. Switch to Build and send it again." }],
+        [{ type: "text", content: "NEVER REQUESTED" }],
+      ],
+      "analyze",
+    );
+
+    await agent.send("fix it");
+
+    // The HOST reads this right after `send`: it is what keeps the parked messages parked.
+    expect(agent.stoppedOnPreviews).toBe(true);
+    const final = history
+      .all()
+      .filter((m) => m.role === "assistant")
+      .at(-1);
+    expect(final?.content).toContain("Switch to Build and send it again");
+    // The panel paints the CTA from the FINAL message, and the closing note is the final message.
+    expect(final?.previewPrepared).toBe(true);
+    // The closing turn was advertised NO tools: the stop is not "ask the model to hold back", it
+    // is "there is nothing left to call".
+    expect(seenDefinitions.at(-1)).toEqual([]);
+    // …and the run did NOT go on to a third request (the fake would have answered with it).
+    expect(history.all().some((m) => m.content.includes("NEVER REQUESTED"))).toBe(false);
+  });
+
+  it("the switch prompt waits for the closing note: it is NOT raised mid-run", async () => {
+    // The reader saw it the other way round. The turn that prepares a preview is a TOOL turn, and
+    // the note that explains the stop comes one turn LATER — so a prompt raised at the first turn
+    // boundary went up over a sentence the model was still writing, and the modal sat on top of an
+    // answer arriving underneath it. The prompt is the reader's NEXT step: it may only land once
+    // the run has said its last word.
+    const { agent, history } = capturingHarness(
+      [previewTool("Edit")],
+      [
+        toolCallChunksFromJson("c1", "Edit", '{"path":"src/a.ts","edits":[]}'),
+        [{ type: "text", content: "Prepared `src/a.ts`. Switch to Build and send it again." }],
+      ],
+      "analyze",
+    );
+    // What the transcript said at the instant the prompt was raised.
+    let saidWhenRaised: string[] = [];
+    agent.onEvent((event) => {
+      if (event.type !== "preview_ready") return;
+      saidWhenRaised = history
+        .all()
+        .filter((m) => m.role === "assistant")
+        .map((m) => m.content);
+    });
+
+    await agent.send("fix it");
+
+    // The run's LAST assistant word was already the closing note when the prompt went up. (The
+    // tool turn the preview came from is committed too, as one group with its result — so the check
+    // is on what the transcript ENDED on, which is what the reader is looking at.)
+    expect(saidWhenRaised.at(-1)).toContain("Switch to Build and send it again");
+  });
+
+  it("a REFUSAL does not end the run: a wall is information, not an outcome", async () => {
+    // The asymmetry is the point. A refusal says the mode could not do this STEP — the model is
+    // free to walk around it (read instead of run, propose instead of write) and often does. Only
+    // a prepared change is an OUTCOME, and only an outcome ends the run.
+    const { agent, history } = capturingHarness(
+      // `refuse` is the policy of a tool nobody described: the call fails in Analyze and the run
+      // is BLOCKED — see AnalyzePolicy.
+      [makeTool("Shell", { content: "ok", isError: false }, { analyzePolicy: "refuse" })],
+      [
+        toolCallChunksFromJson("c1", "Shell", '{"command":"npm test"}'),
+        [{ type: "text", content: "I cannot run that here; here is what I found instead." }],
+      ],
+      "analyze",
+    );
+
+    await agent.send("run the tests");
+
+    expect(agent.stoppedOnPreviews).toBe(false);
+    const final = history
+      .all()
+      .filter((m) => m.role === "assistant")
+      .at(-1);
+    expect(final?.content).toContain("instead"); // the turn after the refusal really ran
+    expect(final?.buildRequired).toBe(true);
+  });
+
+  it("a SUB-AGENT does not stop on a preview: it owes its parent a REPORT", async () => {
+    // `mayDelegate` is what keeps the two rules apart. A sub-agent prepares a change in Analyze
+    // exactly like the orchestrator does — but stopping would hand the parent an empty report, so
+    // it keeps working until it has something to say (see shouldStopOnPreviews).
+    const { agent, factory, history } = buildHarness({
+      allowDelegation: false, // a sub-agent: it never orchestrates
+      tools: [previewTool("Edit"), makeTool("Read")],
+      chunks: [
+        toolCallChunksFromJson("c1", "Edit", '{"path":"src/a.ts","edits":[]}'),
+        toolCallChunksFromJson("c2", "Read", '{"path":"src/a.ts"}'),
+        [{ type: "text", content: "report: prepared src/a.ts" }],
+      ],
+    });
+    agent.setMode("analyze");
+
+    await agent.send("do it");
+
+    expect(agent.stoppedOnPreviews).toBe(false);
+    expect(factory.calls).toBe(3); // preview turn, the turn AFTER it, then the report
+    const final = history
+      .all()
+      .filter((m) => m.role === "assistant")
+      .at(-1);
+    expect(final?.content).toContain("report: prepared src/a.ts");
   });
 
   it("does not duplicate the footer when the model already told the user to switch", async () => {

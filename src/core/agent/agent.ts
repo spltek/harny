@@ -87,6 +87,46 @@ function streamIdleError(ms: number): Error {
 function isSyntheticToolSummary(content: string): boolean {
   return TOOL_SUMMARY_RE.test(content);
 }
+
+/**
+ * ONE turn's outcome, as `runLlmTurn` reports it. Named rather than inline because the two
+ * policy stops commit a final message out of it and must commit it the SAME way
+ * (`commitFinalNote`): the shape being written twice is how the two stops would drift into
+ * looking like different failures.
+ */
+interface LlmTurnOutcome {
+  content: string;
+  toolCalls: ToolCall[];
+  thinking: string;
+  reasoningDetails?: unknown[];
+  /** Provider finish reason for this turn ("length" = output-token limit). */
+  finishReason?: string;
+  /** The model/provider/budget this turn ACTUALLY ran with (read from the
+   * config at request time, so it follows a mid-session model switch). */
+  model: string;
+  modelProvider?: string;
+  contextWindow?: number;
+  maxTokens?: number;
+  /** The mode this TURN ran under (see turnMode): the caller stores it in the turn's meta,
+   * which is what the badge under the answer shows. Per turn, not per run, because a run
+   * that does not orchestrate adopts a switch at a turn boundary. */
+  mode: ChatMode;
+  /** True when the loop guard cut this turn short because the reasoning
+   * repeated itself; the caller must nudge instead of executing tools. */
+  reasoningLoop?: boolean;
+  /** True when the opt-in RESPONSE guard cut the visible answer short because
+   * it repeated itself; the caller must nudge instead of executing tools. */
+  answerLoop?: boolean;
+  /** Provider-reported token usage for this turn (undefined = not reported). */
+  usage?: Usage;
+  /** Wall-clock start of the LLM request (ms epoch). */
+  startedAt: number;
+  /** Wall-clock epoch of the first streamed token (undefined = none). */
+  firstTokenAt?: number;
+  /** Wall-clock end of the turn (ms epoch). */
+  endedAt: number;
+}
+
 export interface AgentDeps {
   config: ConfigProvider;
   llmFactory: LLMProviderFactory;
@@ -289,6 +329,11 @@ export class Agent implements ChatController {
   private readonly abortedDelegates = new Set<string>();
   /** Whether the forced final-report turn already ran (turn-budget exhausted). */
   private forcedFinalReport = false;
+  /** Did the run END by policy — the dry run was ready and Analyze has nothing left to reach?
+   * Read by the host after `send` returns: it must not drain the parked messages then, because
+   * the next thing the user does is switch mode, not start another Analyze run (see
+   * `SessionEngine.send`). Reset per run, so it only ever describes the run just finished. */
+  private _stoppedOnPreviews = false;
   /** Cap: may this agent EVER delegate? Sub-agents pass false (depth 1). */
   private readonly mayDelegate: boolean;
   /** Runtime toggle: the UI "Parallel" switch enables orchestration. */
@@ -363,6 +408,13 @@ export class Agent implements ChatController {
 
   get streaming(): boolean {
     return this._streaming;
+  }
+
+  /** Did the run that just finished STOP itself because the dry run was ready (see
+   * `shouldStopOnPreviews`)? The host reads it right after `send` to keep the parked messages
+   * parked instead of firing them into an Analyze run nobody asked for. */
+  get stoppedOnPreviews(): boolean {
+    return this._stoppedOnPreviews;
   }
 
   getMessages(): ChatMessage[] {
@@ -488,22 +540,29 @@ export class Agent implements ChatController {
     this.ctaRaised = { preview: false, blocked: false };
     this.subAgentChanges.clear();
     this.forcedFinalReport = false;
+    this._stoppedOnPreviews = false;
     this.abortedDelegates.clear();
     this.pendingSteers = [];
     try {
       await this.runTurns(0);
-      // The run can end WITHOUT a turn of its own (max turns, a quiet model, a loop the guard
-      // broke). Raising the CTA only from a final ANSWER would leave exactly those runs silent —
-      // and they are the ones where the reader has nothing else to go on.
+      // The run has just committed its LAST word, so this is the one moment the prompt cannot land
+      // on top of a turn still being written (see `raiseCta`). Runs that end without a turn of
+      // their own (max turns, a quiet model, a loop the guard broke) arrive here too — and they are
+      // the ones where the reader has nothing else to go on.
       this.raiseCta();
       this.deps.events.emit({ type: "done" });
     } catch (err: any) {
       if (err.name === "AbortError") {
+        // The reader pressed Stop: their own interruption is the last word, and a modal over it
+        // would be the intrusion the placement exists to avoid.
         this.deps.events.emit({ type: "done" });
       } else {
         // Mid-conversation failure (network/API): include it in the LLM story
         // too, so the model knows the previous turn errored (coherent state).
         this.reportError(describeFetchError(err), true);
+        // An error bubble is an ending like any other: the previews it left behind are still the
+        // reader's next step, and the bubble is already on screen when the prompt asks.
+        this.raiseCta();
         this.deps.events.emit({ type: "done" });
       }
     } finally {
@@ -557,21 +616,7 @@ export class Agent implements ChatController {
           "Tool budget exhausted. Do NOT call any more tools. Reply NOW with your final report " +
             "(what you did, key findings/results, files touched, blockers).",
         );
-        const final = await this.runLlmTurn([]);
-        // Never let the synthetic tool label leak into a stored report either.
-        const finalText = isSyntheticToolSummary(final.content) ? "" : final.content.trim();
-        const finalMeta = this.turnMeta(final);
-        this.deps.history.add({
-          role: "assistant",
-          content: finalText || "(no report produced)",
-          timestamp: Date.now(),
-          ...(final.thinking.trim() ? { thinking: final.thinking } : {}),
-          ...(final.reasoningDetails && final.reasoningDetails.length > 0
-            ? { reasoningDetails: final.reasoningDetails }
-            : {}),
-          meta: finalMeta,
-        });
-        this.deps.events.emit({ type: "turn_meta", meta: finalMeta });
+        this.commitFinalNote(await this.runLlmTurn([]), "(no report produced)");
         return;
       }
       // Bounded, but say so: a silent stop looks like a hang. This branch only
@@ -685,9 +730,10 @@ export class Agent implements ChatController {
     // show the badge as soon as it is done instead of only on the end-of-run
     // refresh.
     this.deps.events.emit({ type: "turn_meta", meta });
-    // Changes prepared as previews, or work the mode refused: either way the reader's next step
-    // is the switch, and it is ONE prompt — see raiseCta.
-    this.raiseCta();
+    // The switch prompt is NOT raised here — see `raiseCta`: a turn boundary is where the run
+    // MIGHT end, and a prompt raised on every boundary lands while the model is still writing the
+    // note that explains it. The reader's next step belongs to the END of the run, so the run's
+    // tail is the only place that asks.
 
     if (toolCalls.length === 0) {
       // A no-tool turn is the FINAL answer. The parallel decision is
@@ -845,6 +891,16 @@ export class Agent implements ChatController {
 
     // Aborted: do not continue the turn loop.
     if (abortedRun()) return;
+
+    // ── The dry run is READY: the run stops here ────────────────────────────
+    // Analyze's goal is a prepared change, and the reader now has one. Continuing would keep
+    // spending turns on work they did not ask for, against a plan the next request rewrites
+    // anyway — the moment they are in Build. The turn is already committed above (`addGroup`),
+    // so the history stays valid: assistant plus its results, nothing half-written.
+    if (this.shouldStopOnPreviews()) {
+      await this.closeOnPreviews();
+      return;
+    }
 
     // ── Loop guard ─────────────────────────────────────────────────────
     // Classify the turn (reasoning / empty / tool-failure / error-streak /
@@ -1192,38 +1248,7 @@ export class Agent implements ChatController {
     );
   }
 
-  private async runLlmTurn(toolDefinitionsOverride?: ToolDefinition[]): Promise<{
-    content: string;
-    toolCalls: ToolCall[];
-    thinking: string;
-    reasoningDetails?: unknown[];
-    /** Provider finish reason for this turn ("length" = output-token limit). */
-    finishReason?: string;
-    /** The model/provider/budget this turn ACTUALLY ran with (read from the
-     * config at request time, so it follows a mid-session model switch). */
-    model: string;
-    modelProvider?: string;
-    contextWindow?: number;
-    maxTokens?: number;
-    /** The mode this TURN ran under (see turnMode): the caller stores it in the turn's meta,
-     * which is what the badge under the answer shows. Per turn, not per run, because a run
-     * that does not orchestrate adopts a switch at a turn boundary. */
-    mode: ChatMode;
-    /** True when the loop guard cut this turn short because the reasoning
-     * repeated itself; the caller must nudge instead of executing tools. */
-    reasoningLoop?: boolean;
-    /** True when the opt-in RESPONSE guard cut the visible answer short because
-     * it repeated itself; the caller must nudge instead of executing tools. */
-    answerLoop?: boolean;
-    /** Provider-reported token usage for this turn (undefined = not reported). */
-    usage?: Usage;
-    /** Wall-clock start of the LLM request (ms epoch). */
-    startedAt: number;
-    /** Wall-clock epoch of the first streamed token (undefined = none). */
-    firstTokenAt?: number;
-    /** Wall-clock end of the turn (ms epoch). */
-    endedAt: number;
-  }> {
+  private async runLlmTurn(toolDefinitionsOverride?: ToolDefinition[]): Promise<LlmTurnOutcome> {
     const config = this.deps.config.get();
     const provider = this.deps.llmFactory.create(config);
     // Mode-filtered tool set: in Analyze the file-mutating tools stay LISTED but carry
@@ -1601,12 +1626,110 @@ export class Agent implements ChatController {
   }
 
   /**
-   * Raise the caller's next step, AT MOST ONCE per run and at most once per kind.
+   * Is this run's job DONE — the dry run is ready and nothing is on disk yet?
    *
-   * Called from two places on purpose: the turn that prepares/refuses (so a panel that only
-   * rebuilds on turn boundaries still gets it early) and the END of the run (so a run that ends
-   * without a final answer still gets it at all). The latch in `ctaRaised` is what keeps the two
-   * from becoming two prompts.
+   * Deliberately the SAME fact as `showsSwitchToBuild`, so the stop and the prompt cannot
+   * disagree: a prepared change has exactly one next step left, and it is the reader's click.
+   *
+   * A REFUSAL (`showsBuildRequired`) does NOT qualify, and that asymmetry is the whole point: a
+   * wall is information, not an outcome — the model is free to walk around it and often does.
+   * Orchestrator only, via `mayDelegate` inside: a sub-agent owes its parent a REPORT, so its run
+   * ends when it has one, not when a preview exists.
+   */
+  private shouldStopOnPreviews(): boolean {
+    // A switch the reader ALREADY made is one turn boundary away (see `setTurnMode`): ending the
+    // run now would leave the previews unapplied for no reason but timing — the next turn is in
+    // Build and can write them. Letting the switch land is the same goal this rule serves.
+    // (A run that orchestrates keeps its policy for its whole life, so a pending switch there
+    // simply never triggers the stop: the run ends the way it always did, and the NEXT run
+    // applies what is on disk. Both directions end at "applied in Build".)
+    if (this._mode !== this.turnMode) return false;
+    return this.showsSwitchToBuild();
+  }
+
+  /**
+   * The turn that ends a run on its own terms: NO tools, a short closing note, then the end.
+   *
+   * A bare `return` would leave the transcript on a tool result with no word about it — the model
+   * still had something to say and the run stopped mid-thought. One tool-less turn is the cheapest
+   * way to make a stop READ as an ending, and it is exactly the shape the turn-budget path already
+   * has (`forceFinalReportOnLimit`), so the two stops cannot look like different failures.
+   *
+   * The CTA is raised at the END OF THE RUN, and only there (`send`): it is the reader's next step,
+   * so it must arrive when the run has a last word to attach it to. Raised on a turn boundary it
+   * landed MID-RUN — a modal over a closing note the model was still writing, which is the one thing
+   * a prompt about "what to do next" must not do. A run that ends without a final answer still gets
+   * it, because the tail is reached either way.
+   */
+  private async closeOnPreviews(): Promise<void> {
+    this._stoppedOnPreviews = true;
+    this.log("run stopped: the dry run is ready (the switch prompt is the next step)");
+    this.addHarnessNudge(
+      "The dry run is ready and nothing has been written to disk. Do NOT call any more tools. " +
+        "Reply NOW with a SHORT closing note: what you prepared (the files) and that the reader " +
+        "has to switch to Build and send the request again to apply it.",
+    );
+    // `previewCta` and not the refusal flag: this turn exists BECAUSE a preview is unapplied, and
+    // `showsBuildRequired` is false the moment one is — the prompt the reader's next step follows
+    // is the switch, and a second flag here could only ever be dead.
+    this.commitFinalNote(await this.runLlmTurn([]), "(closing note not produced)", {
+      footer: true,
+      previewCta: true,
+    });
+  }
+
+  /**
+   * Commit a run's LAST word: the message of a tool-less turn, stored so the panel paints the
+   * right ending from it.
+   *
+   * The two policy stops (the turn budget, the dry run being ready) both end this way, and they
+   * must read the SAME: one spelling, so a later tweak to what a stop stores cannot reach one of
+   * them and miss the other.
+   */
+  private commitFinalNote(
+    final: LlmTurnOutcome,
+    fallback: string,
+    opts?: {
+      /** Append the Analyze footer naming what is still unapplied (a reader-facing answer,
+       *  never a sub-agent report). */
+      footer?: boolean;
+      /** Flag the message with the CTA the panel paints, since this note IS the final answer
+       *  now: without the flag the stop renders as an ordinary reply. */
+      previewCta?: boolean;
+    },
+  ): void {
+    // Never let the synthetic tool label leak into a stored report either.
+    const text = isSyntheticToolSummary(final.content) ? "" : final.content.trim();
+    const content = opts?.footer ? this.withPreviewFooter(text) : text;
+    const meta = this.turnMeta(final);
+    this.deps.history.add({
+      role: "assistant",
+      content: content || fallback,
+      timestamp: Date.now(),
+      ...(final.thinking.trim() ? { thinking: final.thinking } : {}),
+      ...(final.reasoningDetails && final.reasoningDetails.length > 0
+        ? { reasoningDetails: final.reasoningDetails }
+        : {}),
+      ...(opts?.previewCta && this.showsSwitchToBuild() ? { previewPrepared: true } : {}),
+      meta,
+    });
+    // Publish the metrics too: the turn just ended, and the badge should not wait for a refresh.
+    this.deps.events.emit({ type: "turn_meta", meta });
+  }
+
+  /**
+   * Raise the caller's next step, AT MOST ONCE per run and at most once per kind — from the END OF
+   * THE RUN, after `runTurns` has returned.
+   *
+   * Why the tail and nowhere else: this is a prompt about what to do NEXT, so it may only land on a
+   * run that has already said its last word. Raised on a turn boundary (as it used to be, right
+   * after the turn's message was committed) it arrived MID-RUN: the turn that prepares a preview is
+   * a TOOL turn, and the note that explains the stop comes one turn later, so the modal went up
+   * over a sentence the model was still writing. The latch in `ctaRaised` still keeps the two kinds
+   * (a prepared change, a refusal) from becoming two prompts.
+   *
+   * A run that ends without a final answer — max turns, a quiet model, a loop the guard broke —
+   * still gets it, because the tail is reached either way.
    *
    * The PREVIEW prompt wins when both apply — a prepared change is something to apply, while the
    * refusal only says the wall exists — and `showsBuildRequired` enforces that in one place.

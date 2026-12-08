@@ -167,22 +167,57 @@ export class PendingInputQueue {
     this.post(sessionId);
   }
 
-  /** Run the queued messages, one after another, while the session is idle. */
-  async drain(rt: SessionRuntime, dispatch: (item: PendingInput) => Promise<void>): Promise<void> {
+  /**
+   * Take BACK every steer still parked: the list stops holding them and they are never
+   * dispatched. Returns them so the caller can hand the text back to the composer.
+   *
+   * This exists for a run that ended by POLICY (the dry run was ready): a steer was a correction
+   * meant for a turn boundary that will never come, so `drain` — which dispatches leftover steers
+   * FIRST — would otherwise fire it as a brand-new run in the mode the user is about to leave.
+   * Nothing is lost and nothing is sent: the text goes where undelivered text belongs.
+   */
+  returnSteers(rt: SessionRuntime): PendingInput[] {
+    const list = this.bySession.get(rt.sessionId);
+    const steers = (list ?? []).filter((p) => p.mode === "steer");
+    if (steers.length === 0) return [];
+    // Cancel in the AGENT too: one may already be in flight at the boundary (the version bump
+    // supersedes it). Keeping it here would be a message the run is about to apply anyway.
+    for (const p of steers) rt.agent.cancelSteer(p.id);
+    this.bySession.set(
+      rt.sessionId,
+      (list ?? []).filter((p) => p.mode !== "steer"),
+    );
+    this.bumpVersion(rt.sessionId);
+    this.post(rt.sessionId);
+    return steers;
+  }
+
+  /**
+   * Run the queued messages, one after another, while the session is idle.
+   *
+   * `dispatch` answers whether to KEEP going. It is the caller's decision, not this queue's, and
+   * it is not a formality: a run that ended by POLICY (the dry run is ready, so the next step is
+   * the reader's switch) must not be followed by another one underneath the prompt. The items it
+   * leaves are messages meant for "after", and "after" is after the switch.
+   */
+  async drain(rt: SessionRuntime, dispatch: (item: PendingInput) => Promise<boolean>): Promise<void> {
     if (this.draining.has(rt.sessionId)) return;
     this.draining.add(rt.sessionId);
+    // A drain that was told to STOP ends here: the tail below delivers what arrived while the last
+    // item ran, and the caller has just said there must be no next run.
+    let keepGoing = true;
     try {
       let list = this.bySession.get(rt.sessionId) ?? [];
       // `working`, not `streaming`: a compaction REWRITES the history from a snapshot taken
       // before it started, so a send dispatched into it would be appended to a transcript
       // that is about to be rebuilt from that older copy.
-      while (!rt.engine.working && list.length > 0) {
+      while (keepGoing && !rt.engine.working && list.length > 0) {
         // Steers first (they were meant to apply earlier), then queued messages
         // FIFO — matching the UI, where steer bubbles sit above the queue.
         const steerIdx = list.findIndex((p) => p.mode === "steer");
         const [next] = list.splice(steerIdx >= 0 ? steerIdx : 0, 1);
         this.post(rt.sessionId);
-        await dispatch(next);
+        keepGoing = await dispatch(next);
         // `enqueue` may have appended more while the last item ran.
         list = this.bySession.get(rt.sessionId) ?? [];
       }
@@ -191,7 +226,7 @@ export class PendingInputQueue {
     }
     // A message that arrived while the last item ran must not be stranded.
     const remaining = this.bySession.get(rt.sessionId) ?? [];
-    if (!rt.engine.working && remaining.length > 0) void this.drain(rt, dispatch);
+    if (keepGoing && !rt.engine.working && remaining.length > 0) void this.drain(rt, dispatch);
   }
 
   /** Build the attachment context for the steer DRAFT and hand it to the agent. */

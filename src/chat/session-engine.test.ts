@@ -10,9 +10,15 @@ function fakeHistory(messages: ChatMessage[] = []): ChatHistory {
   return { all: () => messages } as unknown as ChatHistory;
 }
 
-/** The only agent field the engine reads is `streaming` (see `working`). */
+/** The only agent field the engine READS is `streaming` (see `working`), and the only way it makes
+ * progress is `send`/`onEvent`: a fake with those three is the whole agent as far as a sequencer
+ * is concerned. */
 function fakeAgent(streaming = false): ChatController {
-  return { streaming } as unknown as ChatController;
+  return {
+    streaming,
+    send: () => Promise.resolve(),
+    onEvent: () => () => {},
+  } as unknown as ChatController;
 }
 
 function engineWith(messages: ChatMessage[] = [], streaming = false): SessionEngine {
@@ -93,6 +99,164 @@ describe("SessionEngine", () => {
     await engine.resume(port);
     expect(dispatched).toBe(1);
     expect(parked).toHaveLength(0);
+  });
+
+  it("a run that stopped on a READY dry run does NOT drain — the steers go back to the box", async () => {
+    // `drain` dispatches leftover STEERS first, so a run that ended by POLICY would otherwise be
+    // followed — instantly, underneath the "switch to Build" prompt — by a NEW Analyze run whose
+    // previews are about to be thrown away. The QUEUE stays parked on purpose: those messages
+    // were meant for "after", and "after" is now after the switch, where the next send takes
+    // them first.
+    //
+    // The engine asks the HOST (`parkedAfterRun`) and knows nothing else: a sequencer that knew
+    // what a dry run is could not be reused for a stop that has not been invented yet.
+    const engine = new SessionEngine("s1", fakeHistory(), fakeAgent());
+    let drained = 0;
+    let handedBack = 0;
+    const port = {
+      prepareAgent: () => {},
+      hasModel: () => true,
+      rejectMissingModel: () => {},
+      preparePrompt: async () => ({ text: "go" }),
+      compactBeforeRun: async () => {},
+      compactAfterRun: async () => {},
+      isDraining: () => false,
+      enqueue: () => {},
+      drain: async () => {
+        drained++;
+      },
+      parkedAfterRun: () => true,
+      returnSteersAsDrafts: () => {
+        handedBack++;
+      },
+      isActive: () => true,
+      showQueuedUser: () => {},
+      onRunStarted: () => {},
+      onRunFinished: () => {},
+    } as never;
+
+    await engine.send({ text: "go", mode: "send" } as SendIntent, port);
+
+    expect(drained).toBe(0);
+    expect(handedBack).toBe(1);
+  });
+
+  it("a run that ended any OTHER way still drains: the policy stop is the only exception", async () => {
+    const engine = new SessionEngine("s1", fakeHistory(), fakeAgent());
+    let drained = 0;
+    let handedBack = 0;
+    const port = {
+      prepareAgent: () => {},
+      hasModel: () => true,
+      rejectMissingModel: () => {},
+      preparePrompt: async () => ({ text: "go" }),
+      compactBeforeRun: async () => {},
+      compactAfterRun: async () => {},
+      isDraining: () => false,
+      enqueue: () => {},
+      drain: async () => {
+        drained++;
+      },
+      parkedAfterRun: () => false,
+      returnSteersAsDrafts: () => {
+        handedBack++;
+      },
+      isActive: () => true,
+      showQueuedUser: () => {},
+      onRunStarted: () => {},
+      onRunFinished: () => {},
+    } as never;
+
+    await engine.send({ text: "go", mode: "send" } as SendIntent, port);
+
+    expect(drained).toBe(1);
+    expect(handedBack).toBe(0);
+  });
+
+  it("a DRAINED message that stops by policy ends the drain, not just its own send", async () => {
+    // The stop has to hold at EVERY dispatch, not only at the top-level send: two queued messages and
+    // the first one's run prepares the change — dispatching the second would put a fresh Analyze run
+    // under the switch prompt, which is the very thing the stop exists to prevent. The callback is
+    // where the engine answers, so the queue can stop without knowing about modes at all.
+    const engine = new SessionEngine("s1", fakeHistory(), {
+      streaming: false,
+      send: () => {
+        runs++;
+        return Promise.resolve();
+      },
+      onEvent: () => () => {},
+    } as unknown as ChatController);
+    let runs = 0;
+    const dispatched: string[] = [];
+    const parked = ["queued-one", "queued-two"];
+    let handedBack = 0;
+    const port = {
+      prepareAgent: () => {},
+      hasModel: () => true,
+      rejectMissingModel: () => {},
+      preparePrompt: async () => ({ text: "go" }),
+      compactBeforeRun: async () => {},
+      compactAfterRun: async () => {},
+      isDraining: () => false,
+      enqueue: () => {},
+      drain: async (dispatch: (i: SendIntent) => Promise<boolean>) => {
+        while (parked.length > 0) {
+          const next = parked.shift() as string;
+          dispatched.push(next);
+          if (!(await dispatch({ text: next, mode: "send" } as SendIntent))) return;
+        }
+      },
+      // The FIRST run ends normally; every later one ends where the reader has to act.
+      parkedAfterRun: () => runs > 1,
+      returnSteersAsDrafts: () => {
+        handedBack++;
+      },
+      isActive: () => true,
+      showQueuedUser: () => {},
+      onRunStarted: () => {},
+      onRunFinished: () => {},
+    } as never;
+
+    await engine.send({ text: "go", mode: "send" } as SendIntent, port);
+
+    expect(dispatched).toEqual(["queued-one"]); // the second stays for after the switch
+    expect(parked).toEqual(["queued-two"]);
+    expect(handedBack).toBe(1);
+  });
+
+  it("a message that never becomes a RUN (local command) is not read through the old ending", async () => {
+    // The host's `parkedAfterRun` describes the LAST run, and a `/skills`-style message never starts
+    // one: reading the stale answer would skip a drain the user is owed. Only a run that ran can
+    // have ended where the reader has to act.
+    const engine = new SessionEngine("s1", fakeHistory(), fakeAgent());
+    let drained = 0;
+    let handedBack = 0;
+    const port = {
+      prepareAgent: () => {},
+      hasModel: () => true,
+      rejectMissingModel: () => {},
+      preparePrompt: async () => undefined, // the command ran (or an error was posted)
+      compactBeforeRun: async () => {},
+      compactAfterRun: async () => {},
+      isDraining: () => false,
+      enqueue: () => {},
+      drain: async () => {
+        drained++;
+      },
+      parkedAfterRun: () => true, // the PREVIOUS run's answer, still standing
+      returnSteersAsDrafts: () => {
+        handedBack++;
+      },
+      isActive: () => true,
+      showQueuedUser: () => {},
+      onRunStarted: () => {},
+      onRunFinished: () => {},
+    } as never;
+
+    await engine.send({ text: "/skills", mode: "send" } as SendIntent, port);
+
+    expect(drained).toBe(1);
+    expect(handedBack).toBe(0);
   });
 
   it("Stop during a compaction cancels the summary and drops what was parked behind it", async () => {

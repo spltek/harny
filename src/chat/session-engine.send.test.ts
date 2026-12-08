@@ -62,8 +62,15 @@ function makeHarness(
       if (options.prompt === null) return undefined; // handled locally (e.g. /skills)
       return options.prompt ?? { text: intent.text ?? "" };
     },
-    compactBeforeRun: async () => calls.push("compactBefore"),
-    compactAfterRun: async () => calls.push("compactAfter"),
+    // Braces, not a bare `calls.push(...)`: the arrow returns a NUMBER, and `async` would make it
+    // `Promise<number>` where the port wants `Promise<void>` — an error that (measured) also HIDES
+    // a missing member in the same literal, so the fake went unnoticed by every type check.
+    compactBeforeRun: async () => {
+      calls.push("compactBefore");
+    },
+    compactAfterRun: async () => {
+      calls.push("compactAfter");
+    },
     isDraining: () => false,
     enqueue: (intent) => {
       enqueued.push(intent);
@@ -73,6 +80,9 @@ function makeHarness(
       calls.push("drain");
       void dispatch;
     },
+    // The run of a plain send ends where nothing else is owed: the queue may keep going.
+    parkedAfterRun: () => false,
+    returnSteersAsDrafts: () => calls.push("returnSteersAsDrafts"),
     isActive: () => options.active !== false,
     showQueuedUser: () => calls.push("showQueuedUser"),
     onRunStarted: () => calls.push("onRunStarted"),

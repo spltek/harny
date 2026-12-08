@@ -1283,7 +1283,8 @@ export class ChatViewProvider implements WebviewViewProvider {
             "Switching now keeps this conversation — no file was changed and nothing was " +
             "prepared as a preview, so there is nothing to lose by continuing here.\n\n" +
             "Send the request again once you are in Build."
-          : "Changes were prepared as previews — nothing has been written to disk yet.\n\n" +
+          : "Changes were prepared as previews — nothing has been written to disk yet, and the " +
+            "run stopped here: in Analyze there is nothing further to reach.\n\n" +
             "Switch to Build to apply them.\n\n" +
             "Tip: restart the chat — start a NEW session and repeat your request. Applying the " +
             "changes from a clean Build context is more reliable than continuing this Analyze " +
@@ -2877,6 +2878,27 @@ export class ChatViewProvider implements WebviewViewProvider {
   }
 
   /**
+   * The run ended with the dry run READY, so the steers parked for a turn boundary that will
+   * never come go back to the composer — one message each, for THEIR session.
+   *
+   * Why the host reports it instead of the queue posting: "here is your text back" is a fact the
+   * panel owns (it holds the box and the per-session compositions). The queue stays the source of
+   * truth for WHAT was parked; this is only the hand-back. `drain` would otherwise dispatch them
+   * (steers first) as a brand-new run in the mode the modal is asking the user to leave — see
+   * `SessionEngine.send`.
+   */
+  private returnSteersAsDrafts(rt: SessionRuntime): void {
+    for (const item of this.pendingQueue.returnSteers(rt)) {
+      this.view?.webview.postMessage({
+        type: "steerReturned",
+        sessionId: rt.sessionId,
+        text: item.text,
+        ...(item.attachments && item.attachments.length > 0 ? { attachments: item.attachments } : {}),
+      });
+    }
+  }
+
+  /**
    * Entry point for a user message. While the session is working the message is
    * routed to the pending list (queue) or injected as a soft steer instead of
    * being dropped; otherwise it runs a full send and then drains the queue.
@@ -2922,6 +2944,11 @@ export class ChatViewProvider implements WebviewViewProvider {
       isDraining: () => this.pendingQueue.isDraining(rt.sessionId),
       enqueue: (intent) => this.pendingQueue.enqueue(rt, intent),
       drain: (dispatch) => this.pendingQueue.drain(rt, dispatch),
+      // The POLICY, and it lives here on purpose: the engine is a sequencer and must not know that
+      // a dry run exists. It asks "may I keep dispatching?"; the answer is "not after a run that
+      // stopped on a prepared change", whose only possible next step is the reader's switch.
+      parkedAfterRun: () => rt.agent.stoppedOnPreviews,
+      returnSteersAsDrafts: () => this.returnSteersAsDrafts(rt),
       isActive: () => this.activeId === rt.sessionId,
       showQueuedUser: (prompt) => {
         this.view?.webview.postMessage({

@@ -124,6 +124,7 @@ describe("PendingInputQueue", () => {
 
     await queue.drain(rt, async (item) => {
       calls.push(item.text);
+      return true;
     });
 
     expect(calls).toEqual(["one", "two"]);
@@ -141,9 +142,49 @@ describe("PendingInputQueue", () => {
 
     await queue.drain(rt, async (item) => {
       calls.push(item.text);
+      return true;
     });
 
     expect(calls).toEqual(["steer-one", "queue-one", "queue-two"]);
+  });
+
+  it("returnSteers takes the steers back without dispatching, and leaves the QUEUE parked", async () => {
+    // The hand-back exists for a run that ended by POLICY (the dry run was ready): the steers were
+    // corrections for a turn boundary that will never come, and `drain` would send them FIRST as a
+    // brand-new Analyze run right under the "switch to Build" prompt. The queued messages stay:
+    // they were meant for "after", and "after" is now after the switch.
+    const { queue, posted } = makeQueue();
+    const { rt, agent } = fakeRt();
+    queue.enqueue(rt, { mode: "queue", id: "q1", text: "later" });
+    queue.enqueue(rt, { mode: "steer", id: "s1", text: "actually, use tabs" });
+    agent.streaming = false;
+
+    const back = queue.returnSteers(rt);
+
+    expect(back.map((p) => p.text)).toEqual(["actually, use tabs"]);
+    // Gone from the list (so nothing can dispatch it), cancelled in the agent too (a steer can be
+    // mid-apply at the boundary), and the panel was told: the bubble disappears, the text moves.
+    expect(queue.items("s1").map((p) => p.id)).toEqual(["q1"]);
+    expect(agent.cancelSteer).toHaveBeenCalledWith("s1");
+    expect(posted.at(-1)).toEqual({ sessionId: "s1", items: [{ id: "q1" }] });
+
+    const calls: string[] = [];
+    await queue.drain(rt, async (item) => {
+      calls.push(item.text);
+      return true;
+    });
+    expect(calls).toEqual(["later"]); // the steer never becomes a send
+  });
+
+  it("returnSteers with nothing to hand back is a no-op (no post, no cancel)", () => {
+    const { queue, posted } = makeQueue();
+    const { rt, agent } = fakeRt();
+    queue.enqueue(rt, { mode: "queue", id: "q1", text: "later" });
+
+    expect(queue.returnSteers(rt)).toEqual([]);
+    expect(agent.cancelSteer).not.toHaveBeenCalled();
+    expect(posted.filter((p) => p.items.length === 1)).toHaveLength(1); // only the enqueue's post
+    expect(queue.items("s1").map((p) => p.id)).toEqual(["q1"]);
   });
 
   it("does not dispatch into a compaction (the history is being rewritten)", async () => {
@@ -156,6 +197,7 @@ describe("PendingInputQueue", () => {
 
     await queue.drain(rt, async (item) => {
       calls.push(item.text);
+      return true;
     });
     expect(calls).toEqual([]); // nothing ran under a rewrite in progress
     expect(queue.items("s1")).toHaveLength(1); // and the message is still there
@@ -163,8 +205,32 @@ describe("PendingInputQueue", () => {
     setCompacting(false);
     await queue.drain(rt, async (item) => {
       calls.push(item.text);
+      return true;
     });
     expect(calls).toEqual(["one"]);
+  });
+
+  it("a dispatch that says STOP leaves the rest parked — the policy stop has no second run", async () => {
+    // The case this exists for: two queued messages, and the first one's run prepared the change
+    // and stopped. Dispatching the second would be a fresh Analyze run UNDER the switch prompt,
+    // producing previews thrown away by definition. The caller answers "no more"; the queue keeps
+    // the rest for after the switch, and the tail drain must not sneak one in either.
+    const { queue } = makeQueue();
+    const { rt, agent } = fakeRt();
+    const calls: string[] = [];
+    queue.enqueue(rt, { mode: "queue", id: "q1", text: "one" });
+    queue.enqueue(rt, { mode: "queue", id: "q2", text: "two" });
+    agent.streaming = false;
+
+    await queue.drain(rt, async (item) => {
+      calls.push(item.text);
+      // A message that arrives WHILE the last one ran must not be a way back in.
+      queue.enqueue(rt, { mode: "queue", id: "q3", text: "three" });
+      return false;
+    });
+
+    expect(calls).toEqual(["one"]);
+    expect(queue.items("s1").map((p) => p.id)).toEqual(["q2", "q3"]);
   });
 
   it("isDraining is true during a drain and false after", async () => {
@@ -176,6 +242,7 @@ describe("PendingInputQueue", () => {
     let during = false;
     await queue.drain(rt, async () => {
       during = queue.isDraining("s1");
+      return true;
     });
 
     expect(during).toBe(true);
@@ -251,6 +318,7 @@ describe("PendingInputQueue", () => {
 
       await queue.drain(rt, async (item) => {
         calls.push(item.text);
+        return true;
       });
 
       // Arrival order, no jump: the conversion really changed the destination.
@@ -270,6 +338,7 @@ describe("PendingInputQueue", () => {
       queue.setMode(rt, "q2", "steer");
       await queue.drain(rt, async (item) => {
         calls.push(item.text);
+        return true;
       });
 
       expect(calls).toEqual(["promoted", "queued"]);

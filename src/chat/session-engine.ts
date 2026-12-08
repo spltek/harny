@@ -40,8 +40,8 @@ export interface PreparedPrompt {
  * TWO interfaces, not one, because the two operations need very different amounts of
  * the host: `send` runs a whole turn (prepare, compact, start, report), while `abort`
  * only drops a queue and posts a notice. One fat interface forced every `abort` fake to
- * implement FIFTEEN methods it never touches — the defect was visible in this module's
- * own test, which worked around it with a spread. Interfaces now say what they use; a
+ * implement every method of the send side it never touches — the defect was visible in this
+ * module's own test, which worked around it with a spread. Interfaces now say what they use; a
  * host object satisfying both satisfies each.
  *
  * It is passed per call, not held: the engine stays a state machine that can be
@@ -69,8 +69,17 @@ export interface SessionSendPort {
   isDraining(): boolean;
   /** Park a message for after the current run (the queue lives in the host). */
   enqueue(intent: SendIntent): void;
-  /** Deliver the queued messages in order. */
-  drain(dispatch: (intent: SendIntent) => Promise<void>): Promise<void>;
+  /** Deliver the queued messages in order. `dispatch` answers whether to KEEP draining: a run
+   * that ended by policy (the dry run is ready) leaves messages parked for after the switch, and
+   * the next one would otherwise start underneath the prompt. */
+  drain(dispatch: (intent: SendIntent) => Promise<boolean>): Promise<void>;
+  /** Did the run that just ended leave the session where the READER has to act, so nothing may be
+   * dispatched on top of it? The HOST owns the answer (the reason is a mode policy: today, the dry
+   * run being ready); this module only needs "may the queue keep dispatching?". */
+  parkedAfterRun(): boolean;
+  /** Hand the stranded STEERS back to the composer: the run they were parked for never reached the
+   * boundary they were meant for. Paired with a `true` from `parkedAfterRun`, always. */
+  returnSteersAsDrafts(): void;
   /** True when this session is the visible tab: posts must not clobber another. */
   isActive(): boolean;
   /** Show the queued user's bubble now that its turn has come (the view never drew
@@ -83,8 +92,8 @@ export interface SessionSendPort {
   onRunFinished(hadError: boolean): void;
 }
 
-/** What stopping a run needs: drop the pending list, say it was interrupted. Two
- * methods out of seventeen is the measure of how much the old interface over-served. */
+/** What stopping a run needs: drop the pending list, say it was interrupted. Three methods out of
+ * a whole send pipeline is the measure of how much the old interface over-served. */
 export interface SessionAbortPort {
   /** Stop: drop everything still queued/steered so the run does not silently
    * restart from the pending list. */
@@ -184,18 +193,35 @@ export class SessionEngine {
       port.enqueue(intent);
       return;
     }
-    await this.dispatchTracked(intent, port);
-    await port.drain((next) => this.dispatchTracked(next, port));
+    const started = await this.dispatchTracked(intent, port);
+    if (this.settleRun(started, port)) return;
+    await port.drain((next) => this.dispatchTracked(next, port).then((drained) => !this.settleRun(drained, port)));
   }
 
   /**
-   * Stop the run (no-op when nothing is streaming). The user regains control: the
-   * pending queue is dropped, the live turn is forgotten, and the interruption is
-   * written into the history as an `uiOnly` notice — the model already learns about
-   * it from the aborted tool results, and a REAL assistant message here would land
-   * BETWEEN the turn's `tool_calls` and its results, which every provider rejects
-   * on every later request.
+   * End a dispatched message: did it leave the session where the READER has to act, so nothing else
+   * may be dispatched on top of it?
+   *
+   * Why it matters: `drain` delivers leftover STEERS first, so a correction typed while the run was
+   * working would fire the moment it ended — a brand-new run in the mode the host is asking the user
+   * to leave. The HOST answers (`parkedAfterRun`), because the reason is a mode policy while this
+   * module is a sequencer: it needs "may I keep dispatching?", not the story behind it.
+   *
+   * The steers are handed BACK here rather than at each call site, because "the queue is parked" and
+   * "the stranded words were returned" are one decision: a `true` without the hand-back would drop
+   * the user's text on the floor. One place, one invariant — the call sites only ask.
+   *
+   * `started` guards the host's answer against staleness: it describes the LAST run, so a message
+   * that never became one (a local command, no model) must not be read through it.
+   *
+   * Returns whether the caller must stop dispatching.
    */
+  private settleRun(started: boolean, port: SessionSendPort): boolean {
+    if (!started || !port.parkedAfterRun()) return false;
+    port.returnSteersAsDrafts();
+    return true;
+  }
+
   /**
    * Stop the run — and everything under it: `agent.abort()` cuts the stream and the tools in
    * flight AND cascades to the sub-agents (`deps.onAbort` → `subAgents.abortAll()`), so one
@@ -242,13 +268,14 @@ export class SessionEngine {
    */
   async resume(port: SessionSendPort): Promise<void> {
     if (this.working || port.isDraining()) return;
-    await port.drain((next) => this.dispatchTracked(next, port));
+    await port.drain((next) => this.dispatchTracked(next, port).then((started) => !this.settleRun(started, port)));
   }
 
   /** One message, with the SEND lock held across its whole async preamble: a second
    * send arriving before `agent.send` starts is queued instead of launching an
-   * overlapping run on the same agent. */
-  private async dispatchTracked(intent: SendIntent, port: SessionSendPort): Promise<void> {
+   * overlapping run on the same agent. Returns whether a RUN actually started (empty text, no
+   * model, a local command: no run), which is what decides if a policy stop can apply. */
+  private async dispatchTracked(intent: SendIntent, port: SessionSendPort): Promise<boolean> {
     // `run` travels by reference so the report stays correct even when `dispatch` THROWS
     // after the run started (a rejected `agent.send`): the run began, so its end must be
     // reported. A message that never started (empty, no model, `/skills`) reports
@@ -274,6 +301,7 @@ export class SessionEngine {
     // meanwhile is parked instead of being written into a history that is about to be
     // rebuilt from a pre-summary snapshot. The drain below is what delivers it.
     if (run.started) await port.compactAfterRun();
+    return run.started;
   }
 
   /**
