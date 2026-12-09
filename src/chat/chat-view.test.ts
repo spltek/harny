@@ -1801,6 +1801,25 @@ describe("ChatViewProvider", () => {
     expect(view.webview.postMessage).toHaveBeenCalledWith({ type: "attachments", files: [] });
   });
 
+  it("resolves a workspace-relative path against the WORKSPACE, never against the process", async () => {
+    const attachments = {
+      fromPaths: vi.fn(() => [{ name: "a.txt", path: "/x", size: 1, isImage: false }]),
+      refusalReason: vi.fn(() => "missing"),
+    } as unknown as AttachmentService;
+    // The root is deliberately NOT drive-qualified (`/work/app` is a fake workspace anywhere): the
+    // point is that a base is a BASE. `path.resolve` also consults the process, and on
+    // `windows-latest` that put the runner's own drive in front of the reader's path —
+    // `D:\work\app\src\chat\view.ts` for a workspace they are standing in (red on 1d5e487,
+    // green on macOS and Linux, where the two functions agree). `join` has no cwd to mix in.
+    // This pin is PORTABLE on purpose: with `resolve` it fails on every OS, not only on Windows.
+    const { provider } = buildHarness({ attachments, currentFolder: () => "rel/app" });
+    const { handler } = resolveWith(provider);
+    await provider.createNew();
+
+    await handler({ type: "attachPath", path: "src/chat/view.ts", gesture: "text" });
+    expect(attachments.fromPaths).toHaveBeenLastCalledWith([join("rel/app", "src/chat/view.ts")]);
+  });
+
   it("attaches nothing, and throws nothing, when the message arrives after the view is gone", async () => {
     const attachments = {
       fromPaths: vi.fn(() => []),

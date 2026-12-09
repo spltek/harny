@@ -12,7 +12,7 @@ import type { McpServerStatus } from "../core/mcp/types";
 import { Uri, window, workspace } from "vscode";
 import * as fs from "fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join } from "node:path";
 import type {
   ConfigProvider,
   HarnyConfig,
@@ -206,7 +206,11 @@ function resolvePastedPath(input: string, root: string | undefined): string {
   // READER even where `isAbsolute` disagrees, and resolving it against the workspace would invent a
   // file name. It fails to attach, and the text comes back.
   if (/^[A-Za-z]:[\\/]/.test(local) || /^\\\\/.test(local)) return local;
-  return root ? resolve(root, local) : local;
+  // JOIN, not `resolve`: the base is the WORKSPACE and nothing else. `resolve` also consults the
+  // process, so a Windows root written without a drive (`\work\app` — a test's fake folder, and
+  // any root a caller hands over unqualified) came back as `D:\work\app\…`: the runner's cwd drive
+  // in front of a path the reader typed. `join` has no cwd to consult. (windows-latest, 1d5e487.)
+  return root ? join(root, local) : local;
 }
 
 /**
