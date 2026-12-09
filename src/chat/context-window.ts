@@ -92,8 +92,16 @@ export function clampAdoptedContextWindow(v: number): number {
 }
 
 // ── Output tokens (max tokens per response) ──────────────────────────────────
-/** Default max output tokens per response (the value for an unknown model). */
-export const DEFAULT_OUTPUT_TOKENS = 8_192;
+/** Default max output tokens per response (the value for an unknown model).
+ *
+ * 16 384 and not 8 192: the old default was a 2023 answering budget, and it is also the RESERVE
+ * subtracted from the window for every session that has not set its own — 8k of a 128k window
+ * reads as a rounding error, but on a 32k model it left a quarter of the context unavailable for
+ * no reason the reader could see. It stays a "safe" number rather than a generous one: a model
+ * with a known limit still adopts ITS limit, and `clampOutputTokens` never lets this default
+ * exceed the ceiling it is given. `DEFAULT_CONFIG.maxTokens` carries the same value (they are the
+ * same promise reached from two directions), so change both or the panel and the request disagree. */
+export const DEFAULT_OUTPUT_TOKENS = 16_384;
 export const MIN_OUTPUT_TOKENS = 8;
 /** FALLBACK ceiling when a model's max output is UNKNOWN. An identified model
  * uses its own (possibly higher) limit instead. */

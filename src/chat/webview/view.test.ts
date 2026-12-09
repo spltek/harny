@@ -11826,11 +11826,11 @@ describe("context window slider", () => {
 });
 
 describe("output tokens slider", () => {
-  it("renders the value from config (default 8192) and posts on drag", async () => {
+  it("renders the value from config (default 16384) and posts on drag", async () => {
     await loadView();
     const range = document.getElementById("out-range") as HTMLInputElement;
     const label = document.getElementById("out-value") as HTMLInputElement;
-    expect(label.value).toBe("8192");
+    expect(label.value).toBe("16384");
 
     hostMessage({
       type: "config",

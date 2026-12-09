@@ -2108,7 +2108,7 @@ export class ChatViewProvider implements WebviewViewProvider {
           adoptedOut ??
           answered?.output ??
           (typeof entryMaxTokens === "number"
-            ? Math.min(MAX_OUTPUT_TOKENS, Math.max(1, Math.round(entryMaxTokens)))
+            ? Math.min(this.ceilingsFor(provider, model).out, Math.max(1, Math.round(entryMaxTokens)))
             : DEFAULT_OUTPUT_TOKENS);
         if (adoptedCtx && provider) this.modelsDevContext.set(`${provider}|${model}`, adoptedCtx);
         if (adoptedOut && provider) this.modelsDevOutput.set(`${provider}|${model}`, adoptedOut);
@@ -3172,10 +3172,13 @@ export class ChatViewProvider implements WebviewViewProvider {
         if (typeof entry.enableThinking === "boolean") overrides.enableThinking = entry.enableThinking;
         // Explicit undefined clears a stale value from a previously active provider.
         overrides.thinkingMode = entry.thinkingMode;
-        // Config-suggested max output: CAP at the scale maximum (never above the
-        // slider ceiling) but keep smaller values as-is.
+        // Config-suggested max output: CAP at the scale maximum (the MODEL's ceiling, never the
+        // global fallback) but keep smaller values as-is.
         if (typeof entry.maxTokens === "number")
-          overrides.maxTokens = Math.min(MAX_OUTPUT_TOKENS, Math.max(1, Math.round(entry.maxTokens)));
+          overrides.maxTokens = Math.min(
+            this.ceilingsFor(providerName, rt.model).out,
+            Math.max(1, Math.round(entry.maxTokens)),
+          );
         // Declared extra headers + the per-conversation session header name.
         if (entry.extraHeaders) overrides.extraHeaders = entry.extraHeaders;
         overrides.sessionHeader = entry.sessionHeader;

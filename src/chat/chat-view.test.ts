@@ -1554,8 +1554,32 @@ describe("ChatViewProvider", () => {
       .filter((m) => m.type === "config")
       .at(-1);
     // The slider must show what the request really sends (CONFIG.maxTokens=100),
-    // not the bare DEFAULT_OUTPUT_TOKENS (8 192).
+    // not the bare DEFAULT_OUTPUT_TOKENS (16 384).
     expect(configMsg.config.outputTokens).toBe(100);
+  });
+
+  it("a config with no maxTokens at all reserves the DEFAULT output budget, and the bar is that much shorter", async () => {
+    // The DEFAULT is not only the number the card starts at: `configuredOutputTokens` falls through
+    // to it for every session that has not chosen one, and `budgetReserve` subtracts it from the
+    // window — so the value and the usable bar have to move together, or the footer would advertise
+    // context the request cannot use.
+    const noBudget = { ...CONFIG } as Partial<HarnyConfig>;
+    delete noBudget.maxTokens;
+    const { provider } = buildHarness({ config: noBudget as HarnyConfig });
+    const { handler, view } = resolveWith(provider);
+    await provider.createNew(); // fresh session: no output override, no provider entry
+    view.webview.postMessage.mockClear();
+
+    await handler({ type: "getConfig" });
+
+    const config = view.webview.postMessage.mock.calls
+      .map((c: unknown[]) => c[0] as { type?: string; config?: Record<string, number> })
+      .filter((m: { type?: string }) => m.type === "config")
+      .at(-1)!.config!;
+    expect(config).toBeDefined();
+    expect(config.outputTokens).toBe(16_384);
+    expect(config.contextWindow).toBe(128_000);
+    expect(config.contextUsable).toBe(128_000 - 16_384);
   });
 
   it("newSession message creates and activates a session", async () => {
@@ -1626,6 +1650,23 @@ describe("ChatViewProvider", () => {
 
     expect(attachments.pick).toHaveBeenCalled();
     expect(view.webview.postMessage).toHaveBeenCalledWith({ type: "attachments", files: picked });
+  });
+
+  it("pickFiles with the panel GONE does not throw: there is nowhere to put the answer", async () => {
+    // The panel can be closed while the request sits on the message queue (VS Code disposes the
+    // view). Opening the picker for a panel that is gone would leave an answer with no one to show
+    // it to — and, one `this.view.webview` later, a rejected message handler. Driven through
+    // `onMessage` (the entry point the webview calls) so no panel has ever been resolved.
+    const attachments = {
+      pick: vi.fn(async () => [{ name: "a.txt", path: "/tmp/a.txt", size: 2, isImage: false }]),
+      buildContext: vi.fn(async () => ({ text: "", images: [] })),
+    } as unknown as AttachmentService;
+    const { provider } = buildHarness({ attachments });
+    const onMessage = (provider as unknown as { onMessage(m: unknown): Promise<void> }).onMessage.bind(provider);
+
+    await expect(onMessage({ type: "pickFiles" })).resolves.toBeUndefined();
+    // Nothing was asked of the host: the picker is not even opened.
+    expect(attachments.pick).not.toHaveBeenCalled();
   });
 
   it("attachPath refuses a path it cannot attach, on its own message", async () => {
@@ -5040,6 +5081,46 @@ describe("ChatViewProvider compaction", () => {
     expect(view.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "refresh" }));
   });
 
+  it("a 4.2M model at 2.5M tokens is NOT compacted: the trigger reads the MODEL's window, not the 2M fallback", async () => {
+    // The card the report came from: a context of 4.2M while the fallback for a model nobody has
+    // information about is 2M. With the trigger measuring the fallback, a session at 2.5M — 60% of
+    // what the model really has — was already "past 80%" and got summarized, collapsing detail the
+    // window had plenty of room for. The bar and the trigger now read one window (`budgetWindow`).
+    const summarize = vi.fn(async () => "Summary of past interactions\n---\n## Goal\ncarried");
+    const { registry, provider } = buildHarness({
+      compactor: { summarize } as unknown as Compactor,
+      compaction: DEFAULT_COMPACTION,
+      providerEntry: { name: "subq", baseUrl: "https://x/v1", models: [{ id: "savant" }] },
+      fetchModelInfos: async () => [{ id: "savant", contextLength: 4_194_304, maxOutputTokens: 262_144 }],
+    });
+    const { handler, view } = resolveWith(provider);
+    await provider.createNew(); // s1
+    const rt = registry.get("s1")!;
+    await handler({ type: "setModel", model: "savant", provider: "subq" });
+    expect(rt.contextWindow).toBe(4_194_304);
+    rt.history.replace([
+      { role: "user", content: "let's go", timestamp: 1 },
+      { role: "assistant", content: "ok", timestamp: 2 },
+    ]);
+    // The TRIGGER is what this test is about: `compactStart` is posted the moment the run decides
+    // to compact, before any summarizer work — which the tiny fixture history would not give it.
+    const started = (): boolean =>
+      view.webview.postMessage.mock.calls.some((c: unknown[]) => (c[0] as { type?: string })?.type === "compactStart");
+
+    // 4 194 304 − 262 144 reserved for the answer = 3 932 160 usable, so the 80% trigger
+    // sits at 3 145 728. 2.5M is comfortably below it…
+    rt.contextTokens = 2_500_000;
+    await provider.maybeCompactDuringRun("s1");
+    expect(started()).toBe(false);
+    expect(summarize).not.toHaveBeenCalled();
+
+    // …and the SAME session does fire once it is over the trigger on the window it has
+    // (against the 2M fallback it would have fired long before, at 1.46M).
+    rt.contextTokens = 3_600_000;
+    await provider.maybeCompactDuringRun("s1");
+    expect(started()).toBe(true);
+  });
+
   it("a message that arrives DURING the summary is kept, not rebuilt away", async () => {
     // The compaction plans from a snapshot that is as old as the summarizer call (seconds of
     // visible work). Parking the next message in the engine (`working`) is what normally keeps
@@ -6392,7 +6473,7 @@ describe("ChatViewProvider compaction", () => {
     );
     // The host-identified context is KEPT; the unknown output gets the default.
     expect(registry.get("s1")!.contextWindow).toBe(32768);
-    expect(registry.get("s1")!.outputTokens).toBe(8192);
+    expect(registry.get("s1")!.outputTokens).toBe(16384);
   });
 
   it("alerts when ONLY the context is unknown (host reports the output)", async () => {
@@ -6446,7 +6527,7 @@ describe("ChatViewProvider compaction", () => {
       expect(outField.min).toBe(8);
       expect(outField.max).toBe(524_288);
       // ...and the value in use, so OK without touching anything changes nothing.
-      expect(outField.value).toBe(8192);
+      expect(outField.value).toBe(16384);
       // The DETECTED side is not re-typed from scratch: its own limit is the
       // ceiling (you can only lower it) and the detected value is the start.
       const ctxField = byKey("contextWindow");
@@ -7483,6 +7564,16 @@ describe("ChatViewProvider soft steering + queue", () => {
     expect(agent.cancelSteer).not.toHaveBeenCalled();
   });
 
+  it("ignores a conversion when NO session is active (the queue is never reached with undefined)", async () => {
+    // The runtime is the ACTIVE session's: with none there is nothing to convert, and
+    // `PendingInputQueue.setMode` reads `rt.sessionId` on its first line — reaching it would not
+    // be a silent no-op but a rejected message handler.
+    const { provider } = buildHarness();
+    const { handler } = resolveWith(provider);
+    await expect(handler({ type: "setPendingMode", id: "q1", mode: "steer" })).resolves.toBeUndefined();
+    await expect(handler({ type: "setPendingMode", id: "q1", mode: "queue" })).resolves.toBeUndefined();
+  });
+
   it("a steer with attachments builds the context and forwards it", async () => {
     const attachments = {
       pick: vi.fn(async () => []),
@@ -7864,8 +7955,8 @@ describe("ChatViewProvider model limits (context + output)", () => {
     const { handler } = resolveWith(provider);
     await provider.createNew();
     await handler({ type: "setModel", model: "m1", provider: "p" });
-    // The CONFIGURED budget keeps the scale cap (524 288) — that is the value the
-    // UI shows and the user edits.
+    // The CONFIGURED budget keeps the scale cap — 524 288, which for a model with
+    // NOTHING known about it IS the ceiling (see the identified-model case below).
     expect(registry.get("s1")!.outputTokens).toBe(524_288);
     // The REQUEST budget is additionally clamped to the room left: with no measured
     // input yet, a 128k window leaves the margin. Sending 512k of output on top of
@@ -8107,7 +8198,7 @@ describe("ChatViewProvider model/config switch hygiene", () => {
 });
 
 describe("ChatViewProvider limits on switching to an UNKNOWN model", () => {
-  it("resets context + output to the DEFAULTS (128k / 8192), not the previous model's", async () => {
+  it("resets context + output to the DEFAULTS (128k / 16384), not the previous model's", async () => {
     const { registry, provider } = buildHarness({
       providerEntry: { name: "opencode-go", baseUrl: "https://opencode.ai/zen/go/v1", models: [] },
       fetchModelInfos: async () => [{ id: "known", contextLength: 1000000, maxOutputTokens: 262144 }],
@@ -8124,7 +8215,7 @@ describe("ChatViewProvider limits on switching to an UNKNOWN model", () => {
     // A model the host does NOT report and models.dev does not know.
     await handler({ type: "setModel", model: "mystery", provider: "opencode-go" });
     await vi.waitFor(() => expect(rt.contextWindow).toBe(128000));
-    expect(rt.outputTokens).toBe(8192);
+    expect(rt.outputTokens).toBe(16384);
   });
 });
 

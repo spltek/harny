@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { DEFAULT_CONFIG } from "../core/config/types";
 import {
   CONTEXT_SLIDER_STEP,
   DEFAULT_CONTEXT_WINDOW,
@@ -130,5 +131,19 @@ describe("adopted (model-reported) values follow the model (no MIN, no global ca
     expect(clampAdoptedOutputTokens(128)).toBe(128);
     expect(clampAdoptedOutputTokens(9_999_999)).toBe(9_999_999);
     expect(clampAdoptedOutputTokens(Number.NaN)).toBe(DEFAULT_OUTPUT_TOKENS);
+  });
+});
+
+describe("the DEFAULT output budget is one number, promised from two places", () => {
+  it("is 16 384, and the config default says the same", () => {
+    // `DEFAULT_OUTPUT_TOKENS` is what the card draws and what `budgetReserve` takes out of the
+    // window; `DEFAULT_CONFIG.maxTokens` is what a session with no override really SENDS. A
+    // smaller config default would answer the panel with a reserve the card does not draw — the
+    // two drifted apart once already, which is why the equality is pinned rather than assumed.
+    expect(DEFAULT_OUTPUT_TOKENS).toBe(16_384);
+    expect(DEFAULT_CONFIG.maxTokens).toBe(DEFAULT_OUTPUT_TOKENS);
+    // Still a conservative reserve: a quarter of the smallest sensible window would
+    // be a budget nobody could use, and the default must leave room for an answer.
+    expect(DEFAULT_OUTPUT_TOKENS).toBeLessThan(DEFAULT_CONTEXT_WINDOW / 4);
   });
 });
