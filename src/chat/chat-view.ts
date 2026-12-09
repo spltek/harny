@@ -2825,10 +2825,12 @@ export class ChatViewProvider implements WebviewViewProvider {
   }
 
   /**
-   * The reserve used by the CONTEXT MATH (soglia + barra): the configured
-   * output budget, capped at half the window so a contradictory configuration
-   * (max_tokens ≥ window) cannot leave a negative budget. The cap is only about
-   * keeping the math sane — the real protection is the request clamp below.
+   * The reserve used by the CONTEXT MATH (soglia + barra) and by the REQUEST
+   * clamp: the configured output budget, capped at half the window so a
+   * contradictory configuration (max_tokens ≥ window) cannot leave a negative
+   * budget — and so the request can never claim more than the bar reserved for
+   * it (`outputBudgetFor`). One number, so threshold, bar and request cannot
+   * drift apart.
    */
   private budgetReserve(rt?: SessionRuntime): number {
     return Math.max(
@@ -2839,9 +2841,10 @@ export class ChatViewProvider implements WebviewViewProvider {
 
   /**
    * The output budget the NEXT request may actually use: the configured one,
-   * capped by the room left after the input (`input + max_tokens ≤ window`).
-   * Never raised above the configured value, and never below the floor — a
-   * session with no room left is a compaction problem, not an output problem.
+   * capped by the room left after the input (`input + max_tokens ≤ window`) AND by
+   * the reserve the bar already reserved for it. Never raised above the configured
+   * value, and never below the floor — a session with no room left is a compaction
+   * problem, not an output problem.
    */
   private outputBudgetFor(rt?: SessionRuntime, configured?: number): number {
     const window = this.budgetWindow(rt);
@@ -2852,7 +2855,17 @@ export class ChatViewProvider implements WebviewViewProvider {
     // Scaled, and never more than the absolute value it was tuned at.
     const margin = Math.min(REQUEST_SAFETY_MARGIN, Math.floor(window * REQUEST_SAFETY_MARGIN_SHARE));
     const room = Math.max(MIN_OUTPUT_TOKENS, window - (rt?.contextTokens ?? 0) - margin);
-    return Math.min(configured ?? this.configuredOutputTokens(rt), room);
+    // …and never more than the RESERVE the bar already drew (`budgetReserve`, capped
+    // at half the window). `room` alone TRUSTS the input estimate, and the estimate
+    // cannot see the system prompt or the tool schemas — that is precisely what the
+    // margin exists to absorb. On a session whose declared output is bigger than half
+    // its window (subq-savant: 4 194 304 of 4 194 304) the first turn would ask for
+    // `window − margin` of output on top of an input nothing has measured yet. Capped
+    // at the reserve, the request cannot claim more than the bar reserved for it, so
+    // `input + max_tokens ≤ window` holds BY CONSTRUCTION, independent of the
+    // estimate — and bar, compaction threshold and request are all derived from the
+    // same number instead of two that disagree.
+    return Math.min(configured ?? this.configuredOutputTokens(rt), room, this.budgetReserve(rt));
   }
 
   /**

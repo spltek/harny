@@ -7,7 +7,7 @@
   },
   "tempDirName": ".cache/stryker-tmp",
   "mutate": [
-    "src/chat/chat-view.ts:4507-4537"
+    "src/chat/chat-view.ts:4528-4550"
   ],
   "coverageAnalysis": "perTest",
   "reporters": [

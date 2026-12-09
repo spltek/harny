@@ -22,6 +22,7 @@ import { Compactor, DEFAULT_COMPACTION, TRIM_LABEL, estimateContextTokens } from
 import type { LLMProviderFactory } from "../core/llm/types";
 import { conversationFaults } from "../core/history/conversation-validity";
 import { infoLog } from "../logger";
+import { DEFAULT_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS, MIN_OUTPUT_TOKENS } from "./context-window";
 
 const state = vi.hoisted(() => ({
   showInputBox: vi.fn(),
@@ -7961,13 +7962,17 @@ describe("ChatViewProvider model limits (context + output)", () => {
     // (5 000 000) is a scale for a model that said nothing, and letting it trim a
     // provider that DID declare a bigger cap is what this used to do at 524 288.
     expect(registry.get("s1")!.outputTokens).toBe(999_999);
-    // The REQUEST budget is additionally clamped to the room left: with no measured
-    // input yet, a 128k window leaves the margin. Sending 512k of output on top of
-    // any input is exactly what the provider rejects.
-    // The margin SCALES (min(8192, 5% of the window)): on 128k that is 6.4k, and
-    // the 8192 it was tuned at only applies from 164k up — a fixed 8k would be 100%
-    // of an 8k model's window, i.e. no room at all for its own answer.
-    expect(agentConfig("s1")).toMatchObject({ maxTokens: 121_600 });
+    // The REQUEST budget is clamped TWICE, and the tighter one wins here:
+    //  · to the room left — with no measured input yet, a 128k window leaves the
+    //    margin (min(8192, 5% of the window) = 6.4k on 128k, because a fixed 8k
+    //    would be 100% of an 8k model's window) → 121 600;
+    //  · to the RESERVE the bar drew — half the window, 64 000 — so the request can
+    //    never claim more than the bar reserved for the conversation. Asking a 128k
+    //    model for 121k of output on top of an input nothing has measured yet is
+    //    exactly what the provider rejects with `input + max_tokens > window`.
+    // 64 000 is the reserve. The card keeps showing 999 999: the slider is a
+    // declaration, the request is the negotiation.
+    expect(agentConfig("s1")).toMatchObject({ maxTokens: 64_000 });
   });
 
   it("clamps the output budget to the room left: the request must FIT `input + max_tokens ≤ window`", async () => {
@@ -8016,6 +8021,80 @@ describe("ChatViewProvider model limits (context + output)", () => {
     rt.contextTokens = 1_048_576;
     await handler({ type: "setOutputTokens", value: 384_000 });
     expect(lastMaxTokens()).toBe(8);
+  });
+
+  it("never asks for more than the reserve the bar drew, so `input + max_tokens ≤ window` holds by construction", async () => {
+    const { provider, registry, agentConfig } = buildHarness({
+      providerEntry: { name: "p", baseUrl: "https://x/v1", models: [{ id: "m1" }] },
+    });
+    const { handler } = resolveWith(provider);
+    await provider.createNew(); // s1
+    await handler({ type: "setModel", model: "m1", provider: "p" });
+    const rt = registry.get("s1")!;
+    const sent = (): number => agentConfig("s1").maxTokens as number;
+    let cases = 0;
+
+    for (const window of [8_000, 32_000, 131_072, 1_048_576, 4_194_304]) {
+      rt.contextWindow = window;
+      // Every declared output worth trying: the default, something in between, and
+      // the ceiling — which on a session this size is bigger than the window itself.
+      for (const declared of [DEFAULT_OUTPUT_TOKENS, 999_999, MAX_OUTPUT_TOKENS]) {
+        // 0 is the turn that had no estimate, and the one the reserve exists for.
+        for (const fill of [0, Math.floor(window / 4), Math.floor(window / 2), window - 1_000]) {
+          rt.contextTokens = fill;
+          // The handler is also what RE-APPLIES the overrides: same value, recomputed.
+          await handler({ type: "setOutputTokens", value: declared });
+          const budget = sent();
+          const why = `window ${window} · declared ${declared} · input ${fill}`;
+          cases++;
+          expect(budget, why).toBeGreaterThanOrEqual(MIN_OUTPUT_TOKENS);
+          // The one property the panel DRAWS: half the window is the answer's, and
+          // the request cannot claim more than the bar reserved for it.
+          expect(budget, why).toBeLessThanOrEqual(Math.floor(window / 2));
+          // The one property the PROVIDER enforces: both sides fit the window.
+          expect(fill + budget, why).toBeLessThanOrEqual(window);
+        }
+      }
+    }
+    // The sweep is real, not a loop over one window that never ran.
+    expect(cases).toBe(5 * 3 * 4);
+  });
+
+  it("halves the request on a model that declares the whole window as output (subq-savant)", async () => {
+    // 4 194 304 of context AND 4 194 304 of output: adopted verbatim on BOTH, which
+    // is the point — the sliders show what the model says. The REQUEST, though,
+    // cannot have both: before the reserve cap it asked for `window − margin`
+    // (4 186 112) on top of an input nothing had measured yet.
+    const { provider, registry, agentConfig } = buildHarness({
+      providerEntry: { name: "p", baseUrl: "https://x/v1", models: [] },
+      fetchModelInfos: async () => [{ id: "savant", contextLength: 4_194_304, maxOutputTokens: 4_194_304 }],
+    });
+    const { handler } = resolveWith(provider);
+    await provider.createNew(); // s1
+    await handler({ type: "setModel", model: "savant", provider: "p" });
+    const rt = registry.get("s1")!;
+    expect(rt.contextWindow).toBe(4_194_304);
+    expect(rt.outputTokens).toBe(4_194_304);
+    const sent = (): number => agentConfig("s1").maxTokens as number;
+
+    rt.contextTokens = 0;
+    await handler({ type: "setOutputTokens", value: 4_194_304 });
+    expect(sent()).toBe(2_097_152); // half the window, not window − margin
+
+    // With 1M of input the reserve is still the tighter bound: it is not a share
+    // of what is left, it is the answer's allotment.
+    rt.contextTokens = 1_000_000;
+    await handler({ type: "setOutputTokens", value: 4_194_304 });
+    expect(sent()).toBe(2_097_152);
+    expect(1_000_000 + sent()).toBeLessThanOrEqual(4_194_304);
+
+    // Once the room is the tighter bound, the ROOM wins — the cap never raises it.
+    rt.contextTokens = 3_500_000;
+    await handler({ type: "setOutputTokens", value: 4_194_304 });
+    expect(sent()).toBe(686_112); // 4.194.304 − 3.500.000 − 8.192 margin
+
+    // The card keeps the value the model declared: only the request is negotiated.
+    expect(rt.outputTokens).toBe(4_194_304);
   });
 
   it("leaves the config chain alone for a session with NO model (an override would shadow it)", async () => {
