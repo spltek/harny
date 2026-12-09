@@ -11,8 +11,16 @@
 export const DEFAULT_CONTEXT_WINDOW = 128_000;
 export const MIN_CONTEXT_WINDOW = 1_000;
 /** FALLBACK ceiling when a model's context window is UNKNOWN. An identified
- * model uses its own (possibly higher) limit instead. */
-export const MAX_CONTEXT_WINDOW = 2_000_000;
+ * model uses its own (possibly higher) limit instead, so this is only the top of
+ * the track for a model that said nothing: a DECLARATION ceiling, never a truth
+ * about the model. It is the largest window we have met (subq-savant reports
+ * 4 194 304) rounded UP to a round number, and the rounding is load-bearing — the
+ * track's range must be a multiple of `CONTEXT_SLIDER_STEP` or `reachableStep`
+ * degrades to a 1-token thumb (4 194 304 − 1 000 is not a multiple of 1 000;
+ * 5 000 000 − 1 000 is 4 999 × 1 000). It is NOT the value: see
+ * `DEFAULT_CONTEXT_WINDOW`, which stays where it is so an unknown model still
+ * costs the session what a small one does. */
+export const MAX_CONTEXT_WINDOW = 5_000_000;
 /** Nominal slider step for the context window (see `reachableStep`). */
 export const CONTEXT_SLIDER_STEP = 1_000;
 
@@ -104,12 +112,18 @@ export function clampAdoptedContextWindow(v: number): number {
 export const DEFAULT_OUTPUT_TOKENS = 16_384;
 export const MIN_OUTPUT_TOKENS = 8;
 /** FALLBACK ceiling when a model's max output is UNKNOWN. An identified model
- * uses its own (possibly higher) limit instead. */
-export const MAX_OUTPUT_TOKENS = 524_288;
+ * uses its own (possibly higher) limit instead. The same number as
+ * `MAX_CONTEXT_WINDOW`, for the same reason and from the same observation: the
+ * biggest output any model has reported (subq-savant: 4 194 304 — a figure that is
+ * almost certainly its context length repeated by models.dev, which is exactly why
+ * the VALUE stays `DEFAULT_OUTPUT_TOKENS`). This is the top of the track, i.e.
+ * what the reader may DECLARE in the "Model limits unknown" form; it is not a
+ * claim about the model, and nothing is adopted from it. */
+export const MAX_OUTPUT_TOKENS = 5_000_000;
 /** Nominal slider step for the output budget: 8 (not 256) because MIN is 8, so
  * the RANGE must stay a multiple of the step or the thumb could never REACH the
- * ceiling. 8 divides 524 288 − 8 exactly, and still snaps every real model
- * maximum (16 384, 32 768, 131 072…) to itself. */
+ * ceiling. 8 divides 5 000 000 − 8 exactly (624 999), and still snaps every real
+ * model maximum (16 384, 32 768, 131 072…) to itself. */
 export const OUTPUT_SLIDER_STEP = 8;
 
 /**

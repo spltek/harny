@@ -4392,9 +4392,9 @@ describe("ChatViewProvider token ceilings", () => {
     await handler({ type: "setModel", model: "plain", provider: "p" });
     const rt = registry.get("s1")!;
     await handler({ type: "setContextWindow", value: 9_000_000 });
-    expect(rt.contextWindow).toBe(2_000_000);
+    expect(rt.contextWindow).toBe(5_000_000);
     await handler({ type: "setOutputTokens", value: 9_000_000 });
-    expect(rt.outputTokens).toBe(524_288);
+    expect(rt.outputTokens).toBe(5_000_000);
   });
 });
 
@@ -6522,10 +6522,12 @@ describe("ChatViewProvider compaction", () => {
       const byKey = (k: string) => alert.fields.find((f: { key: string }) => f.key === k);
 
       // The two sliders the user asked for: the SAME scale as the Window card
-      // (1 000 → 2 000 000 / 8 → 524 288) when nothing was detected...
+      // (1 000 → 5 000 000 / 8 → 5 000 000) when nothing was detected, and a step
+      // that still REACHES that top — the fallback ceiling is round on purpose.
       const outField = byKey("outputTokens");
       expect(outField.min).toBe(8);
-      expect(outField.max).toBe(524_288);
+      expect(outField.max).toBe(5_000_000);
+      expect(outField.step).toBe(8);
       // ...and the value in use, so OK without touching anything changes nothing.
       expect(outField.value).toBe(16384);
       // The DETECTED side is not re-typed from scratch: its own limit is the
@@ -7948,16 +7950,17 @@ describe("ChatViewProvider model limits (context + output)", () => {
     expect(rt.outputTokens).toBe(16384);
   });
 
-  it("caps a config maxTokens at the scale maximum AND at the room left in the window", async () => {
+  it("keeps a config maxTokens that fits the model, and caps it at the room left in the window", async () => {
     const { provider, registry, agentConfig } = buildHarness({
       providerEntry: { name: "p", baseUrl: "https://x/v1", maxTokens: 999_999, models: [{ id: "m1" }] },
     });
     const { handler } = resolveWith(provider);
     await provider.createNew();
     await handler({ type: "setModel", model: "m1", provider: "p" });
-    // The CONFIGURED budget keeps the scale cap — 524 288, which for a model with
-    // NOTHING known about it IS the ceiling (see the identified-model case below).
-    expect(registry.get("s1")!.outputTokens).toBe(524_288);
+    // The CONFIGURED budget keeps the entry's own declaration: the fallback ceiling
+    // (5 000 000) is a scale for a model that said nothing, and letting it trim a
+    // provider that DID declare a bigger cap is what this used to do at 524 288.
+    expect(registry.get("s1")!.outputTokens).toBe(999_999);
     // The REQUEST budget is additionally clamped to the room left: with no measured
     // input yet, a 128k window leaves the margin. Sending 512k of output on top of
     // any input is exactly what the provider rejects.
