@@ -36,6 +36,9 @@ export interface SessionRuntime {
   /** Where the compaction LANDS, as % of the usable context; undefined = AUTO (a quarter
    * of the trigger). */
   compactionTargetPercent?: number;
+  /** Keep the WHOLE transcript across compactions (persisted; absent = prune, the default).
+   *  See {@link SessionSummary.keepTranscript}. */
+  keepTranscript?: boolean;
   /** Max output tokens per response; undefined = default (8192). */
   outputTokens?: number;
   /** Sampling temperature; undefined = Auto (not sent). 0 is a valid value. */
@@ -189,36 +192,53 @@ export class SessionRegistry {
     history.adopt(loaded.summary);
     history.replace(loaded.messages);
     const rt = this.spawn(id, history);
-    rt.model = loaded.summary.model;
-    rt.modelProvider = loaded.summary.modelProvider;
-    rt.thinkingLevel = loaded.summary.thinkingLevel;
-    rt.contextWindow = loaded.summary.contextWindow;
-    rt.compactionThresholdPercent = loaded.summary.compactionThresholdPercent;
-    rt.compactionTargetPercent = loaded.summary.compactionTargetPercent;
-    rt.outputTokens = loaded.summary.outputTokens;
-    rt.temperature = loaded.summary.temperature;
-    rt.presencePenalty = loaded.summary.presencePenalty;
-    rt.frequencyPenalty = loaded.summary.frequencyPenalty;
-    rt.topP = loaded.summary.topP;
-    rt.sampler = loaded.summary.sampler;
-    rt.maxParallelSubAgents = loaded.summary.maxParallelSubAgents;
-    rt.loopGuard = loaded.summary.loopGuard;
-    rt.loopGuardResponse = loaded.summary.loopGuardResponse;
+    this.applyStoredSettings(id, loaded.summary);
+    if (recovered) rt.recovered = recovered;
+    return rt;
+  }
+
+  /**
+   * Map a STORED row onto an ALREADY-OPEN runtime.
+   *
+   * The one place that knows the mapping — `openOrCreate` calls it on every load, so a branch
+   * (a row written before its runtime exists) is hydrated by the very same code the reopen uses.
+   *
+   * Absent fields are written as `undefined` on purpose: "not stored" IS the session's state (the
+   * model falls back to the config chain, the compaction trigger to the default), so a runtime must
+   * not keep a value the row no longer has.
+   */
+  private applyStoredSettings(id: string, summary: SessionSummary): void {
+    const rt = this.open.get(id);
+    if (!rt) return;
+    rt.model = summary.model;
+    rt.modelProvider = summary.modelProvider;
+    rt.thinkingLevel = summary.thinkingLevel;
+    rt.contextWindow = summary.contextWindow;
+    rt.compactionThresholdPercent = summary.compactionThresholdPercent;
+    rt.compactionTargetPercent = summary.compactionTargetPercent;
+    rt.keepTranscript = summary.keepTranscript;
+    rt.outputTokens = summary.outputTokens;
+    rt.temperature = summary.temperature;
+    rt.presencePenalty = summary.presencePenalty;
+    rt.frequencyPenalty = summary.frequencyPenalty;
+    rt.topP = summary.topP;
+    rt.sampler = summary.sampler;
+    rt.maxParallelSubAgents = summary.maxParallelSubAgents;
+    rt.loopGuard = summary.loopGuard;
+    rt.loopGuardResponse = summary.loopGuardResponse;
     // The editable field values are SAVED on the session; restore them so the
     // guard starts from the tuned parameters, not the bare preset.
-    rt.loopGuardOverrides = loaded.summary.loopGuardParams;
-    rt.contextTokens = loaded.summary.contextTokens;
-    rt.mode = loaded.summary.mode;
-    rt.parallel = loaded.summary.parallel;
-    rt.toolScope = loaded.summary.toolScope;
-    if (recovered) rt.recovered = recovered;
+    rt.loopGuardOverrides = summary.loopGuardParams;
+    rt.contextTokens = summary.contextTokens;
+    rt.mode = summary.mode;
+    rt.parallel = summary.parallel;
+    rt.toolScope = summary.toolScope;
     // Names that no longer exist are filtered on READ too (see the host's toolScopeFor), so a
     // stale decision can never hide a new tool or resurrect a dead one.
     // Sync the fresh agent immediately (it defaults to analyze / no delegation),
     // so its state matches the restored session even before the first send.
     rt.agent.setMode(rt.mode ?? "analyze");
     rt.agent.setDelegation(rt.parallel === true);
-    return rt;
   }
 
   /** Create a brand-new session and open its runtime. */

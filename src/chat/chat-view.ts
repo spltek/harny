@@ -27,6 +27,7 @@ import type { ModelInfo, ModelListProvider } from "../core/llm/model-list";
 import { modelsDevProviderCandidates } from "../core/llm/models-dev";
 import type { SessionManager } from "../core/sessions/session-manager";
 import type { DbVacuumStats, SessionSettingsPatch, SessionSummary } from "../core/sessions/types";
+import { SESSION_SETTING_KEYS } from "../core/sessions/types";
 import type { SessionConflictError } from "../core/sessions/session-conflict";
 import type { SessionRegistry, SessionRuntime } from "./session-registry";
 import { PendingInputQueue, type PendingInput } from "./pending-input-queue";
@@ -1014,19 +1015,24 @@ export class ChatViewProvider implements WebviewViewProvider {
     const existing = this.sessions.list().find((s) => s.id === sourceId);
     const created = this.sessions.create(name);
     if (messages.length > 0) this.sessions.saveMessages(created.id, messages);
-    // Copy the per-session settings over to the branch in one atomic write.
-    const settings: SessionSettingsPatch = {
-      ...(existing?.model ? { model: existing.model } : {}),
-      ...(existing?.modelProvider ? { modelProvider: existing.modelProvider } : {}),
-      ...(existing?.thinkingLevel ? { thinkingLevel: existing.thinkingLevel } : {}),
-      ...(existing?.contextWindow ? { contextWindow: existing.contextWindow } : {}),
-      ...(existing?.outputTokens ? { outputTokens: existing.outputTokens } : {}),
-      ...(existing?.temperature !== undefined ? { temperature: existing.temperature } : {}),
-      ...(existing?.maxParallelSubAgents !== undefined ? { maxParallelSubAgents: existing.maxParallelSubAgents } : {}),
-      ...(existing?.loopGuard ? { loopGuard: existing.loopGuard } : {}),
-      ...(existing?.loopGuardResponse !== undefined ? { loopGuardResponse: existing.loopGuardResponse } : {}),
-    };
-    if (Object.keys(settings).length > 0) this.sessions.saveSettings(created.id, settings);
+    // Copy EVERY per-session setting over to the branch in one atomic write: a branch is "the same
+    // conversation, from here", so its model chain, samplers, compaction policy, Loop Guard values,
+    // mode, MCP scope and folder are all part of it. Never a hand-written subset: that is how a
+    // branch came back at 80% / prune / default sampler from a session that was none of those.
+    // A field the source never set stays ABSENT (not written as a CLEAR).
+    if (existing) {
+      const settings: SessionSettingsPatch = {};
+      for (const key of SESSION_SETTING_KEYS) {
+        const value: unknown = existing[key];
+        if (value !== undefined) (settings as Record<string, unknown>)[key] = value;
+      }
+      if (Object.keys(settings).length > 0) this.sessions.saveSettings(created.id, settings);
+    }
+    // Open it. `sessions.create()` writes a ROW, not a runtime: without this the branch was
+    // "activated" with no tab, no history and nothing that could send — the panel came back EMPTY
+    // and the session only opened later, when the user clicked it again. `openOrCreate` also reads
+    // the row back, so the runtime starts where the row above says it does (settings included).
+    this.registry.openOrCreate(created.id);
     await this.setActive(created.id, true);
   }
 
@@ -2303,6 +2309,18 @@ export class ChatViewProvider implements WebviewViewProvider {
         break;
       }
 
+      case "setKeepTranscript": {
+        const rt = this.activeRuntime();
+        if (!rt) break;
+        // What a compaction leaves BEHIND for this session: `undefined` — never `false` — is the
+        // stored shape of "prune", so turning it off leaves NULL in the column instead of a
+        // second spelling of the default (the same explicit-clear the landing point uses).
+        const value = msg.value === true ? true : undefined;
+        rt.keepTranscript = value;
+        this.commitSetting(() => this.sessions.saveSettings(rt.sessionId, { keepTranscript: value }));
+        break;
+      }
+
       case "compact": {
         const r = this.activeRuntime();
         if (!r || this.isCompacting(r.sessionId)) break;
@@ -2312,7 +2330,10 @@ export class ChatViewProvider implements WebviewViewProvider {
           message:
             "Run context compaction now?\n" +
             "The older messages leave the context window and a summary takes their place.\n" +
-            "The transcript keeps them, readable and searchable.",
+            (r.keepTranscript
+              ? "This session keeps them in the transcript, readable and searchable."
+              : "This session does NOT keep them: its stored transcript stops above the summary " +
+                "(turn on “Keep the whole transcript” to preserve it)."),
           confirmText: "Compact",
         });
         if (!ok) break;
@@ -2673,9 +2694,9 @@ export class ChatViewProvider implements WebviewViewProvider {
     const base = this.options.compaction ?? DEFAULT_COMPACTION;
     const thresholdPercent =
       rt.compactionThresholdPercent ?? base.thresholdPercent ?? DEFAULT_COMPACTION.thresholdPercent;
-    // AUTO (no session value) lands at a QUARTER of the trigger — a share of the window,
-    // derived from the other knob. An explicit value is clamped below the trigger and above
-    // the derived floor (see targetFloorFor).
+    // AUTO (no session value) lands at an EIGHTH of the trigger (AUTO_TARGET_SHARE) — a share of
+    // the window, derived from the other knob. An explicit value is clamped below the trigger and
+    // above the derived floor (see targetFloorFor).
     const targetPercent = clampTargetPercent(
       rt.compactionTargetPercent ?? base.targetPercent ?? autoTargetPercent(thresholdPercent),
       thresholdPercent,
@@ -3401,12 +3422,16 @@ export class ChatViewProvider implements WebviewViewProvider {
     const compactor = this.options.compactor;
     if (!compactor) return false;
     // The context BEGINS at the newest checkpoint: what precedes it is the
-    // session's readable past and stays STORED — it is simply no longer in the
-    // window (see checkpointStart). A compaction therefore rewrites only the
-    // ACTIVE span, and the result is spliced back after the preserved past.
+    // session's readable past — it is simply no longer in the window (see checkpointStart).
+    // A compaction therefore rewrites only the ACTIVE span.
+    //
+    // The ONE exception is a checkpoint that PRUNED the past above it (see ChatMessage.pruned):
+    // what sits there is the leftover a summary request was too small to READ, text no state
+    // document covers, and it rejoins the span to get the second chance a summary promised it.
     const all = rt.history.all();
     const activeStart = checkpointStart(all);
-    const messages = all.slice(activeStart);
+    const spanStart = all[activeStart]?.pruned === true ? 0 : activeStart;
+    const messages = all.slice(spanStart);
     const usable = usableContext(this.budgetWindow(rt), this.budgetReserve(rt));
     // Where the rebuilt window must LAND (session policy, see compactionSettings). This
     // replaces the old fixed recent budget: the verbatim tail is whatever the summary
@@ -3498,17 +3523,22 @@ export class ChatViewProvider implements WebviewViewProvider {
         keptCount: result.kept.length,
       }),
     );
-    // The past is KEPT, not dropped, and it stays in the order it was written:
-    // [past][deferred][summarized][checkpoint][kept]. `deferred` is the OLDER part of the
-    // span and `summarized` the NEWER one (the most recent chunk that fit the summary
-    // request), so `summarized` must NOT come first: that would hoist a boundary chosen by
-    // a TOKEN budget — possibly mid-turn, in the middle of a thinking block — above the
-    // session's own beginning, and every later compaction copies the head verbatim (it is
-    // `past`), so the transcript would start from that cut forever.
     // The previous checkpoint pair is absorbed into the new summary (carriedState
     // UPDATES it) and therefore does not appear twice: it is the tail of
     // `result.history`, together with the kept window.
-    // THE INVARIANT: a compaction may REWRITE the window, it may never SHRINK the transcript.
+    //
+    // WHAT SURVIVES ABOVE the pair is the session's choice (`keepTranscript`):
+    //  • AT MOST the window (the DEFAULT): a compaction is the point where a session's stored
+    //    size stops growing with its AGE. Nothing above the checkpoint is ever sent to the model
+    //    again, and only `deferred` is not already described by the state document — so the past
+    //    and the span that was just summarized both go, and `deferred` stays (the pair then says
+    //    so: `pruned`, which is what lets the next compaction pick it up instead of deleting it).
+    //  • EVERYTHING (keepTranscript): the old behaviour, and it stays in the order it was written
+    //    — [past][deferred][summarized][checkpoint][kept]. `deferred` is the OLDER part of the span
+    //    and `summarized` the NEWER one (the most recent chunk that fit the summary request), so
+    //    `summarized` must NOT come first: that would hoist a boundary chosen by a TOKEN budget —
+    //    possibly mid-turn, in the middle of a thinking block — above the session's own beginning,
+    //    and every later compaction copies the head verbatim, forever.
     // The summary is computed from a snapshot that is now as old as the summarizer call
     // (seconds). `send` parks a message behind the compaction (`SessionEngine.working`), so
     // the snapshot normally still IS the history — but the guarantee cannot live in the
@@ -3519,11 +3549,22 @@ export class ChatViewProvider implements WebviewViewProvider {
       infoLog("compaction abandoned: the transcript was rewritten while the summary ran");
       return false;
     }
+    const keepsHistory = rt.keepTranscript === true;
     const checkpoint = result.history.slice(result.deferred.length);
-    const newHistory = [...all.slice(0, activeStart), ...result.deferred, ...result.summarized, ...checkpoint];
+    const newHistory = [
+      ...(keepsHistory ? all.slice(0, spanStart) : []),
+      ...result.deferred,
+      ...(keepsHistory ? result.summarized : []),
+      ...checkpoint,
+    ];
     // The checkpoint pair keeps its offset INSIDE the rebuilt window; whatever arrived during
-    // the summary follows it, in the order the user wrote it.
-    const pairStart = newHistory.length - result.history.length;
+    // the summary follows it, in the order the user wrote it. Counted from the TAIL (what follows
+    // the pair is exactly the kept window), because in prune mode nothing but `deferred` precedes
+    // it and the old `newHistory.length - result.history.length` would point at `deferred`.
+    const pairStart = newHistory.length - checkpoint.length;
+    // Said on the pair itself, so the next compaction knows what is above it is UNSUMMARIZED
+    // leftover and not a span it may delete.
+    if (!keepsHistory) newHistory[pairStart] = { ...newHistory[pairStart], pruned: true };
     if (grown.length > 0) {
       infoLog(`${grown.length} message(s) arrived during the summary: kept, appended after the rebuilt window`);
       newHistory.push(...grown);
@@ -3980,8 +4021,10 @@ export class ChatViewProvider implements WebviewViewProvider {
     compactionThresholdPercent?: number;
     /** Landing fill actually used for this session (explicit, else the DERIVED auto). */
     compactionTargetPercent?: number;
-    /** True when that landing fill is AUTO (a quarter of the trigger). */
+    /** True when that landing fill is AUTO (an eighth of the trigger). */
     compactionTargetAuto?: boolean;
+    /** Whether this session KEEPS the transcript above a compaction's summary (absent = prune). */
+    keepTranscript?: boolean;
     outputTokens: number;
     /** Upper bound of the output slider: the model's DETECTED max output, else the global max. */
     maxOutputTokens: number;
@@ -4151,6 +4194,8 @@ export class ChatViewProvider implements WebviewViewProvider {
       // and whether it is a decision or the derived default (no duplicated rule per side).
       compactionTargetPercent: rt ? this.targetPercentFor(rt) : undefined,
       compactionTargetAuto: this.activeRuntime()?.compactionTargetPercent === undefined,
+      // Whether this session keeps its whole transcript across compactions (absent = prune).
+      keepTranscript: rt?.keepTranscript === true,
       // The displayed value may be SMALLER than the slider MIN (a provider's
       // declared maxTokens like 123 must be honoured) but never above the
       // model's real max (`outMax`).

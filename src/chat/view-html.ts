@@ -470,7 +470,7 @@ ${VIEW_CSS}
     <div class="cs-backdrop"></div>
     <div class="cs-card">
       <h3>Compaction <span class="cs-scope">for this session</span></h3>
-      <p class="cs-hint">Older turns leave the context window and a summary takes their place in the window. The transcript keeps them, readable and searchable. <b>Nothing here applies until you press Save</b> — Cancel throws the draft away.</p>
+      <p class="cs-hint">Older turns leave the context window and a summary takes their place in the window. Whether the session KEEPS what left the window is the last switch below. <b>Nothing here applies until you press Save</b> — Cancel throws the draft away.</p>
       <div class="cs-field">
         <label for="compact-threshold-input">Auto-compaction trigger: starts when the usable context is this full</label>
         <div class="cs-inline">
@@ -489,6 +489,10 @@ ${VIEW_CSS}
         <p id="compact-note" class="cs-hint cs-note"></p>
       </div>
       <pre id="compact-preview" class="cs-preview"></pre>
+      <div class="cs-field">
+        <label class="sampler-opt" data-tip="compact.keep"><input type="checkbox" class="harny-switch" id="compact-keep-transcript" role="switch" />Keep the whole transcript</label>
+        <p class="cs-hint">Off (the default): a compaction <b>drops</b> what is no longer in the window — nothing above the summary is ever sent to the model again, so a session's file follows its window instead of its age. On: those messages stay <b>stored</b>, readable and searchable, and the session keeps growing with every turn.</p>
+      </div>
       <div class="cs-actions">
         <button id="compact-settings-cancel" class="secondary">Cancel</button>
         <button id="compact-settings-save">Save</button>

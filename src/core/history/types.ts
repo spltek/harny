@@ -73,6 +73,16 @@ export interface ChatMessage {
    * rendered as an orange bubble + an assistant reply, but NOT a real user turn
    * (so it gets no ✂ cut / ⎇ branch key). */
   synthetic?: boolean;
+  /**
+   * Set on the pair a compaction left behind when that compaction DROPPED the transcript above it
+   * (the session does not keep its history, see `keepTranscript`).
+   *
+   * What sits above such a checkpoint can only be the leftover a summary request was too small to
+   * READ — text no state document covers — so the next compaction must keep it. Without this bit
+   * it could not tell that leftover from the span it just summarized, and would delete the one
+   * part of the conversation nothing else preserves.
+   */
+  pruned?: boolean;
   /** Analyze prepared changes (previews) that are NOT applied: the UI shows the
    * highlighted "Switch to Build" call to action. Driven by the real condition
    * (a preview was prepared), not by a marker in the text. */

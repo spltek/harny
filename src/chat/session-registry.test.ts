@@ -338,6 +338,77 @@ describe("SessionRegistry per-session model", () => {
     expect(agent!.setDelegation).toHaveBeenCalledWith(true);
   });
 
+  it("restores the WHOLE row when opening: every setting maps 1:1, so a branch comes back as itself", () => {
+    // One row with a value in EVERY persistable column (all but `folder`, which is not runtime
+    // state). The mapping lives in ONE place (`applyStoredSettings`) and this is its contract: a
+    // field dropped there is a field a branch/reopen silently resets to the host default.
+    const row = {
+      id: "s9",
+      name: "S",
+      createdAt: 1,
+      updatedAt: 1,
+      messageCount: 0,
+      model: "gpt-4o",
+      modelProvider: "openai",
+      thinkingLevel: "high" as const,
+      contextWindow: 400000,
+      compactionThresholdPercent: 60,
+      compactionTargetPercent: 20,
+      keepTranscript: true,
+      contextTokens: 1234,
+      outputTokens: 16384,
+      temperature: 0.7,
+      presencePenalty: 0.2,
+      frequencyPenalty: 0.3,
+      topP: 0.9,
+      sampler: "temperature" as const,
+      maxParallelSubAgents: 6,
+      loopGuard: "high" as const,
+      loopGuardResponse: true,
+      loopGuardParams: { maxNudges: 4 },
+      mode: "agent" as const,
+      parallel: true,
+      toolScope: { mcp: ["jira"], off: ["delete_file"], analyze: ["mcp__jira__get_issue"] },
+    };
+    const store = makeStore();
+    (store.load as ReturnType<typeof vi.fn>).mockReturnValue({ summary: row, messages: [] });
+    const sessions = new SessionManager(store);
+    const registry = new SessionRegistry({
+      sessions,
+      store,
+      configFor: () => ({ get: () => ({}) as never }),
+      createAgent: vi.fn(
+        () => ({ addUserMessage: vi.fn(), setMode: vi.fn(), setDelegation: vi.fn() }) as unknown as ChatController,
+      ),
+    });
+
+    const rt = registry.openOrCreate("s9");
+
+    expect(rt).toMatchObject({
+      model: "gpt-4o",
+      modelProvider: "openai",
+      thinkingLevel: "high",
+      contextWindow: 400000,
+      compactionThresholdPercent: 60,
+      compactionTargetPercent: 20,
+      keepTranscript: true,
+      contextTokens: 1234,
+      outputTokens: 16384,
+      temperature: 0.7,
+      presencePenalty: 0.2,
+      frequencyPenalty: 0.3,
+      topP: 0.9,
+      sampler: "temperature",
+      maxParallelSubAgents: 6,
+      loopGuard: "high",
+      loopGuardResponse: true,
+      loopGuardOverrides: { maxNudges: 4 }, // the row names it loopGuardParams
+      mode: "agent",
+      parallel: true,
+      toolScope: row.toolScope,
+    });
+  });
+
   it("loads the persisted output tokens onto the runtime when opening", () => {
     const store = makeStore();
     (store.load as ReturnType<typeof vi.fn>).mockReturnValue({

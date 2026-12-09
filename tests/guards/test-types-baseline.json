@@ -2,5 +2,5 @@
   "//": "Il debito di tipi nei TEST, congelato. Non è un obiettivo: è la riga che nessun commit può superare. Il guard (tests/guards/test-types.test.ts) gira `tsc -p tsconfig.tests.json` e confronta il numero qui sotto. Se lo ABBASSI (hai sistemato qualcosa), aggiorna il numero nello stesso commit: il ratchet va solo in giù, altrimenti il margine ricresce da solo.",
   "config": "tsconfig.tests.json",
   "measured": "2026-12-08",
-  "errors": 489
+  "errors": 471
 }

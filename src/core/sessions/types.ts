@@ -40,6 +40,15 @@ export interface SessionSummary {
   /** Where the compaction LANDS, as % of the usable context; undefined = AUTO (a quarter
    * of the trigger, see autoTargetPercent). */
   compactionTargetPercent?: number;
+  /**
+   * Keep the WHOLE transcript across compactions.
+   *
+   * Absent/false — the DEFAULT — drops whatever precedes the newest summary checkpoint when a
+   * compaction lands: that part is never sent to the model and never summarized again (see
+   * `checkpointStart`), so keeping it only makes the session's stored size grow with its AGE.
+   * True preserves it: readable, searchable, and bounded by nothing but the session's own length.
+   */
+  keepTranscript?: boolean;
   /** Current context tokens in use (latest input_tokens), for the fill %. */
   contextTokens?: number;
   /** Max output tokens per response for this session (persisted; undefined = default). */
@@ -90,31 +99,41 @@ export interface LoadedSession {
   repaired?: { dropped: number; reason: "unreadable" | "invalid_tail" };
 }
 
+/**
+ * EVERY persistable per-session setting, as VALUES.
+ *
+ * The type below is DERIVED from this list, so a reader that has to copy a session wholesale (a
+ * branch) can iterate it instead of retyping it: the hand-written subset it used to carry is how a
+ * branch came back with the defaults for whatever the list had forgotten (the compaction policy,
+ * the Loop Guard values, the samplers, the mode, the MCP scope).
+ */
+export const SESSION_SETTING_KEYS = [
+  "model",
+  "modelProvider",
+  "thinkingLevel",
+  "contextWindow",
+  "compactionThresholdPercent",
+  "compactionTargetPercent",
+  "keepTranscript",
+  "contextTokens",
+  "outputTokens",
+  "temperature",
+  "presencePenalty",
+  "frequencyPenalty",
+  "topP",
+  "sampler",
+  "maxParallelSubAgents",
+  "loopGuard",
+  "loopGuardResponse",
+  "loopGuardParams",
+  "mode",
+  "parallel",
+  "toolScope",
+  "folder",
+] as const satisfies readonly (keyof SessionSummary)[];
+
 /** The persistable per-session settings (patched via saveSettings). */
-type SessionSettings = Pick<
-  SessionSummary,
-  | "model"
-  | "modelProvider"
-  | "thinkingLevel"
-  | "contextWindow"
-  | "compactionThresholdPercent"
-  | "compactionTargetPercent"
-  | "contextTokens"
-  | "outputTokens"
-  | "temperature"
-  | "presencePenalty"
-  | "frequencyPenalty"
-  | "topP"
-  | "sampler"
-  | "maxParallelSubAgents"
-  | "loopGuard"
-  | "loopGuardResponse"
-  | "loopGuardParams"
-  | "mode"
-  | "parallel"
-  | "toolScope"
-  | "folder"
->;
+type SessionSettings = Pick<SessionSummary, (typeof SESSION_SETTING_KEYS)[number]>;
 
 /**
  * Partial patch for session settings. A key present in the patch — even with

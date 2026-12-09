@@ -192,11 +192,12 @@ describe("renderViewHtml", () => {
     });
     expect(html).toContain('<input type="checkbox" class="harny-switch" id="mcp-enabled" role="switch"');
     expect(html).toContain('<input type="checkbox" class="harny-switch" id="lg-response" role="switch"');
+    expect(html).toContain('<input type="checkbox" class="harny-switch" id="compact-keep-transcript" role="switch"');
     // No OTHER checkbox is left in the page: a native tick beside a pill is the drift this ends.
     // Comments are prose (the stylesheet is inlined in this same string and NAMES the markup it
     // dresses), so they are stripped before counting.
     const page = html.replace(/\/\*[\s\S]*?\*\//g, "");
-    expect([...page.matchAll(/<input[^>]*type="checkbox"/g)].length).toBe(2);
+    expect([...page.matchAll(/<input[^>]*type="checkbox"/g)].length).toBe(3);
     for (const m of page.matchAll(/<input[^>]*type="checkbox"[^>]*>/g)) {
       expect(m[0]).toContain('class="harny-switch"');
       expect(m[0]).toContain('role="switch"');

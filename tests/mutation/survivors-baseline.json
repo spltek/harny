@@ -1019,20 +1019,14 @@
       ]
     },
     "attach-gesture": {
-      "measured": "2026-12-05",
-      "mutants": 352,
+      "measured": "2026-12-08",
+      "mutants": 197,
       "survivors": [
         {
           "file": "src/chat/chat-view.ts",
           "mutator": "ConditionalExpression",
           "replacement": "false",
           "count": 1
-        },
-        {
-          "file": "src/chat/chat-view.ts",
-          "mutator": "OptionalChaining",
-          "replacement": "this.view.webview",
-          "count": 2
         },
         {
           "file": "src/chat/chat-view.ts",
@@ -1047,136 +1041,16 @@
           "count": 1
         },
         {
-          "file": "src/chat/chat-view.ts",
-          "mutator": "Regex",
-          "replacement": "/~[\\\\/]/",
-          "count": 1
-        },
-        {
-          "file": "src/chat/webview/view.ts",
-          "mutator": "ArrayDeclaration",
-          "replacement": "[\"Stryker was here\"]",
-          "count": 2
-        },
-        {
-          "file": "src/chat/webview/view.ts",
-          "mutator": "BlockStatement",
-          "replacement": "{}",
-          "count": 2
-        },
-        {
-          "file": "src/chat/webview/view.ts",
-          "mutator": "BooleanLiteral",
-          "replacement": "false",
-          "count": 1
-        },
-        {
-          "file": "src/chat/webview/view.ts",
-          "mutator": "BooleanLiteral",
-          "replacement": "true",
-          "count": 1
-        },
-        {
-          "file": "src/chat/webview/view.ts",
-          "mutator": "CallExpression",
-          "replacement": ";",
-          "count": 2
-        },
-        {
-          "file": "src/chat/webview/view.ts",
-          "mutator": "ConditionalExpression",
-          "replacement": "false",
-          "count": 7
-        },
-        {
           "file": "src/chat/webview/view.ts",
           "mutator": "ConditionalExpression",
           "replacement": "true",
-          "count": 6
-        },
-        {
-          "file": "src/chat/webview/view.ts",
-          "mutator": "EqualityOperator",
-          "replacement": "attachNoticeTimer === undefined",
           "count": 1
         },
         {
           "file": "src/chat/webview/view.ts",
           "mutator": "EqualityOperator",
-          "replacement": "files.length >= 0",
+          "replacement": "fromItems.length >= 0",
           "count": 1
-        },
-        {
-          "file": "src/chat/webview/view.ts",
-          "mutator": "EqualityOperator",
-          "replacement": "head.length >= 0",
-          "count": 1
-        },
-        {
-          "file": "src/chat/webview/view.ts",
-          "mutator": "EqualityOperator",
-          "replacement": "i <= head.length",
-          "count": 1
-        },
-        {
-          "file": "src/chat/webview/view.ts",
-          "mutator": "MethodExpression",
-          "replacement": "items",
-          "count": 1
-        },
-        {
-          "file": "src/chat/webview/view.ts",
-          "mutator": "Regex",
-          "replacement": "/[A-Za-z]:[\\\\/]/",
-          "count": 1
-        },
-        {
-          "file": "src/chat/webview/view.ts",
-          "mutator": "Regex",
-          "replacement": "/[A-Za-z][A-Za-z0-9+.-]*:/",
-          "count": 1
-        },
-        {
-          "file": "src/chat/webview/view.ts",
-          "mutator": "Regex",
-          "replacement": "/^[^A-Za-z][A-Za-z0-9+.-]*:/",
-          "count": 1
-        },
-        {
-          "file": "src/chat/webview/view.ts",
-          "mutator": "Regex",
-          "replacement": "/^[A-Za-z][^A-Za-z0-9+.-]*:/",
-          "count": 1
-        },
-        {
-          "file": "src/chat/webview/view.ts",
-          "mutator": "Regex",
-          "replacement": "/^[A-Za-z][A-Za-z0-9+.-]:/",
-          "count": 1
-        },
-        {
-          "file": "src/chat/webview/view.ts",
-          "mutator": "Regex",
-          "replacement": "/application\\/(json|xml|javascript|x-yaml|yaml)\\b/",
-          "count": 1
-        },
-        {
-          "file": "src/chat/webview/view.ts",
-          "mutator": "Regex",
-          "replacement": "/file:\\/\\//i",
-          "count": 1
-        },
-        {
-          "file": "src/chat/webview/view.ts",
-          "mutator": "StringLiteral",
-          "replacement": "\"\"",
-          "count": 5
-        },
-        {
-          "file": "src/chat/webview/view.ts",
-          "mutator": "StringLiteral",
-          "replacement": "\"Stryker was here!\"",
-          "count": 7
         }
       ]
     }

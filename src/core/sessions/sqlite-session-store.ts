@@ -713,6 +713,7 @@ export class SqliteSessionStore implements SessionStore {
       ...(existing?.compactionTargetPercent !== undefined
         ? { compactionTargetPercent: existing.compactionTargetPercent }
         : {}),
+      ...(existing?.keepTranscript !== undefined ? { keepTranscript: existing.keepTranscript } : {}),
       ...(existing?.contextTokens ? { contextTokens: existing.contextTokens } : {}),
       ...(existing?.outputTokens ? { outputTokens: existing.outputTokens } : {}),
       // 0 is a VALID value for these: `!== undefined`, not truthiness.
@@ -760,6 +761,9 @@ export class SqliteSessionStore implements SessionStore {
       out.compactionTargetPercent =
         typeof patch.compactionTargetPercent === "number" ? patch.compactionTargetPercent : undefined;
     }
+    // A key PRESENT clears when it is not `true`: `{ keepTranscript: undefined }` means "go back
+    // to pruning", the same explicit-clear semantics as the landing point above.
+    if ("keepTranscript" in patch) out.keepTranscript = patch.keepTranscript === true ? true : undefined;
     if (typeof patch.contextTokens === "number") out.contextTokens = patch.contextTokens;
     if (typeof patch.outputTokens === "number") out.outputTokens = patch.outputTokens;
     if ("temperature" in patch) out.temperature = patch.temperature;
@@ -788,8 +792,9 @@ export class SqliteSessionStore implements SessionStore {
            model, model_provider, thinking_level, context_window, compaction_threshold_percent,
            compaction_target_percent,
            context_tokens, output_tokens, temperature, presence_penalty, frequency_penalty,
-           top_p, sampler, max_parallel_sub_agents, mode, parallel, tool_scope, loop_guard, loop_guard_response, loop_guard_params
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           top_p, sampler, max_parallel_sub_agents, mode, parallel, tool_scope, loop_guard, loop_guard_response, loop_guard_params,
+           keep_transcript
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            name=excluded.name, folder=excluded.folder, created_at=excluded.created_at,
            updated_at=excluded.updated_at, message_count=excluded.message_count,
@@ -803,7 +808,8 @@ export class SqliteSessionStore implements SessionStore {
            sampler=excluded.sampler, max_parallel_sub_agents=excluded.max_parallel_sub_agents,
            mode=excluded.mode, parallel=excluded.parallel, tool_scope=excluded.tool_scope,
            loop_guard=excluded.loop_guard, loop_guard_response=excluded.loop_guard_response,
-           loop_guard_params=excluded.loop_guard_params`,
+           loop_guard_params=excluded.loop_guard_params,
+           keep_transcript=excluded.keep_transcript`,
       )
       .run(
         s.id,
@@ -832,6 +838,7 @@ export class SqliteSessionStore implements SessionStore {
         s.loopGuard ?? null,
         s.loopGuardResponse === true ? 1 : null,
         s.loopGuardParams ? JSON.stringify(s.loopGuardParams) : null,
+        s.keepTranscript === true ? 1 : null,
       );
   }
 
@@ -881,6 +888,7 @@ export class SqliteSessionStore implements SessionStore {
       ...(num(r.compaction_target_percent) !== undefined
         ? { compactionTargetPercent: num(r.compaction_target_percent) }
         : {}),
+      ...(r.keep_transcript === 1 ? { keepTranscript: true } : {}),
       ...(num(r.context_tokens) !== undefined ? { contextTokens: num(r.context_tokens) } : {}),
       ...(num(r.output_tokens) !== undefined ? { outputTokens: num(r.output_tokens) } : {}),
       ...(num(r.temperature) !== undefined ? { temperature: num(r.temperature) } : {}),
@@ -915,6 +923,7 @@ const SETTING_COLUMNS: Record<string, { column: string; encode?: (v: unknown) =>
   contextWindow: { column: "context_window" },
   compactionThresholdPercent: { column: "compaction_threshold_percent" },
   compactionTargetPercent: { column: "compaction_target_percent" },
+  keepTranscript: { column: "keep_transcript", encode: (v) => (v === true ? 1 : null) },
   contextTokens: { column: "context_tokens" },
   outputTokens: { column: "output_tokens" },
   temperature: { column: "temperature" },

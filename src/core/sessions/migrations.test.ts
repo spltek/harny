@@ -33,9 +33,9 @@ describe("runMigrations — the shipped schema", () => {
 
     const r = runMigrations(db);
 
-    expect(r).toEqual({ from: 0, to: LATEST_VERSION, applied: 5 });
-    expect(LATEST_VERSION).toBe(5);
-    expect(getUserVersion(db)).toBe(5);
+    expect(r).toEqual({ from: 0, to: LATEST_VERSION, applied: 6 });
+    expect(LATEST_VERSION).toBe(6);
+    expect(getUserVersion(db)).toBe(6);
     expect(tableExists(db, "sessions")).toBe(true);
     expect(tableExists(db, "messages")).toBe(true);
     // The FTS index + triggers work.
@@ -59,7 +59,7 @@ describe("runMigrations — the shipped schema", () => {
     const db = makeDb();
     runMigrations(db);
 
-    expect(runMigrations(db)).toEqual({ from: 5, to: 5, applied: 0 });
+    expect(runMigrations(db)).toEqual({ from: 6, to: 6, applied: 0 });
   });
 
   it("STAMPS a pre-versioning database instead of re-running the baseline", () => {
@@ -71,6 +71,7 @@ describe("runMigrations — the shipped schema", () => {
     db.exec("ALTER TABLE sessions DROP COLUMN tool_scope");
     db.exec("ALTER TABLE sessions DROP COLUMN compaction_target_percent");
     db.exec("ALTER TABLE sessions DROP COLUMN revision");
+    db.exec("ALTER TABLE sessions DROP COLUMN keep_transcript");
     db.prepare("INSERT INTO sessions(id,name,created_at,updated_at,message_count) VALUES('s1','x',1,1,0)").run();
     db.exec("PRAGMA user_version = 0"); // simulate an install from before versioning
 
@@ -134,6 +135,7 @@ describe("schema contract (drift guard)", () => {
       "compaction_target_percent",
       "tool_scope",
       "revision",
+      "keep_transcript",
     ]);
     expect(columns(db, "messages")).toEqual(["session_id", "seq", "role", "content", "timestamp", "data"]);
     // The full-text index + its sync triggers exist.
@@ -272,6 +274,8 @@ describe("migration 4 — the transcript goes back in the order it was written",
    */
   const asVersion3 = (db: DatabaseSync): void => {
     runMigrations(db);
+    // Every column a LATER additive migration put at the END, newest first.
+    db.exec("ALTER TABLE sessions DROP COLUMN keep_transcript");
     db.exec("ALTER TABLE sessions DROP COLUMN revision");
     db.exec("PRAGMA user_version = 3");
   };
@@ -295,7 +299,7 @@ describe("migration 4 — the transcript goes back in the order it was written",
 
     runMigrations(db);
 
-    expect(getUserVersion(db)).toBe(5);
+    expect(getUserVersion(db)).toBe(6);
     // The session now OPENS on the first user input, and the blocks are chronological.
     expect(contents(db)).toEqual([
       "first input of the session",

@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, existsSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SqliteSessionStore } from "./sqlite-session-store";
+import { SESSION_SETTING_KEYS } from "./types";
 import type { FileSystem } from "../tools/file-system";
 import type { ChatMessage } from "../history/types";
 
@@ -365,6 +366,27 @@ describe("SqliteSessionStore — per-session settings", () => {
     });
   });
 
+  it("remembers whether a session KEEPS its transcript, and stores the default as NULL", () => {
+    // The column answers one question with three states that must not blur: never chosen (NULL →
+    // prune, the default an EXISTING session inherits), and an explicit `1` (keep). A `0` would be
+    // a second spelling of the default, and `rowToSummary` reports only `1`.
+    const { store } = makeStore();
+    store.create();
+    expect(store.load("s1").summary.keepTranscript).toBeUndefined();
+
+    store.saveSettings("s1", { keepTranscript: true });
+    expect(store.load("s1").summary.keepTranscript).toBe(true);
+    expect(store.summary("s1")?.keepTranscript).toBe(true);
+
+    // It survives a message save (the upsert carries it instead of resetting it)…
+    store.saveMessages("s1", [msg("user", "hello")]);
+    expect(store.load("s1").summary.keepTranscript).toBe(true);
+
+    // …and `undefined` puts the session back on the default.
+    store.saveSettings("s1", { keepTranscript: undefined });
+    expect(store.load("s1").summary.keepTranscript).toBeUndefined();
+  });
+
   it("summary() reads the METADATA without touching the messages", () => {
     // A per-turn reader (the tool scope) needs one setting, not a transcript scan: `load()` would
     // price a toggle as a full message read.
@@ -467,6 +489,44 @@ describe("SqliteSessionStore — per-session settings", () => {
     expect(s.frequencyPenalty).toBeUndefined();
     expect(s.topP).toBeUndefined();
     expect(s.sampler).toBeUndefined();
+  });
+
+  it("round-trips EVERY key of SESSION_SETTING_KEYS in ONE write (the list has a column each)", () => {
+    // The list is what a BRANCH copies wholesale, so a key it names must be a real column: this is
+    // the drift guard (add a key to the list and this test fails until the column and the value
+    // are here too), and the write below is exactly the shape `createBranch` sends — one patch,
+    // every setting, read back as the same session.
+    const values = {
+      model: "gpt-4o",
+      modelProvider: "openai",
+      thinkingLevel: "high",
+      contextWindow: 400000,
+      compactionThresholdPercent: 60,
+      compactionTargetPercent: 20,
+      keepTranscript: true,
+      contextTokens: 1234,
+      outputTokens: 16384,
+      temperature: 0.7,
+      presencePenalty: 0.2,
+      frequencyPenalty: 0.3,
+      topP: 0.9,
+      sampler: "temperature",
+      maxParallelSubAgents: 6,
+      loopGuard: "high",
+      loopGuardResponse: true,
+      loopGuardParams: { maxNudges: 4 },
+      mode: "agent",
+      parallel: true,
+      toolScope: { mcp: ["jira"], off: ["delete_file"], analyze: ["mcp__jira__get_issue"] },
+      folder: "/proj/a",
+    };
+    expect(Object.keys(values).sort()).toEqual([...SESSION_SETTING_KEYS].sort());
+
+    const { store } = makeStore({ existing: ["/proj/a"], currentFolder: () => "/proj/a" });
+    store.create();
+    store.saveSettings("s1", values as never);
+
+    expect(store.load("s1").summary).toMatchObject(values);
   });
 
   it("stamps the CURRENT folder on create and annotates a missing one", () => {

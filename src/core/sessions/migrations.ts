@@ -135,6 +135,21 @@ const MIGRATIONS: readonly Migration[] = [
     // invalidate a token (a false conflict is a save the user never asked to lose).
     up: (db) => db.exec("ALTER TABLE sessions ADD COLUMN revision INTEGER NOT NULL DEFAULT 0; "),
   },
+  {
+    version: 6,
+    name: "keep the whole transcript across compactions",
+    // WHAT a compaction leaves BEHIND. Until now every earlier span was copied forward verbatim,
+    // so a session's stored size grew with its AGE instead of with its window — the transcript
+    // above the newest checkpoint is never sent to the model (see `checkpointStart`) and never
+    // summarized again, it was kept only because nothing removed it. From this build the default
+    // is the opposite: a compaction DROPS what precedes the newest checkpoint, and
+    // `keep_transcript = 1` restores the old behaviour for the sessions that want their history.
+    //
+    // NOT `destructive`: it only adds a column, and NULL is the honest starting value. An existing
+    // session is pruned at its NEXT compaction — a behaviour change the panel announces (the
+    // compaction notice counts what was removed) and the user can undo with the toggle.
+    up: (db) => db.exec("ALTER TABLE sessions ADD COLUMN keep_transcript INTEGER; "),
+  },
 ];
 
 /** One `messages` row, as the repair reads and writes it. */

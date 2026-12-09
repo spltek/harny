@@ -152,8 +152,10 @@ interface ConfigState {
   compactionThresholdPercent?: number;
   /** Landing fill the compaction aims at (explicit session value, else AUTO). */
   compactionTargetPercent?: number;
-  /** True when the landing fill is AUTO (a quarter of the trigger). */
+  /** True when the landing fill is AUTO (an eighth of the trigger). */
   compactionTargetAuto?: boolean;
+  /** Whether this session keeps the transcript above a compaction's summary (absent = prune). */
+  keepTranscript?: boolean;
   outputTokens?: number;
   /** Slider MAXIMUM for the output tokens (the model's detected value). */
   maxOutputTokens?: number;
@@ -368,6 +370,7 @@ const compactPreview = document.getElementById("compact-preview") as HTMLPreElem
 const compactNote = document.getElementById("compact-note") as HTMLParagraphElement;
 const compactThresholdValue = document.getElementById("compact-threshold-value") as HTMLInputElement;
 const compactTargetValue = document.getElementById("compact-target-value") as HTMLInputElement;
+const compactKeepTranscript = document.getElementById("compact-keep-transcript") as HTMLInputElement;
 
 const init = JSON.parse(
   (document.getElementById("harny-view-init") as HTMLScriptElement).textContent ?? "{}",
@@ -389,6 +392,9 @@ let compactionThresholdPct = 80;
 let compactionTargetPct = autoTargetFor(80);
 /** True while the landing % is AUTO (no session override). */
 let compactionTargetIsAuto = true;
+/** Whether a compaction KEEPS the transcript above the summary (host-confirmed; false = prune,
+ * the default). Seeded from the same config push as the two numbers above. */
+let compactionKeepsTranscript = false;
 /** The DERIVED floor for an explicit landing % (from the host preview): below it there is
  * nothing left to free, so the smallest explicit value is the floor. */
 let compactionTargetFloorPct = 1;
@@ -4156,7 +4162,7 @@ function folderAsTextText(path: string): string {
  *     see `readTextHead`), so a 40 MB log is a perfectly good attachment and refusing it was a
  *     limit pretending to know better than the reader;
  *   · anything else (a PDF, a zip) has to travel WHOLE, so the same hard limit applies. */
-async function attachPastedFile(file: File, source: "clipboard" | "drop" = "clipboard"): Promise<boolean> {
+async function attachPastedFile(file: File, source: "clipboard" | "drop"): Promise<boolean> {
   if (file.type.startsWith("image/")) {
     if (file.size > MAX_IMAGE_BYTES) {
       // A rejected paste/drop reports itself beside the chips too: it is the same gesture, and a
@@ -7610,6 +7616,10 @@ function openCompactionSettings(): void {
   draftTargetPct = compactionTargetPct;
   draftTargetIsAuto = compactionTargetIsAuto;
   compactThresholdInput.value = String(draftThresholdPct);
+  // The switch is not a DRAFT: it is a boolean with no derived value and no rule to apply, and
+  // the modal already keeps every other change pending until Save — so the box simply shows
+  // what the session stores, and Save sends it only if it moved.
+  compactKeepTranscript.checked = compactionKeepsTranscript;
   showDraftTarget();
   renderCompactionValues();
   compactTargetAuto.classList.toggle("is-on", draftTargetIsAuto);
@@ -7661,15 +7671,29 @@ compactSettingsSave.addEventListener("click", () => {
   // From the DRAFT, never from the widget: reading the widget is how an auto value got stored as
   // an explicit choice once the old code had rewritten the slider behind the draft.
   const target = effectiveDraftTarget();
+  // What actually MOVED, decided before the drafts overwrite the live policy. Save writes the
+  // differences and nothing else: opening the card and pressing Save used to store an explicit
+  // "80" (and a landing point) on a session that had no override at all — the same promise the
+  // transcript switch already keeps.
+  const movedTrigger = threshold !== compactionThresholdPct;
+  const movedLanding =
+    draftTargetIsAuto !== compactionTargetIsAuto || (!draftTargetIsAuto && target !== compactionTargetPct);
   // THE COMMIT: the draft becomes the live policy — the footer label, the next open and the
   // payload the host stores all read these three from here on.
   compactionThresholdPct = threshold;
   compactionTargetPct = target;
   compactionTargetIsAuto = draftTargetIsAuto;
   renderCompactionThreshold();
-  vscode.postMessage({ type: "setCompactionThreshold", value: threshold });
+  if (movedTrigger) vscode.postMessage({ type: "setCompactionThreshold", value: threshold });
   // A MISSING value is what CLEARS the override (Auto); 0 is an explicit "only the summary".
-  vscode.postMessage({ type: "setCompactionTarget", value: compactionTargetIsAuto ? undefined : target });
+  // A trigger that moved DOWN already carries the landing point down with it on the host
+  // (`clampTargetPercent` against the new trigger), so nothing needs to be sent for it here.
+  if (movedLanding)
+    vscode.postMessage({ type: "setCompactionTarget", value: compactionTargetIsAuto ? undefined : target });
+  if (compactKeepTranscript.checked !== compactionKeepsTranscript) {
+    compactionKeepsTranscript = compactKeepTranscript.checked;
+    vscode.postMessage({ type: "setKeepTranscript", value: compactionKeepsTranscript });
+  }
   closeCompactionSettings();
 });
 const sendContextThrottled = rafThrottle(() => sendContextWindow(Number(ctxRange.value)));
@@ -7689,10 +7713,15 @@ outRange.addEventListener("change", () => sendOutputTokens(Number(outRange.value
 
 // ── Host messages ──
 window.addEventListener("message", (e) => {
+  // `e.data` is the HOST's payload and it is `any` by DOM typing: the ONE thing the panel may
+  // assume is that there is a body — a null `data` used to reach `msg.type` and throw INSIDE the
+  // listener, which VS Code reports as a webview error while the panel looks like it stopped
+  // answering, for a message that carried nothing to answer.
   const msg = e.data;
+  if (!msg) return;
   // A hand-back is SESSION-SCOPED without being about the visible tab: the words go to the box of
   // the session they were typed in, so the guard below must not drop them.
-  if (msg?.type === "steerReturned") {
+  if (msg.type === "steerReturned") {
     returnSteerToComposition(msg);
     return;
   }
@@ -7700,7 +7729,7 @@ window.addEventListener("message", (e) => {
   // just switched TO can arrive before its `switchView` (the switch awaits a config
   // build), and it must never be drawn into the tab you are leaving. Dropping it
   // loses nothing: the switchView replays that session's whole live turn.
-  if (typeof msg?.sessionId === "string" && msg.sessionId !== activeId) return;
+  if (typeof msg.sessionId === "string" && msg.sessionId !== activeId) return;
   switch (msg.type) {
     case "toolScope": {
       // The HOST is the truth (it persisted the value). The scope normally rides on every `config`
@@ -8452,6 +8481,7 @@ window.addEventListener("message", (e) => {
       compactionThresholdPct = (msg.config && msg.config.compactionThresholdPercent) ?? 80;
       compactionTargetIsAuto = (msg.config && msg.config.compactionTargetAuto) !== false;
       compactionTargetPct = (msg.config && msg.config.compactionTargetPercent) ?? autoTargetFor(compactionThresholdPct);
+      compactionKeepsTranscript = (msg.config && msg.config.keepTranscript) === true;
       renderCompactionThreshold();
       renderCompactionValues();
       renderMetrics(msg.config || {});
@@ -8867,6 +8897,7 @@ function renderViewState(state: {
   compactionThresholdPct = (state.config && state.config.compactionThresholdPercent) ?? 80;
   compactionTargetIsAuto = (state.config && state.config.compactionTargetAuto) !== false;
   compactionTargetPct = (state.config && state.config.compactionTargetPercent) ?? autoTargetFor(compactionThresholdPct);
+  compactionKeepsTranscript = (state.config && state.config.keepTranscript) === true;
   renderCompactionThreshold();
   renderCompactionValues();
   renderMetrics(state.config || {});

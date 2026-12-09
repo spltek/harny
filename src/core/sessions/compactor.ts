@@ -445,9 +445,13 @@ function budgetedCut(visible: ChatMessage[], budgetTokens: number): number {
 export interface CompactedHistory {
   /** The rebuilt conversation: the synthetic summary pair + the kept tail. */
   history: ChatMessage[];
-  /** Older messages of the span that did NOT fit the request: they stay in the transcript
-   *  ABOVE the new checkpoint instead of being summarized. Empty when the whole span
-   *  fitted. */
+  /** Older messages of the span that did NOT fit the request: not summarized, and the caller
+   *  puts them ABOVE the new checkpoint. Empty when the whole span fitted.
+   *
+   *  They are the one part of the transcript NO state document describes, which is why the
+   *  caller never simply discards them: a session that keeps its history stores them as they
+   *  are, and a session that prunes leaves a `pruned` checkpoint, which puts them BACK into the
+   *  next span for a second attempt. */
   deferred: ChatMessage[];
   /** The span that was summarized (non-empty by contract). */
   summarized: ChatMessage[];
@@ -476,8 +480,9 @@ export interface CompactedHistory {
  *
  * A TURN IS ATOMIC (`turnStart`, i.e. from a `user` message to the one before the next):
  * the cut never lands inside one. What this function returns is the span the summarizer
- * READS, and the rest becomes `deferred` — the part that stays in the transcript above the
- * checkpoint. Cutting mid-turn would put the summary's own boundary between an assistant
+ * READS, and the rest becomes `deferred` — the part left OUTSIDE the summary (see
+ * CompactedHistory.deferred for what the caller does with it). Cutting mid-turn would put
+ * the summary's own boundary between an assistant
  * step and the results it fired: the span handed to the model would open on a `tool`
  * payload answering a call it cannot see, and `deferred` would end on a call whose results
  * went into the summary. Both sides must be readable on their own, so the unit here is the
@@ -788,8 +793,12 @@ export function trimHistory(all: ChatMessage[], opts: { budgetTokens: number; su
   if (hasPair ? at <= activeStart + 2 : at <= activeStart) return null;
 
   const now = Date.now();
+  const pruned = all[activeStart]?.pruned === true;
   const pair: ChatMessage[] = [
-    { role: "user", content: TRIM_LABEL, timestamp: now, synthetic: true },
+    // A trim KEEPS everything above the new boundary, so a pruned checkpoint's promise ("what
+    // sits above me is unsummarized leftover") survives it: the mark travels to the pair that
+    // becomes the newest one, and the next compaction still reads that leftover.
+    { role: "user", content: TRIM_LABEL, timestamp: now, synthetic: true, ...(pruned ? { pruned: true } : {}) },
     { role: "assistant", content: opts.summary?.trim() || TRIM_NOTE, timestamp: now + 1, synthetic: true },
   ];
   return {

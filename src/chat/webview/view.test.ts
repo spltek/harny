@@ -130,6 +130,9 @@ function setupDom(initOverrides: Record<string, unknown> = {}, savedState: Recor
         </div>
         <p id="compact-note" class="cs-hint cs-note"></p>
         <pre id="compact-preview" class="cs-preview"></pre>
+        <div class="cs-field">
+          <label class="sampler-opt"><input type="checkbox" class="harny-switch" id="compact-keep-transcript" role="switch" />Keep the whole transcript</label>
+        </div>
         <div class="cs-actions">
           <button id="compact-settings-cancel" class="secondary">Cancel</button>
           <button id="compact-settings-save">Save</button>
@@ -1572,6 +1575,29 @@ describe("view webview client", () => {
     expect(names).toEqual(["Image from clipboard", "Image from clipboard 2"]);
   });
 
+  it("numbers the THIRD clipboard image past the names already taken", async () => {
+    await loadView();
+    const input = document.getElementById("user-input") as HTMLTextAreaElement;
+    const paste = (): void => {
+      const file = new File([new Uint8Array([1])], "x.png", { type: "image/png" });
+      const ev = new Event("paste", { cancelable: true }) as unknown as ClipboardEvent & { clipboardData: unknown };
+      (ev as unknown as { clipboardData: unknown }).clipboardData = {
+        items: [{ kind: "file", type: "image/png", getAsFile: () => file }],
+      };
+      input.dispatchEvent(ev);
+    };
+    paste();
+    await vi.waitFor(() => expect(document.querySelectorAll(".attach-name").length).toBe(1));
+    paste();
+    await vi.waitFor(() => expect(document.querySelectorAll(".attach-name").length).toBe(2));
+    paste();
+    await vi.waitFor(() => expect(document.querySelectorAll(".attach-name").length).toBe(3));
+    // The label is the first number still FREE, and finding it means walking UP from 2 — a counter
+    // that stops at the last collision hands the third image a copy of the second one's name.
+    const names = [...document.querySelectorAll(".attach-name")].map((e) => e.textContent);
+    expect(names).toEqual(["Image from clipboard", "Image from clipboard 2", "Image from clipboard 3"]);
+  });
+
   it("attaches a file dropped onto the panel", async () => {
     await loadView();
     const file = new File([new Uint8Array([1, 2, 3])], "dropped.png", { type: "image/png" });
@@ -1582,6 +1608,119 @@ describe("view webview client", () => {
     const chip = document.querySelector(".attach-chip") as HTMLElement;
     expect(chip).toBeTruthy();
     expect(chip.querySelector(".attach-name")?.textContent).toBe("dropped.png");
+  });
+
+  it("takes a dropped file's real LOCATION when the drag hangs one on it", async () => {
+    await loadView();
+    const file = new File([new Uint8Array([1, 2, 3])], "photo.png", { type: "image/png" });
+    // Only an OS drag has this: a `File` has no standard place for "where it lives". When the
+    // location IS there it wins over the bytes — a file on disk is what a later turn can re-read,
+    // while an inlined copy is dead weight in every message that carries it.
+    Object.defineProperty(file, "path", { value: "/Users/me/Pictures/photo.png" });
+    const ev = new Event("drop", { cancelable: true }) as unknown as DragEvent & { dataTransfer: unknown };
+    (ev as unknown as { dataTransfer: unknown }).dataTransfer = { files: [file], items: [], getData: () => "" };
+    posted.length = 0;
+    document.body.dispatchEvent(ev);
+    await vi.waitFor(() => expect(posted).toContainEqual({ type: "attachPath", path: "/Users/me/Pictures/photo.png" }));
+    expect(document.querySelectorAll(".attach-chip").length).toBe(0);
+  });
+
+  it("does not read a `path` that is not a one-line location: it keeps the bytes", async () => {
+    await loadView();
+    const chips = (): number => document.querySelectorAll(".attach-chip").length;
+    const dropWith = (path: string, name: string): void => {
+      const file = new File([new Uint8Array([1])], name, { type: "image/png" });
+      Object.defineProperty(file, "path", { value: path });
+      const ev = new Event("drop", { cancelable: true }) as unknown as DragEvent & { dataTransfer: unknown };
+      (ev as unknown as { dataTransfer: unknown }).dataTransfer = { files: [file], items: [], getData: () => "" };
+      posted.length = 0;
+      document.body.dispatchEvent(ev);
+    };
+
+    // A relative string is a NAME, not a place: asking the host to stat it refuses a file that was
+    // right there in the drop, and the chip it could have made never appears.
+    dropWith("Pictures/shot.png", "shot.png");
+    await vi.waitFor(() => expect(chips()).toBe(1));
+    expect(posted).not.toContainEqual(expect.objectContaining({ type: "attachPath" }));
+
+    // …and a location is ONE line: a second one is content that leaked into the name.
+    dropWith("/tmp/a\nb.png", "second.png");
+    await vi.waitFor(() => expect(chips()).toBe(2));
+    expect(posted).not.toContainEqual(expect.objectContaining({ type: "attachPath" }));
+  });
+
+  it("knows the shapes a location comes in, drive letters and UNC roots included", async () => {
+    await loadView();
+    const dropWith = (path: string): void => {
+      const file = new File([new Uint8Array([1])], "shot.png", { type: "image/png" });
+      Object.defineProperty(file, "path", { value: path });
+      const ev = new Event("drop", { cancelable: true }) as unknown as DragEvent & { dataTransfer: unknown };
+      (ev as unknown as { dataTransfer: unknown }).dataTransfer = { files: [file], items: [], getData: () => "" };
+      posted.length = 0;
+      document.body.dispatchEvent(ev);
+    };
+    const asked = async (path: string): Promise<void> => {
+      dropWith(path);
+      // The RAW string is what goes to the host (it owns the trimming, see `toLocalPath`): here only
+      // the DECISION reads it trimmed.
+      await vi.waitFor(() => expect(posted).toContainEqual({ type: "attachPath", path }));
+    };
+
+    // A Windows path is a location to the reader even on a host that cannot open it: the HOST decides
+    // what it can read, and it can say "missing" far better than a chip made of the wrong bytes.
+    await asked("C:\\dev\\app\\shot.png");
+    await asked("\\\\server\\share\\shot.png");
+    // A location copied out of a terminal arrives with a blank still on the front: trimming it is
+    // what makes it a location, and the padding must not drop the whole shape.
+    await asked("  /Users/me/Pictures/shot.png");
+  });
+
+  it("highlights the panel while a drag is over it, until the LAST one leaves", async () => {
+    await loadView();
+    const drag = (type: string): void => {
+      document.body.dispatchEvent(new Event(type, { bubbles: true, cancelable: true }));
+    };
+    const over = (): boolean => document.body.classList.contains("drag-over");
+
+    // A drag enters the panel once per ELEMENT it crosses, so the counter is not an optimisation:
+    // dropping the highlight on the first `dragleave` makes it flicker off while the file is still
+    // over the panel, and the drop zone stops looking like one.
+    drag("dragenter");
+    expect(over()).toBe(true);
+    drag("dragenter");
+    drag("dragleave");
+    expect(over()).toBe(true);
+    drag("dragleave");
+    expect(over()).toBe(false);
+
+    // A DROP ends the gesture at once, however deep the nesting had gone — and it is taken from
+    // the browser (`preventDefault`), otherwise the panel navigates to the file.
+    drag("dragenter");
+    drag("dragenter");
+    const drop = new Event("drop", { cancelable: true }) as unknown as DragEvent & { dataTransfer: unknown };
+    (drop as unknown as { dataTransfer: unknown }).dataTransfer = { files: [], items: [], getData: () => "" };
+    document.body.dispatchEvent(drop);
+    expect(drop.defaultPrevented).toBe(true);
+    expect(over()).toBe(false);
+
+    // The listener sits on the way DOWN, not on the way up: an element inside the panel that stops
+    // the event (the modal backdrop does) would otherwise take the highlight with it, leaving a
+    // drop zone that never lights up.
+    const input = document.getElementById("user-input") as HTMLTextAreaElement;
+    const swallow = (e: Event): void => e.stopPropagation();
+    input.addEventListener("dragenter", swallow);
+    input.addEventListener("dragleave", swallow);
+    input.dispatchEvent(new Event("dragenter", { bubbles: true, cancelable: true }));
+    expect(over()).toBe(true);
+    // …and the same for the way OUT: a swallow that the panel never heard would leave the counter
+    // one too high, and the highlight would stay on after the drag has gone.
+    drag("dragenter");
+    input.dispatchEvent(new Event("dragleave", { bubbles: true, cancelable: true }));
+    input.removeEventListener("dragenter", swallow);
+    input.removeEventListener("dragleave", swallow);
+    expect(over()).toBe(true);
+    drag("dragleave");
+    expect(over()).toBe(false);
   });
 
   it("attaches a path dropped as text/uri-list", async () => {
@@ -2573,6 +2712,73 @@ describe("view webview client", () => {
     await vi.waitFor(() => expect(input.value).toBe("line one\nline two"));
     expect(posted).not.toContainEqual(expect.objectContaining({ type: "attachPath" }));
     expect(notice.classList.contains("hidden")).toBe(true);
+  });
+
+  it("a dropped snippet does what an `input` event would: the box grows, the slash menu is re-read", async () => {
+    await loadView();
+    const input = document.getElementById("user-input") as HTMLTextAreaElement;
+    const menu = document.getElementById("slash-menu") as HTMLElement;
+    // The menu is open on a "/" prompt…
+    input.value = "/";
+    input.dispatchEvent(new Event("input"));
+    expect(menu.classList.contains("hidden")).toBe(false);
+
+    // …and a SNIPPET lands in the box. `setRangeText` dispatches nothing, so the two `input`
+    // listeners are run by hand: without them the menu keeps offering commands for a prompt that
+    // is no longer one, and the box keeps the height of the line it had before the drop.
+    input.style.height = "";
+    const elsewhere = document.getElementById("attach-btn") as HTMLButtonElement;
+    elsewhere.focus();
+    const ev = new Event("drop", { cancelable: true }) as unknown as DragEvent & { dataTransfer: unknown };
+    (ev as unknown as { dataTransfer: unknown }).dataTransfer = {
+      files: [],
+      items: [],
+      getData: (t: string) => (t === "text/plain" ? "line one\nline two" : ""),
+    };
+    document.body.dispatchEvent(ev);
+    await vi.waitFor(() => expect(input.value).toContain("line one"));
+    expect(input.value).not.toBe("/");
+    expect(menu.classList.contains("hidden")).toBe(true);
+    expect(input.style.height).not.toBe("");
+    // The caret follows the text: the reader dropped a snippet to keep writing after it.
+    expect(document.activeElement).toBe(input);
+  });
+
+  it("a refusal that names no path does not touch the box, nor take the focus", async () => {
+    await loadView();
+    const notice = document.getElementById("attach-notice") as HTMLDivElement;
+    const input = document.getElementById("user-input") as HTMLTextAreaElement;
+    input.value = "half a thought";
+    const elsewhere = document.getElementById("attach-btn") as HTMLButtonElement;
+    elsewhere.focus();
+
+    // A folder refusal carries the path as text, and a malformed one carries the empty string: an
+    // "insert" of nothing is not a gesture, so it must not re-measure the box or pull the focus out
+    // of whatever the reader was doing — and it must not eat the draft that is already there.
+    hostMessage({ type: "attachRefused", reason: "folder" });
+
+    expect(input.value).toBe("half a thought");
+    expect(document.activeElement).toBe(elsewhere);
+    expect(notice.classList.contains("hidden")).toBe(false);
+  });
+
+  it("survives a host message with no payload at all", async () => {
+    await loadView();
+    const errors: string[] = [];
+    const onError = (e: ErrorEvent): void => {
+      errors.push(e.message);
+    };
+    window.addEventListener("error", onError);
+    try {
+      hostMessage(undefined);
+      hostMessage(null);
+      hostMessage({});
+    } finally {
+      window.removeEventListener("error", onError);
+    }
+    // `msg` is not ours to trust: a null `data` reached `msg.type` and threw INSIDE the listener,
+    // which VS Code logs as a webview error and the reader sees as a panel that stopped answering.
+    expect(errors).toEqual([]);
   });
 
   it("ignores a plain-text paste (keeps default behaviour)", async () => {
@@ -11266,6 +11472,101 @@ describe("context metrics line", () => {
     expect(document.getElementById("compact-target-auto")?.classList.contains("is-on")).toBe(true);
   });
 
+  it("the transcript switch shows what the session STORES and is sent only when it moved", async () => {
+    await loadView();
+    hostMessage({
+      type: "config",
+      config: {
+        provider: "openai",
+        model: "gpt-4o",
+        hasKey: true,
+        models: [],
+        providerModels: [],
+        contextWindow: 200000,
+        compactionThresholdPercent: 60,
+        // The host says this session PRUNES: the default, and what an existing session gets.
+        keepTranscript: false,
+      },
+    });
+    const box = document.getElementById("compact-keep-transcript") as HTMLInputElement;
+
+    (document.getElementById("compact-settings-btn") as HTMLButtonElement).click();
+    expect(box.checked).toBe(false);
+    // Touching the sliders does not touch the switch: only an actual flip is a decision.
+    (document.getElementById("compact-settings-save") as HTMLButtonElement).click();
+    expect(posted.filter((m) => (m as { type: string }).type === "setKeepTranscript")).toEqual([]);
+
+    // Flip it: Save posts the boolean, and nothing else is invented.
+    (document.getElementById("compact-settings-btn") as HTMLButtonElement).click();
+    expect(box.checked).toBe(false);
+    box.checked = true;
+    (document.getElementById("compact-settings-save") as HTMLButtonElement).click();
+    expect(posted).toContainEqual({ type: "setKeepTranscript", value: true });
+
+    // Reopening reads the committed value, not the widget left behind.
+    (document.getElementById("compact-settings-btn") as HTMLButtonElement).click();
+    expect(box.checked).toBe(true);
+    // CANCEL throws the flip away like everything else on this card: a boolean with no Save is a
+    // switch that lies about when it took effect.
+    box.checked = false;
+    (document.getElementById("compact-settings-cancel") as HTMLButtonElement).click();
+    expect(posted.filter((m) => (m as { type: string }).type === "setKeepTranscript")).toEqual([
+      { type: "setKeepTranscript", value: true },
+    ]);
+    (document.getElementById("compact-settings-btn") as HTMLButtonElement).click();
+    expect(box.checked).toBe(true);
+  });
+
+  it("Save writes only what MOVED: an untouched card stores no explicit policy", async () => {
+    // The two knobs used to be posted unconditionally, so merely opening the card and pressing
+    // Save turned a session with NO override at all into an explicit "80% → 10%" one — the same
+    // promise the transcript switch above already keeps.
+    await loadView();
+    hostMessage({
+      type: "config",
+      config: {
+        provider: "openai",
+        model: "gpt-4o",
+        hasKey: true,
+        models: [],
+        providerModels: [],
+        contextWindow: 200000,
+      },
+    });
+    const policy = () =>
+      posted.filter((m) => {
+        const t = (m as { type: string }).type;
+        return t === "setCompactionThreshold" || t === "setCompactionTarget" || t === "setKeepTranscript";
+      });
+    const open = () => (document.getElementById("compact-settings-btn") as HTMLButtonElement).click();
+    const save = () => (document.getElementById("compact-settings-save") as HTMLButtonElement).click();
+    const label = () => document.getElementById("compact-threshold-label")?.textContent;
+
+    open();
+    save();
+    expect(policy()).toEqual([]); // open + Save is not a decision
+    expect(label()).toBe("Auto 80% ctx · keep 10%"); // …and the policy on screen is unchanged
+
+    // Only the TRIGGER moves: the landing point was AUTO and stays AUTO, so no second message —
+    // and the label still follows the new trigger.
+    open();
+    const trigger = document.getElementById("compact-threshold-input") as HTMLInputElement;
+    trigger.value = "60";
+    trigger.dispatchEvent(new Event("input"));
+    save();
+    expect(policy()).toEqual([{ type: "setCompactionThreshold", value: 60 }]);
+    expect(label()).toBe("Auto 60% ctx · keep 8%");
+
+    // Only the LANDING point moves: no trigger write (that is the clamp's job on the host).
+    posted.length = 0;
+    open();
+    const landing = document.getElementById("compact-target-input") as HTMLInputElement;
+    landing.value = "20";
+    landing.dispatchEvent(new Event("input"));
+    save();
+    expect(policy()).toEqual([{ type: "setCompactionTarget", value: 20 }]);
+  });
+
   it("the landing slider reaches 0 (minimum) and the Default button restores the derived one", async () => {
     await loadView();
     hostMessage({
@@ -11479,6 +11780,21 @@ describe("context window slider", () => {
     range.dispatchEvent(new Event("change"));
     expect(posted).toContainEqual({ type: "setContextWindow", value: 1000 });
   });
+
+  it("sends the DRAG too, once per frame, not only the release", async () => {
+    await loadView();
+    const range = document.getElementById("ctx-range") as HTMLInputElement;
+    const frame = (): Promise<void> => new Promise((r) => requestAnimationFrame(() => r()));
+    const next = Number(range.value) + Number(range.step);
+    posted.length = 0;
+    range.value = String(next);
+    range.dispatchEvent(new Event("input"));
+    // The mirror moves at once; the POST is coalesced to one per frame (a drag fires `input` far
+    // faster than the host reads). Without it the host only hears the number when the reader lets
+    // go — so a run started mid-drag uses the window they have already left behind.
+    await frame();
+    expect(posted).toContainEqual({ type: "setContextWindow", value: next });
+  });
 });
 
 describe("output tokens slider", () => {
@@ -11514,6 +11830,18 @@ describe("output tokens slider", () => {
     range.value = "100"; // below min -> 256
     range.dispatchEvent(new Event("change"));
     expect(posted).toContainEqual({ type: "setOutputTokens", value: 256 });
+  });
+
+  it("sends the DRAG too, once per frame, not only the release", async () => {
+    await loadView();
+    const range = document.getElementById("out-range") as HTMLInputElement;
+    const frame = (): Promise<void> => new Promise((r) => requestAnimationFrame(() => r()));
+    const next = Number(range.value) + Number(range.step);
+    posted.length = 0;
+    range.value = String(next);
+    range.dispatchEvent(new Event("input"));
+    await frame();
+    expect(posted).toContainEqual({ type: "setOutputTokens", value: next });
   });
 });
 
@@ -12513,8 +12841,10 @@ describe("all-sessions manager (gear)", () => {
     expect(modal.classList.contains("hidden")).toBe(false); // …the card you are reading is not
 
     // And Save still lands: it writes THIS session's policy, which no other run resolves against.
+    const input = document.getElementById("compact-threshold-input") as HTMLInputElement;
+    input.value = "65";
     (document.getElementById("compact-settings-save") as HTMLButtonElement).click();
-    expect(posted).toContainEqual({ type: "setCompactionThreshold", value: expect.any(Number) });
+    expect(posted).toContainEqual({ type: "setCompactionThreshold", value: 65 });
   });
 
   it("an empty form shows the empty hint and Close hides it", async () => {

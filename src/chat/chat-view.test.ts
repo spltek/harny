@@ -15,6 +15,7 @@ import type { SessionStore } from "../core/sessions/types";
 import { SessionRegistry } from "./session-registry";
 import type { ChatController } from "../core/agent/chat-controller";
 import type { ChatHistory } from "../core/history/chat-history";
+import type { ChatMessage } from "../core/history/types";
 import { InMemoryChatHistory } from "../core/history/in-memory-chat-history";
 import { ChatViewProvider, SESSION_META_CEILING_MS } from "./chat-view";
 import { Compactor, DEFAULT_COMPACTION, TRIM_LABEL, estimateContextTokens } from "../core/sessions/compactor";
@@ -1727,6 +1728,16 @@ describe("ChatViewProvider", () => {
     await handler({ type: "attachPath", path: "/home/~user/x", gesture: "text" });
     expect(attachments.fromPaths).toHaveBeenLastCalledWith(["/home/~user/x"]);
 
+    // …and a WORKSPACE path with a `~` in the middle is a folder called `~`: `notes/~/x` is not
+    // `~/x`, and expanding it puts the home folder where the reader typed nothing.
+    await handler({ type: "attachPath", path: "notes/~/x.md", gesture: "text" });
+    expect(attachments.fromPaths).toHaveBeenLastCalledWith([join("/work/app", "notes/~/x.md")]);
+
+    // A backslash path is WINDOWS-shaped, but on a POSIX host only a LEADING pair is a UNC root:
+    // `src\chat\x.md` is workspace-relative, and taking it for an absolute one loses the file.
+    await handler({ type: "attachPath", path: "src\\chat\\x.md", gesture: "text" });
+    expect(attachments.fromPaths).toHaveBeenLastCalledWith([join("/work/app", "src\\chat\\x.md")]);
+
     // An EMPTY path is not a gesture at all: nothing to resolve, nothing asked to the service — a
     // `missing` refusal for "" would put an empty line in the prompt.
     view.webview.postMessage.mockClear();
@@ -1741,6 +1752,21 @@ describe("ChatViewProvider", () => {
     await handler({ type: "attachPath" });
     expect(attachments.fromPaths).not.toHaveBeenCalled();
     expect(view.webview.postMessage).toHaveBeenCalledWith({ type: "attachments", files: [] });
+  });
+
+  it("attaches nothing, and throws nothing, when the message arrives after the view is gone", async () => {
+    const attachments = {
+      fromPaths: vi.fn(() => []),
+      refusalReason: vi.fn(() => "missing"),
+    } as unknown as AttachmentService;
+    const { provider } = buildHarness({ attachments });
+    const { handler } = resolveWith(provider);
+    await provider.createNew();
+    // VS Code keeps the panel object alive after the webview goes away, and a message already in
+    // flight still arrives: `this.view` is undefined by then. The ANSWER is lost either way — but
+    // an unguarded `postMessage` threw instead, on a host that has nothing left to show it to.
+    (provider as unknown as { view: undefined }).view = undefined;
+    await expect(handler({ type: "attachPath", path: "/tmp/a.txt", gesture: "text" })).resolves.toBeUndefined();
   });
 
   it("attachPath attaches a real file and says nothing", async () => {
@@ -3189,68 +3215,88 @@ describe("ChatViewProvider", () => {
   });
 
   it("branchSession copies messages + settings and activates the branch", async () => {
-    const { store, provider } = buildHarness();
+    const { store, provider, registry } = buildHarness();
     const { handler, view } = resolveWith(provider);
     await provider.createNew(); // s1
     await handler({ type: "setModel", model: "gpt-4o", provider: undefined });
     await handler({ type: "setOutputTokens", value: 16384 });
-    (store.list as ReturnType<typeof vi.fn>).mockReturnValue([
-      {
-        id: "s1",
-        name: "New Session",
-        createdAt: 1,
-        updatedAt: 2,
-        messageCount: 2,
-        model: "gpt-4o",
-        outputTokens: 16384,
-        maxParallelSubAgents: 6,
-        loopGuard: "high",
-        loopGuardResponse: true,
-      },
-    ]);
-    (store.load as ReturnType<typeof vi.fn>).mockImplementation((id: string) =>
-      id === "s1"
-        ? {
-            summary: {
-              id: "s1",
-              name: "New Session",
-              createdAt: 1,
-              updatedAt: 2,
-              messageCount: 2,
-              model: "gpt-4o",
-              outputTokens: 16384,
-              maxParallelSubAgents: 6,
-              loopGuard: "high",
-              loopGuardResponse: true,
-            },
-            messages: [
-              { role: "user", content: "hi", timestamp: 1 },
-              { role: "assistant", content: "hello", timestamp: 2 },
-            ],
-          }
-        : { summary: { id, name: "S", createdAt: 1, updatedAt: 1, messageCount: 0 }, messages: [] },
-    );
+    // A source row that has DECIDED something everywhere: a branch is "the same conversation, from
+    // here", so none of it may come back as a default on the other side.
+    const source = {
+      id: "s1",
+      name: "New Session",
+      createdAt: 1,
+      updatedAt: 2,
+      messageCount: 2,
+      folder: "/w",
+      model: "gpt-4o",
+      modelProvider: "openai",
+      thinkingLevel: "high" as const,
+      contextWindow: 400000,
+      compactionThresholdPercent: 60,
+      compactionTargetPercent: 20,
+      keepTranscript: true,
+      contextTokens: 1234,
+      outputTokens: 16384,
+      temperature: 0.7,
+      presencePenalty: 0.2,
+      frequencyPenalty: 0.3,
+      sampler: "temperature" as const,
+      maxParallelSubAgents: 6,
+      loopGuard: "high" as const,
+      loopGuardResponse: true,
+      loopGuardParams: { maxNudges: 4 },
+      mode: "agent" as const,
+      parallel: true,
+      toolScope: { mcp: ["jira"], off: ["delete_file"], analyze: ["mcp__jira__get_issue"] },
+    };
+    (store.list as ReturnType<typeof vi.fn>).mockReturnValue([source]);
+    const branchMessages = [
+      { role: "user", content: "hi", timestamp: 1 },
+      { role: "assistant", content: "hello", timestamp: 2 },
+    ];
+    (store.load as ReturnType<typeof vi.fn>).mockImplementation((id: string) => {
+      if (id === "s1") return { summary: source, messages: branchMessages };
+      // What the REAL store answers after the copy: the branch row carries the source's settings.
+      if (id === "s2") {
+        return { summary: { ...source, id: "s2", name: "Branch copy" }, messages: branchMessages };
+      }
+      return { summary: { id, name: "S", createdAt: 1, updatedAt: 1, messageCount: 0 }, messages: [] };
+    });
     state.autoName = "Branch copy"; // must differ from the source name
     await handler({ type: "branchSession", id: "s1" });
 
     // create() returned s1 on the original session, so the branch is s2.
     expect(store.create).toHaveBeenCalledWith("Branch copy");
-    expect(store.saveMessages).toHaveBeenCalledWith("s2", [
-      { role: "user", content: "hi", timestamp: 1 },
-      { role: "assistant", content: "hello", timestamp: 2 },
-    ]);
-    // Every per-session setting is copied, including the Control-card ones.
-    expect(store.saveSettings).toHaveBeenCalledWith("s2", {
-      model: "gpt-4o",
-      outputTokens: 16384,
-      maxParallelSubAgents: 6,
-      loopGuard: "high",
-      loopGuardResponse: true,
-    });
+    // …and it is OPEN: a branch that only writes a row leaves the panel empty, with no tab and
+    // nothing that can send (the row used to come back only when the user clicked it again).
+    expect(registry.get("s2")).toBeDefined();
+    expect(store.saveMessages).toHaveBeenCalledWith("s2", branchMessages);
+    // EVERY per-session setting is copied — the compaction policy, the samplers, the Loop Guard
+    // values, the mode, the MCP scope and the folder included. A subset is how a branch used to
+    // come back at 80% / prune / default sampler from a session that was none of those.
+    const { id: _id, name: _name, createdAt: _c, updatedAt: _u, messageCount: _m, ...copied } = source;
+    expect(store.saveSettings).toHaveBeenCalledWith("s2", copied);
     const switchPosts = view.webview.postMessage.mock.calls
       .map((c) => c[0] as any)
       .filter((m) => m.type === "switchView");
     expect(switchPosts[switchPosts.length - 1].activeId).toBe("s2");
+
+    // …and the OPEN runtime agrees, without a close-and-reopen: `create()` spawned it BEFORE the
+    // row was written, so the settings have to be applied to it explicitly (they used to show up
+    // only after a reload — the branch would run on the host's default model until then).
+    // The switchView carries the config it was built with, so this is what the panel shows NOW.
+    const config = switchPosts[switchPosts.length - 1].config;
+    expect(config).toMatchObject({
+      model: "gpt-4o",
+      mode: "agent",
+      parallel: true,
+      toolScope: source.toolScope,
+      loopGuardParams: { maxNudges: 4 },
+      compactionThresholdPercent: 60,
+      compactionTargetAuto: false,
+      keepTranscript: true,
+    });
   });
 
   it("branchAt copies the transcript up to (and including) the given reply's TURN", async () => {
@@ -3562,6 +3608,29 @@ describe("ChatViewProvider", () => {
     await handler({ type: "truncateAt", index: "x" });
 
     expect(store.saveMessages).not.toHaveBeenCalled();
+  });
+
+  it("a branch of a session that decided NOTHING writes no settings at all", async () => {
+    // Absent stays absent: the copy must not turn "never chose" into an explicit default (that is
+    // the whole bug, seen from the other side). The only write left is the scope seeding that
+    // every opened session gets.
+    const { store, provider } = buildHarness();
+    const { handler } = resolveWith(provider);
+    await provider.createNew(); // s1, nothing set
+    const row = { id: "s1", name: "New Session", createdAt: 1, updatedAt: 2, messageCount: 0 };
+    (store.list as ReturnType<typeof vi.fn>).mockReturnValue([row]);
+    (store.load as ReturnType<typeof vi.fn>).mockImplementation((id: string) =>
+      id === "s1"
+        ? { summary: row, messages: [{ role: "user", content: "hi", timestamp: 1 }] }
+        : { summary: { ...row, id }, messages: [] },
+    );
+    state.autoName = "Branch copy";
+    await handler({ type: "branchSession", id: "s1" });
+
+    const patches = (store.saveSettings as ReturnType<typeof vi.fn>).mock.calls
+      .filter((c) => c[0] === "s2")
+      .map((c) => c[1]);
+    expect(patches).toEqual([{ toolScope: { mcp: [], off: [], analyze: [] } }]);
   });
 
   it("refuses to branch with a name already in use", async () => {
@@ -5144,7 +5213,7 @@ describe("ChatViewProvider compaction", () => {
     { role: "assistant", content: "fourth answer", timestamp: 8 },
   ];
 
-  it("KEEPS the summarized span in the session, and starts the window at the checkpoint", async () => {
+  it("DROPS the summarized span by default: a session keeps its window, not its age", async () => {
     const summarize = vi.fn(async () => "Summary of past interactions\n---\n## Goal\ncarried");
     const options = { compactor: { summarize } as unknown as Compactor, compaction: DEFAULT_COMPACTION };
     const { store, registry, provider } = buildHarness(options);
@@ -5159,6 +5228,38 @@ describe("ChatViewProvider compaction", () => {
     const all = rt.history.all();
     const conv = rt.history.conversation();
 
+    // The span is GONE, not merely out of the window: nothing above a checkpoint is ever sent
+    // again, and the state document is what carries it from here on.
+    expect(all.some((m) => m.content === "first question")).toBe(false);
+    expect(all.length).toBe(conv.length);
+    // The window BEGINS at the checkpoint…
+    expect(conv[0].synthetic).toBe(true);
+    expect(conv[1].synthetic).toBe(true);
+    // …the pair says the past above it was PRUNED, which is what tells the next compaction that
+    // what still sits there (the leftover nothing summarized) is not a span it may delete…
+    expect(all[0].pruned).toBe(true);
+    // …and what gets PERSISTED is exactly what the window holds.
+    const saved = (store.saveMessages as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[1] as ChatMessage[];
+    expect(saved).toHaveLength(all.length);
+    expect(saved.some((m) => m.content === "first question")).toBe(false);
+  });
+
+  it("KEEPS the summarized span when the session asks for its whole transcript", async () => {
+    const summarize = vi.fn(async () => "Summary of past interactions\n---\n## Goal\ncarried");
+    const options = { compactor: { summarize } as unknown as Compactor, compaction: DEFAULT_COMPACTION };
+    const { store, registry, provider } = buildHarness(options);
+    const { handler } = resolveWith(provider);
+    await provider.createNew(); // s1
+    const rt = registry.get("s1")!;
+    rt.contextWindow = 200_000;
+    rt.keepTranscript = true;
+    rt.history.replace([...EIGHT_TURNS]);
+
+    await handler({ type: "compact" });
+
+    const all = rt.history.all();
+    const conv = rt.history.conversation();
+
     // The summarized span is still IN the session — nothing was thrown away…
     expect(all.some((m) => m.content === "first question")).toBe(true);
     expect(all.length).toBeGreaterThan(conv.length);
@@ -5166,13 +5267,15 @@ describe("ChatViewProvider compaction", () => {
     expect(conv[0].synthetic).toBe(true);
     expect(conv[1].synthetic).toBe(true);
     expect(conv.some((m) => m.content === "first question")).toBe(false);
+    // …the pair does NOT claim a prune (nothing was pruned)…
+    expect(all[0].pruned).toBeUndefined();
     // …and what gets PERSISTED is the whole thing, past included.
     const saved = (store.saveMessages as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[1] as ChatMessage[];
     expect(saved).toHaveLength(all.length);
     expect(saved.some((m) => m.content === "first question")).toBe(true);
   });
 
-  it("a SECOND compaction folds the previous checkpoint in, and keeps the OLDER past", async () => {
+  it("a SECOND compaction folds the previous checkpoint in, and drops the OLDER past", async () => {
     const summarize = vi.fn(async () => "Summary of past interactions\n---\n## Goal\nnew");
     const options = { compactor: { summarize } as unknown as Compactor, compaction: DEFAULT_COMPACTION };
     const { registry, provider } = buildHarness(options);
@@ -5196,8 +5299,9 @@ describe("ChatViewProvider compaction", () => {
     await handler({ type: "compact" });
 
     const all = rt.history.all();
-    // The past that sat BEFORE the previous checkpoint survives…
-    expect(all.some((m) => m.content === "ancient question")).toBe(true);
+    // The past that sat BEFORE the previous checkpoint goes with it: the first prune decided the
+    // session keeps its window…
+    expect(all.some((m) => m.content === "ancient question")).toBe(false);
     // …the previous pair is ABSORBED, never duplicated…
     expect(all.filter((m) => m.synthetic)).toHaveLength(2);
     expect(all.some((m) => m.content === "old state")).toBe(false);
@@ -5450,9 +5554,8 @@ describe("ChatViewProvider compaction", () => {
     const conv = rt.history.conversation();
     expect(conv[0].synthetic).toBe(true);
     expect(conv[0].content).not.toBe(TRIM_LABEL);
-    // The summarized span is still stored (the past is preserved), so the session
-    // holds MORE than the window does.
-    expect(rt.history.all().length).toBeGreaterThan(conv.length);
+    // The summarized span is NOT kept (the default), so the session stores exactly its window.
+    expect(rt.history.all().length).toBe(conv.length);
   });
 
   it("an 8k window CAN summarize now: the fixed 8192 used to make it impossible", async () => {
@@ -5631,6 +5734,10 @@ describe("ChatViewProvider compaction", () => {
     const rt = registry.get("s1")!;
     rt.contextWindow = 8_000;
     rt.contextTokens = 7_800;
+    // KEEP mode on purpose: the invariants below read the WHOLE stored transcript ("it still
+    // opens on the very first message ever written", "nothing was lost"), which is only
+    // meaningful when nothing was pruned. What a prune leaves above the card has its own test.
+    rt.keepTranscript = true;
     /** One complete turn: request → a step calling TWO tools → both results → the reply. */
     const turn = (n: number): ChatMessage[] => [
       { role: "user", content: `turn ${n} ask ` + "q".repeat(1_500), timestamp: n * 10 },
@@ -5691,6 +5798,57 @@ describe("ChatViewProvider compaction", () => {
     expect(rt.history.all().filter((m) => m.synthetic === true)).toHaveLength(2);
   });
 
+  it("a pruned checkpoint hands the leftover BACK to the next compaction instead of deleting it", async () => {
+    // The one thing a prune must never lose: what the summarizer was too small to READ. It stays
+    // above the checkpoint (`deferred`), and the pair MARKS itself, so the next compaction reads
+    // it again instead of treating it as a span the summary already covers.
+    const summarize = vi.fn(async () => "Summary of past interactions\n---\n## Goal\ncarried");
+    // The span the summarizer was HANDED, recorded instead of guessed from the summary text.
+    const read: ChatMessage[][] = [];
+    const compactor = {
+      summarize: async (span: ChatMessage[]) => {
+        read.push(span);
+        return summarize();
+      },
+    } as unknown as Compactor;
+    const options = { compactor, compaction: DEFAULT_COMPACTION };
+    const { registry, provider } = buildHarness(options);
+    resolveWith(provider);
+    await provider.createNew(); // s1
+    const rt = registry.get("s1")!;
+    rt.contextWindow = 8_000;
+    rt.contextTokens = 7_800;
+    const turn = (n: number): ChatMessage[] => [
+      { role: "user", content: `turn ${n} ask ` + "q".repeat(6_000), timestamp: n * 10 },
+      { role: "assistant", content: `turn ${n} reply ` + "r".repeat(6_000), timestamp: n * 10 + 1 },
+    ];
+    rt.history.replace([1, 2, 3, 4].flatMap(turn));
+
+    await provider.maybeCompactDuringRun("s1");
+
+    const first = rt.history.all();
+    const card = first.findIndex((m) => m.synthetic === true);
+    const leftover = first.slice(0, card);
+    // The span was bigger than the summary request: part of it could not be READ, and it is the
+    // only reason anything sits above the checkpoint at all.
+    expect(leftover.length).toBeGreaterThan(0);
+    expect(first[card].pruned).toBe(true);
+
+    // More work, then a SECOND compaction.
+    rt.history.addGroup(turn(5));
+    rt.contextTokens = 7_800;
+    await provider.maybeCompactDuringRun("s1");
+
+    const readNow = (read.at(-1) ?? []).map((m) => m.content);
+    const kept = rt.history.all().map((m) => m.content);
+    for (const m of leftover) {
+      // Either the summarizer READ it this time…
+      const wasRead = readNow.some((c) => c === m.content);
+      // …or it is still stored. What must never happen is neither.
+      expect(wasRead || kept.includes(m.content), `"${m.content.slice(0, 24)}" survived`).toBe(true);
+    }
+  });
+
   it("a card that lands INSIDE a single turn says so instead of being a mystery", async () => {
     // The one exception: the window is a single turn bigger than the keep target (a dozen tool
     // cycles under one request). There is no turn boundary above it, so the card sits at a STEP
@@ -5718,21 +5876,31 @@ describe("ChatViewProvider compaction", () => {
       { role: "tool", content: `step ${n} a ` + "a".repeat(3_600), toolCallId: `s${n}a`, timestamp: n * 10 + 1 },
       { role: "tool", content: `step ${n} b ` + "b".repeat(3_600), toolCallId: `s${n}b`, timestamp: n * 10 + 2 },
     ];
-    rt.history.replace([
+    const written: ChatMessage[] = [
       { role: "user", content: "work through the whole parser " + "q".repeat(3_600), timestamp: 1 },
       ...[1, 2, 3, 4].flatMap(step),
       { role: "assistant", content: "done with the round", timestamp: 99 },
-    ]);
+    ];
+    rt.history.replace(written);
 
     await provider.maybeCompactDuringRun("s1");
 
     const all = rt.history.all();
     const card = all.findIndex((m) => m.synthetic === true);
-    expect(card).toBeGreaterThan(0);
+    expect(card).not.toBe(-1);
+    // The card is a turn of its own…
+    expect(all[card].role).toBe("user");
+    expect(all[card + 1].content).toContain("## Goal");
+    // …whatever sits ABOVE it is the leftover the summarizer could not read — a PREFIX of what
+    // the session actually wrote (a prune never reorders and never invents), kept because no
+    // state document describes it. The card's own row is where the pruned past used to be, so
+    // this head opening MID-turn is expected: the window always starts at the checkpoint.
+    expect(all.slice(0, card)).toEqual(written.slice(0, card));
     // Inside the turn: the kept tail CONTINUES it (no new request follows the card)…
     expect(all[card + 2].role).not.toBe("user");
-    // …and nothing is broken: no orphan result, no call left without its results.
-    expect(conversationFaults(all)).toEqual([]);
+    // …and from the checkpoint down nothing is broken: no orphan result, no call left without
+    // its results.
+    expect(conversationFaults(all.slice(card))).toEqual([]);
     // The line that turns a mystery into a diagnosis.
     const lines = vi
       .mocked(infoLog)
@@ -6413,6 +6581,28 @@ describe("ChatViewProvider compaction", () => {
     expect(rt.compactionTargetPercent).toBe(0);
     expect(store.saveSettings as ReturnType<typeof vi.fn>).toHaveBeenCalledWith("s1", {
       compactionTargetPercent: 0,
+    });
+  });
+
+  it("setKeepTranscript stores the policy, and CLEARING it means prune again", async () => {
+    const options = { compactor: new Compactor(compactorFactory()), compaction: DEFAULT_COMPACTION };
+    const { store, registry, provider } = buildHarness(options);
+    const { handler } = resolveWith(provider);
+    await provider.createNew(); // s1
+    const rt = registry.get("s1")!;
+
+    // Absent by default: a session that has never chosen PRUNES (the column stays NULL).
+    expect(rt.keepTranscript).toBeUndefined();
+
+    await handler({ type: "setKeepTranscript", value: true });
+    expect(rt.keepTranscript).toBe(true);
+    expect(store.saveSettings as ReturnType<typeof vi.fn>).toHaveBeenCalledWith("s1", { keepTranscript: true });
+
+    // OFF is `undefined`, never `false`: one spelling of the default, and NULL in the column.
+    await handler({ type: "setKeepTranscript", value: false });
+    expect(rt.keepTranscript).toBeUndefined();
+    expect(store.saveSettings as ReturnType<typeof vi.fn>).toHaveBeenCalledWith("s1", {
+      keepTranscript: undefined,
     });
   });
 
