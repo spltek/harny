@@ -3,8 +3,10 @@
  *
  * Model: for an IDENTIFIED model the slider SCALE is the model's real maximum
  * (which may exceed the global fallback), and the VALUE defaults to that same
- * maximum. For an UNIDENTIFIED model the scale is the global fallback
- * (`MAX_CONTEXT_WINDOW` / `MAX_OUTPUT_TOKENS`) and the value is the default.
+ * maximum. For an UNIDENTIFIED side the scale is the fallback and the value is
+ * the default: `MAX_CONTEXT_WINDOW` for the window, and for the output the
+ * WINDOW's own ceiling — `MAX_OUTPUT_TOKENS` only when the window is unknown too.
+ * The two sides are independent: not knowing one says nothing about the other.
  */
 
 // ── Context window ───────────────────────────────────────────────────────────
@@ -116,9 +118,12 @@ export const MIN_OUTPUT_TOKENS = 8;
  * `MAX_CONTEXT_WINDOW`, for the same reason and from the same observation: the
  * biggest output any model has reported (subq-savant: 4 194 304 — a figure that is
  * almost certainly its context length repeated by models.dev, which is exactly why
- * the VALUE stays `DEFAULT_OUTPUT_TOKENS`). This is the top of the track, i.e.
- * what the reader may DECLARE in the "Model limits unknown" form; it is not a
- * claim about the model, and nothing is adopted from it. */
+ * the VALUE stays `DEFAULT_OUTPUT_TOKENS`). Since a reply cannot be longer than
+ * the context that has to hold it, the top of the OUTPUT track is really the
+ * WINDOW's ceiling: this number is that top only when the window is unknown too,
+ * and `ceilingsFor` prefers the window whenever it is known. This is what the
+ * reader may DECLARE in the "Model limits unknown" form; it is not a claim about
+ * the model, and nothing is adopted from it. */
 export const MAX_OUTPUT_TOKENS = 5_000_000;
 /** Nominal slider step for the output budget: 8 (not 256) because MIN is 8, so
  * the RANGE must stay a multiple of the step or the thumb could never REACH the
@@ -128,8 +133,9 @@ export const OUTPUT_SLIDER_STEP = 8;
 
 /**
  * Clamp/round a value into `[MIN, max]`; invalid -> default. `max` is the
- * EFFECTIVE ceiling (the model's own limit when known, else the global
- * fallback) and is NOT additionally capped by the global value.
+ * EFFECTIVE ceiling (the model's own limit when known, else the window's — which
+ * is this fallback only when the window is unknown too) and is NOT additionally
+ * capped by the global value.
  */
 export function clampOutputTokens(v: number, max: number = MAX_OUTPUT_TOKENS): number {
   const hi = Math.max(MIN_OUTPUT_TOKENS, Math.round(max));

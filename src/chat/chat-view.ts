@@ -57,7 +57,6 @@ import {
   DEFAULT_CONTEXT_WINDOW,
   DEFAULT_OUTPUT_TOKENS,
   MAX_CONTEXT_WINDOW,
-  MAX_OUTPUT_TOKENS,
   MIN_CONTEXT_WINDOW,
   MIN_OUTPUT_TOKENS,
   OUTPUT_SLIDER_STEP,
@@ -2815,12 +2814,20 @@ export class ChatViewProvider implements WebviewViewProvider {
    * setters clamped with the 2M/512k fallback, so every value picked above the fallback came back
    * as the fallback — the top of the track was unreachable, and a session whose output budget had
    * just been adopted at 4.2M snapped to 524 288 the first time the slider was touched.
+   *
+   * The two sides are INDEPENDENT, and an unknown OUTPUT ceiling is the WINDOW's own: a reply
+   * cannot be longer than the context that has to hold it, so the output track stops where the
+   * window stops. `MAX_OUTPUT_TOKENS` is therefore only the top when even the window is unknown —
+   * the same 5 000 000, which is why nothing needs a special case. A model that DECLARES its
+   * output keeps that number even in the theoretical case where it exceeds the window: a declared
+   * limit is a fact, and the request clamp bounds it anyway.
    */
   private ceilingsFor(provider?: string, model?: string): { ctx: number; out: number } {
     const key = provider && model ? `${provider}|${model}` : "";
+    const ctx = (key ? this.modelsDevContext.get(key) : undefined) ?? MAX_CONTEXT_WINDOW;
     return {
-      ctx: (key ? this.modelsDevContext.get(key) : undefined) ?? MAX_CONTEXT_WINDOW,
-      out: (key ? this.modelsDevOutput.get(key) : undefined) ?? MAX_OUTPUT_TOKENS,
+      ctx,
+      out: (key ? this.modelsDevOutput.get(key) : undefined) ?? ctx,
     };
   }
 
@@ -4342,7 +4349,9 @@ export class ChatViewProvider implements WebviewViewProvider {
     if (this.activeRuntime() !== rt || rt.model !== model) return; // raced
     const missing = [ctx ? "" : "context window", out ? "" : "max output tokens"].filter(Boolean).join(" and ");
     const maxCtx = ctx ?? MAX_CONTEXT_WINDOW;
-    const maxOut = out ?? MAX_OUTPUT_TOKENS;
+    // The output track stops where the WINDOW stops (see `ceilingsFor`): asking for an answer
+    // longer than the context that must hold it is a contradiction, not a declaration.
+    const maxOut = out ?? maxCtx;
     const answer = await this.requestPanelModal({
       kind: "alert",
       alertKind: "info",

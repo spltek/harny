@@ -6522,12 +6522,13 @@ describe("ChatViewProvider compaction", () => {
       const alert = posts().find((m) => m?.title === "Model limits unknown");
       const byKey = (k: string) => alert.fields.find((f: { key: string }) => f.key === k);
 
-      // The two sliders the user asked for: the SAME scale as the Window card
-      // (1 000 → 5 000 000 / 8 → 5 000 000) when nothing was detected, and a step
-      // that still REACHES that top — the fallback ceiling is round on purpose.
+      // The sliders the user asked for. The output track stops where the WINDOW stops — 32 768
+      // here, the detected context — because a reply cannot be longer than the context that has
+      // to hold it; 5 000 000 is the top only when even the window is unknown. Step 8 still
+      // REACHES this top (32 768 − 8 = 32 760 = 4 095 × 8).
       const outField = byKey("outputTokens");
       expect(outField.min).toBe(8);
-      expect(outField.max).toBe(5_000_000);
+      expect(outField.max).toBe(32_768);
       expect(outField.step).toBe(8);
       // ...and the value in use, so OK without touching anything changes nothing.
       expect(outField.value).toBe(16384);
@@ -6539,6 +6540,67 @@ describe("ChatViewProvider compaction", () => {
       expect(ctxField.value).toBe(32768);
 
       await handler({ type: "modalResponse", id: alert.modalId, value: true });
+    } finally {
+      state.noAutoAlert = false;
+    }
+  });
+
+  // The RULE, pinned on the payload the card actually draws — the form above was covered, the
+  // card was not: an UNKNOWN side is the fallback, a KNOWN one is the model's own, and the
+  // output track never reaches past the window (a reply cannot be longer than its context).
+  it("the card's scales: unknown side = fallback, known side = the model's own, output ≤ window", async () => {
+    state.noAutoAlert = true;
+    try {
+      const { provider } = buildHarness({
+        providerEntry: { name: "p", baseUrl: "https://x/v1", models: [] },
+        fetchModelInfos: async () => [
+          { id: "silent" }, // the host says nothing: both sides unknown
+          { id: "ctx-only", contextLength: 32_768 }, // the llama case: only the window
+          { id: "both", contextLength: 1_048_576, maxOutputTokens: 131_072 },
+        ],
+        modelsDev: { getLimits: vi.fn(async () => ({})) },
+      });
+      const { handler, view } = resolveWith(provider);
+      await vi.waitFor(() => expect(view.webview.html).toBeTruthy());
+      await provider.createNew();
+
+      const configAfter = async (model: string): Promise<any> => {
+        view.webview.postMessage.mockClear();
+        await handler({ type: "setModel", model, provider: "p" });
+        await vi.waitFor(() =>
+          expect(view.webview.postMessage.mock.calls.some((c: unknown[]) => (c[0] as any)?.type === "config")).toBe(
+            true,
+          ),
+        );
+        const posts = view.webview.postMessage.mock.calls.map((c: unknown[]) => c[0] as any);
+        // This test is about the CARD: whatever the limits form asks, dismiss it so the next
+        // `setModel` is not queued behind an open modal (the host's race guard covers the rest).
+        const modal = posts.find((m: any) => m?.type === "modal" && m?.modalId);
+        if (modal) await handler({ type: "modalResponse", id: modal.modalId, value: false });
+        return posts.filter((m: any) => m?.type === "config").pop()?.config;
+      };
+
+      // 1) Nothing known: both tracks at the 5 000 000 fallback, both values at the defaults.
+      const none = await configAfter("silent");
+      expect(none.maxContextWindow).toBe(5_000_000);
+      expect(none.contextWindow).toBe(128_000);
+      expect(none.maxOutputTokens).toBe(5_000_000);
+      expect(none.outputTokens).toBe(16_384);
+
+      // 2) Window known, output not: the output track stops where the window stops (32 768), and
+      //    the value stays the 16 384 default — nothing is adopted from a fallback.
+      const ctxOnly = await configAfter("ctx-only");
+      expect(ctxOnly.maxContextWindow).toBe(32_768);
+      expect(ctxOnly.contextWindow).toBe(32_768);
+      expect(ctxOnly.maxOutputTokens).toBe(32_768);
+      expect(ctxOnly.outputTokens).toBe(16_384);
+
+      // 3) Both known: each track IS its own limit, and the value is that limit.
+      const both = await configAfter("both");
+      expect(both.maxContextWindow).toBe(1_048_576);
+      expect(both.contextWindow).toBe(1_048_576);
+      expect(both.maxOutputTokens).toBe(131_072);
+      expect(both.outputTokens).toBe(131_072);
     } finally {
       state.noAutoAlert = false;
     }
