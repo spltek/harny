@@ -40,6 +40,16 @@ describe("context-window bounds", () => {
     expect(toContextWindow("128000")).toBe(128_000);
     expect(toContextWindow(undefined)).toBe(DEFAULT_CONTEXT_WINDOW);
   });
+
+  it("toContextWindow takes the ceiling the SLIDER drew, so a reachable value survives", () => {
+    // The panel scales its track to the model's own limit (4.2M here). Coercing with the global
+    // fallback regardless answered 2M to everything above it: the host stored a number the track
+    // could not show, and the setting looked like it snapped back by itself.
+    expect(toContextWindow(3_000_000, 4_194_304)).toBe(3_000_000);
+    expect(toContextWindow(9_000_000, 4_194_304)).toBe(4_194_304);
+    // …and a max BELOW the floor still lands on the floor, never on a negative.
+    expect(toContextWindow(50_000, 500)).toBe(MIN_CONTEXT_WINDOW);
+  });
 });
 
 describe("usableContext (the input's real budget)", () => {
@@ -84,6 +94,12 @@ describe("output-token bounds", () => {
   it("toOutputTokens coerces JSON values", () => {
     expect(toOutputTokens("16384")).toBe(16_384);
     expect(toOutputTokens(undefined)).toBe(DEFAULT_OUTPUT_TOKENS);
+  });
+
+  it("toOutputTokens takes the ceiling the SLIDER drew, so a reachable value survives", () => {
+    expect(toOutputTokens(1_000_000, 4_194_304)).toBe(1_000_000);
+    expect(toOutputTokens(9_000_000, 4_194_304)).toBe(4_194_304);
+    expect(toOutputTokens(1_000, 4)).toBe(MIN_OUTPUT_TOKENS);
   });
 });
 

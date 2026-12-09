@@ -7339,7 +7339,14 @@ function fmtTokens(n: number): string {
 }
 
 function renderMetrics(c: ConfigState): void {
-  const window = clampContextWindow(c.contextWindow || DEFAULT_CONTEXT_WINDOW);
+  // The window the sliders are HOLDING, clamped with the ceiling the host published for them —
+  // never with the global fallback. A 4.2M model's track ran to 4.2M while this line capped the
+  // same window at 2M and printed "/2M": two numbers for one window, an inch apart, and the wrong
+  // one under the track (a 4.2M window with its output budget reserved read "1M/2M").
+  const window = clampContextWindow(
+    c.contextWindow || DEFAULT_CONTEXT_WINDOW,
+    c.maxContextWindow ?? MAX_CONTEXT_WINDOW,
+  );
   // The base of the bar is the USABLE budget, not the raw window: the provider
   // counts `input + max_tokens` against the window, so only `window − reserve`
   // is reachable by the input. Measured against the window the bar showed 66%

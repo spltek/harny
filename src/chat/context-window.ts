@@ -69,9 +69,16 @@ export function reachableStep(min: number, max: number, nominal: number): number
   return span > 0 && span % nominal === 0 ? nominal : 1;
 }
 
-/** Coerce a JSON message value to a number (NaN/undefined -> default). */
-export function toContextWindow(v: unknown): number {
-  return clampContextWindow(typeof v === "number" ? v : Number(v));
+/**
+ * Coerce a JSON message value to a number (NaN/undefined -> default).
+ *
+ * `max` is the ceiling the PANEL drew its track with — the model's own detected limit, else the
+ * global fallback. The caller must pass the same number the slider was scaled with: clamping a
+ * reachable value with a smaller ceiling answers something the track cannot show, and the setting
+ * looks like it snapped back on its own (see `ChatViewProvider.ceilingsFor`).
+ */
+export function toContextWindow(v: unknown, max: number = MAX_CONTEXT_WINDOW): number {
+  return clampContextWindow(typeof v === "number" ? v : Number(v), max);
 }
 
 /**
@@ -108,9 +115,13 @@ export function clampOutputTokens(v: number, max: number = MAX_OUTPUT_TOKENS): n
   return Math.min(hi, Math.max(MIN_OUTPUT_TOKENS, Math.round(v)));
 }
 
-/** Coerce a JSON message value to a number (NaN/undefined -> default). */
-export function toOutputTokens(v: unknown): number {
-  return clampOutputTokens(typeof v === "number" ? v : Number(v));
+/**
+ * Coerce a JSON message value to a number (NaN/undefined -> default). `max` is the ceiling the
+ * slider was scaled with (the model's own limit for output tokens, else the fallback) — the one
+ * the panel's track reaches, so a value the user could pick is never answered with a smaller one.
+ */
+export function toOutputTokens(v: unknown, max: number = MAX_OUTPUT_TOKENS): number {
+  return clampOutputTokens(typeof v === "number" ? v : Number(v), max);
 }
 
 /**

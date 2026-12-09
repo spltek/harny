@@ -4311,6 +4311,52 @@ describe("ChatViewProvider context window", () => {
   });
 });
 
+describe("ChatViewProvider token ceilings", () => {
+  it("a value the slider can REACH survives the host: the MODEL's limit, not the fallback", async () => {
+    // The panel that reported it: a 4.2M model. `buildConfig` scaled both sliders to 4 194 304
+    // (the tracks read "1k → 4.2M" and "8 → 4.2M"), while the setters clamped what came back with
+    // the GLOBAL FALLBACK — 2 000 000 for the window, 524 288 for the output. Everything picked
+    // above the fallback was answered with the fallback, so the top of both tracks was dead and the
+    // output budget, just adopted at 4.2M, snapped to 524 288 the first time it was touched.
+    const { store, registry, provider } = buildHarness({
+      providerEntry: { name: "subq", baseUrl: "http://x/v1", models: [] },
+      fetchModelInfos: async () => [{ id: "savant", contextLength: 4_194_304, maxOutputTokens: 4_194_304 }],
+    });
+    const { handler } = resolveWith(provider);
+    await provider.createNew(); // s1
+    await handler({ type: "setModel", model: "savant", provider: "subq" });
+    const rt = registry.get("s1")!;
+    expect(rt.contextWindow).toBe(4_194_304);
+    expect(rt.outputTokens).toBe(4_194_304);
+
+    await handler({ type: "setContextWindow", value: 3_000_000 });
+    expect(rt.contextWindow).toBe(3_000_000);
+    expect(store.saveSettings).toHaveBeenCalledWith("s1", { contextWindow: 3_000_000 });
+    await handler({ type: "setOutputTokens", value: 1_000_000 });
+    expect(rt.outputTokens).toBe(1_000_000);
+    expect(store.saveSettings).toHaveBeenCalledWith("s1", { outputTokens: 1_000_000 });
+
+    // The model's OWN limit is still the wall: the ceiling moved, it was not removed.
+    await handler({ type: "setOutputTokens", value: 9_000_000 });
+    expect(rt.outputTokens).toBe(4_194_304);
+  });
+
+  it("…while an unidentified model keeps the fallback ceiling", async () => {
+    const { registry, provider } = buildHarness({
+      providerEntry: { name: "p", baseUrl: "http://x/v1", models: [] },
+      fetchModelInfos: async () => [{ id: "plain" }], // no limits reported, none in models.dev
+    });
+    const { handler } = resolveWith(provider);
+    await provider.createNew(); // s1
+    await handler({ type: "setModel", model: "plain", provider: "p" });
+    const rt = registry.get("s1")!;
+    await handler({ type: "setContextWindow", value: 9_000_000 });
+    expect(rt.contextWindow).toBe(2_000_000);
+    await handler({ type: "setOutputTokens", value: 9_000_000 });
+    expect(rt.outputTokens).toBe(524_288);
+  });
+});
+
 describe("ChatViewProvider output tokens reload", () => {
   it("reapplies the persisted session output tokens to the active config on reopen", async () => {
     const { store, provider } = buildHarness();

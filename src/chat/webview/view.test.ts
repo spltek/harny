@@ -11339,6 +11339,34 @@ describe("context metrics line", () => {
     expect(document.getElementById("met-pct")?.textContent).toBe("(25%)");
   });
 
+  it("prints the window the sliders are HOLDING, above the 2M fallback too", async () => {
+    // A 4.2M model. The panel's own track ran to 4.2M, while this line clamped the same window with
+    // the 2M fallback and printed "/2M" — two numbers for one window, an inch apart, and the one
+    // under the track was the wrong one. The window is the HOST's: clamp it with the ceiling the
+    // host published for the sliders (`maxContextWindow`), never with the fallback.
+    await loadView();
+    hostMessage({
+      type: "config",
+      config: {
+        provider: "subq",
+        model: "savant",
+        hasKey: true,
+        models: [],
+        providerModels: [],
+        contextWindow: 4_194_304,
+        maxContextWindow: 4_194_304,
+        contextUsable: 2_097_152,
+        contextTokens: 0,
+      },
+    });
+    expect(document.getElementById("met-ctx")?.textContent).toBe("2.1M");
+    expect(document.getElementById("met-window")?.textContent).toBe("/4.2M");
+    expect(document.getElementById("met-pct")?.textContent).toBe("(0%)");
+    const title = tipTextOf(document.getElementById("met-ctx") as HTMLElement);
+    expect(title).toContain("4.2M context window");
+    expect(title).toContain("2.1M reserved for the response");
+  });
+
   it("gear opens the threshold form, prefills the current %, saves and posts", async () => {
     await loadView();
     hostMessage({

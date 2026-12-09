@@ -2349,7 +2349,11 @@ export class ChatViewProvider implements WebviewViewProvider {
       case "setContextWindow": {
         const rt = this.activeRuntime();
         if (!rt) break;
-        const value = toContextWindow(msg.value);
+        // Clamped with the CEILING OF THE TRACK, not with the global fallback: the only value a
+        // slider can send is one it can reach, and a 4.2M model's track reaches past 2M. Clamping
+        // here with the fallback answered 2M to a 3M drag, so the top of the track was dead and the
+        // setting snapped back the moment it was touched (same bug, one card down, for output).
+        const value = toContextWindow(msg.value, this.ceilingsFor(rt.modelProvider, rt.model).ctx);
         rt.contextWindow = value;
         // Context window does not affect the per-model overrides: skip recompute.
         this.commitSetting(() => this.sessions.saveSettings(rt.sessionId, { contextWindow: value }));
@@ -2358,7 +2362,7 @@ export class ChatViewProvider implements WebviewViewProvider {
       case "setOutputTokens": {
         const rt = this.activeRuntime();
         if (!rt) break;
-        const value = toOutputTokens(msg.value);
+        const value = toOutputTokens(msg.value, this.ceilingsFor(rt.modelProvider, rt.model).out);
         rt.outputTokens = value;
         // Re-apply the active overrides so the runtime config carries maxTokens.
         this.commitSetting(() => this.sessions.saveSettings(rt.sessionId, { outputTokens: value }));
@@ -2758,7 +2762,10 @@ export class ChatViewProvider implements WebviewViewProvider {
    */
   private needsCompact(rt: SessionRuntime, messages: ChatMessage[], knownTokens = 0): boolean {
     if (!this.options.compactor) return false;
-    const window = clampContextWindow(rt.contextWindow ?? DEFAULT_CONTEXT_WINDOW);
+    // The same window the bar is measured against (`budgetWindow`), model ceiling included: a
+    // second spelling of "the window" is how the trigger ends up waiting for 80% of a 2M clamp
+    // while the footer shows a model that has 4.2M.
+    const window = this.budgetWindow(rt);
     // The percentage the bar shows, and NOTHING on top of it: the provider's count when there is
     // one (the same number the footer displays), the estimate only until the first report. A
     // heuristic max()'d over a real measurement can only agree with the bar by accident.
@@ -2776,7 +2783,10 @@ export class ChatViewProvider implements WebviewViewProvider {
     if (typeof rt?.outputTokens === "number") return clampAdoptedOutputTokens(rt.outputTokens);
     const entry = rt?.modelProvider ? this.providers.getProvider(rt.modelProvider) : undefined;
     if (typeof entry?.maxTokens === "number") {
-      return Math.min(MAX_OUTPUT_TOKENS, Math.max(1, Math.round(entry.maxTokens)));
+      // Capped at the MODEL's ceiling too: a provider entry declaring 1M of output on a 1M model is
+      // reserving what that model really has, and the slider shows that number.
+      const ceiling = this.ceilingsFor(rt?.modelProvider, rt?.model).out;
+      return Math.min(ceiling, Math.max(1, Math.round(entry.maxTokens)));
     }
     const cfg = this.config.get().maxTokens;
     return typeof cfg === "number" && cfg > 0 ? Math.round(cfg) : DEFAULT_OUTPUT_TOKENS;
@@ -2789,7 +2799,29 @@ export class ChatViewProvider implements WebviewViewProvider {
    * is exactly the class of bug this avoids.
    */
   private budgetWindow(rt?: SessionRuntime): number {
-    return clampContextWindow(rt?.contextWindow ?? DEFAULT_CONTEXT_WINDOW);
+    // The MODEL's ceiling, for the same reason the setters use it: a 4.2M window clamped by the 2M
+    // fallback made the bar, the compaction trigger and the reserve math all stop at 2M — a model
+    // advertised as 4.2M could never be filled past half of what it really has.
+    return clampContextWindow(
+      rt?.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
+      this.ceilingsFor(rt?.modelProvider, rt?.model).ctx,
+    );
+  }
+
+  /**
+   * The CEILING of each token slider for a model: its OWN detected limit, else the global
+   * fallback. ONE source, because the TRACK the panel draws and the CLAMP the host applies must be
+   * the same number. They were not: `buildConfig` scaled the slider to the model's 4.2M while the
+   * setters clamped with the 2M/512k fallback, so every value picked above the fallback came back
+   * as the fallback — the top of the track was unreachable, and a session whose output budget had
+   * just been adopted at 4.2M snapped to 524 288 the first time the slider was touched.
+   */
+  private ceilingsFor(provider?: string, model?: string): { ctx: number; out: number } {
+    const key = provider && model ? `${provider}|${model}` : "";
+    return {
+      ctx: (key ? this.modelsDevContext.get(key) : undefined) ?? MAX_CONTEXT_WINDOW,
+      out: (key ? this.modelsDevOutput.get(key) : undefined) ?? MAX_OUTPUT_TOKENS,
+    };
   }
 
   /**
@@ -3178,7 +3210,7 @@ export class ChatViewProvider implements WebviewViewProvider {
     // The window travels WITH the turn's config: the agent records it in the
     // message meta (so every turn stays self-describing) and the request clamp
     // below needs it.
-    overrides.contextWindow = clampContextWindow(rt.contextWindow ?? DEFAULT_CONTEXT_WINDOW);
+    overrides.contextWindow = this.budgetWindow(rt);
     // LAST: the request must fit `input + max_tokens ≤ window`. Computed HERE, on every
     // read — i.e. at every turn, with the context as it is NOW. There is no turn-boundary
     // step and nothing to remember to re-run (the old `applySessionBudget` wrote this into
@@ -4116,10 +4148,10 @@ export class ChatViewProvider implements WebviewViewProvider {
 
     // The model's DETECTED limits become the SLIDER MAXIMA (so you can only
     // DECREASE from them, never ask for more than the model supports); when the
-    // limit is unknown the global ceiling applies.
-    const curKey = sessionProvider && sessionModel ? `${sessionProvider}|${sessionModel}` : "";
-    const ctxMax = (curKey ? this.modelsDevContext.get(curKey) : undefined) ?? MAX_CONTEXT_WINDOW;
-    const outMax = (curKey ? this.modelsDevOutput.get(curKey) : undefined) ?? MAX_OUTPUT_TOKENS;
+    // limit is unknown the global ceiling applies. ONE pair, from `ceilingsFor`:
+    // these same maxima come back through the setters as their clamp, which is
+    // what makes a value the track can reach survive the round trip.
+    const { ctx: ctxMax, out: outMax } = this.ceilingsFor(sessionProvider, sessionModel);
     // The value the request will actually send: the session override when set,
     // otherwise the config/provider default. The UI must show THIS (not a bare
     // 8 192) so the slider matches the real max_tokens.
