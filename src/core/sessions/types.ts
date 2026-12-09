@@ -177,8 +177,12 @@ export interface DbVacuumStats {
  *                pages, and repeating the VACUUM instead is what used to grow the file.
  *
  * The point of naming the debt is that it is discharged by the first OBSERVATION of a free WAL
- * (a write, a click, the end of a turn), never by a stopwatch: `busy` is a fact another process
- * owns, and polling it N times would be guessing at an event we cannot see.
+ * (a save, a settle at a quiet moment, the panel coming up), never by a stopwatch: `busy` is a
+ * fact another process owns, and polling it N times would be guessing at an event we cannot see.
+ *
+ * It is PERSISTED (`<sessions.db>.maintenance`): a debt that dies with the extension host is a
+ * debt nobody pays — a `copy` whose free-page ratio has since fallen back under the threshold
+ * would never even be suggested again, and the file would stay fat for good.
  */
 export type PendingMaintenance = "none" | "compact" | "copy";
 
@@ -293,4 +297,11 @@ export interface SessionStore {
   settlePending?(): DbVacuumResult | undefined;
   /** OPTIONAL: the debt alone (`none` when the store does not track one). */
   pendingMaintenance?(): PendingMaintenance;
+  /**
+   * OPTIONAL: record a compaction the CALLER asked for and could not run — the panel's button,
+   * when its idle wait expired with a turn still streaming. Without it the click was answered and
+   * then forgotten; with it, the next quiet moment pays it (a save, a cut, a delete, the panel
+   * coming up) and the request survives the extension host restarting. `compact` outranks `copy`.
+   */
+  queueMaintenance?(debt: Exclude<PendingMaintenance, "none">): void;
 }

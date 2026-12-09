@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import type { FileSystem } from "../tools/file-system";
 import type { ChatMessage } from "../history/types";
@@ -88,8 +89,12 @@ export class SqliteSessionStore implements SessionStore {
    *
    * Kept as STATE, not as a retry: a `busy` checkpoint means another connection owns a read
    * snapshot, and no amount of polling can know when it lets go. The debt is discharged by the
-   * first observation of a free WAL (any write here, a click, the end of a turn), which costs a
+   * first OBSERVATION of a free WAL (a save, a settle, the panel coming up), which costs a
    * PRAGMA and — for `copy` — moves bytes without rewriting one page.
+   *
+   * It is REMEMBERED on disk (`setPending`), because a debt that dies with the extension host is
+   * a debt nobody pays: a `copy` whose ratio has since fallen back under the threshold would never
+   * even be suggested again, and the file would stay fat for good.
    */
   private pending: PendingMaintenance = "none";
 
@@ -105,6 +110,13 @@ export class SqliteSessionStore implements SessionStore {
     // transaction (a failure ROLLBACKs to the previous version, byte for byte), and an upgrade
     // must not leave a copy of every user's database behind in globalStorage.
     runMigrations(this.deps.db, { log: deps.log });
+    // A compaction the previous host could not finish is still owed to THIS one.
+    this.pending = this.loadPendingDebt();
+    if (this.pending !== "none") {
+      this.deps.log?.(
+        `maintenance: a previous session left a pending \`${this.pending}\` — it is paid at the next quiet moment`,
+      );
+    }
   }
 
   list(): SessionSummary[] {
@@ -479,7 +491,7 @@ export class SqliteSessionStore implements SessionStore {
     if (drained.busy) {
       // The whole pass is still owed to the file: remember it, so nobody has to remember to click
       // again (see `settlePending`).
-      this.pending = "compact";
+      this.setPending("compact");
       const stats = { vacuumed: false, before, after: before, durationMs: Date.now() - startedAt };
       this.deps.log?.(
         `maintain: skipped, the WAL checkpoint is BUSY (another connection is reading ${this.deps.dbPath ?? "the database"}) — nothing was written, compaction left PENDING`,
@@ -529,7 +541,7 @@ export class SqliteSessionStore implements SessionStore {
     // — retrying it automatically would only fail again. And a pass that wrote NOTHING owes
     // nothing: a `busy` checkpoint there is another connection's business, and remembering a
     // "copy" would queue a checkpoint over pages that were never rebuilt.
-    this.pending = vacuumed && checkpoint.busy && !error ? "copy" : "none";
+    this.setPending(vacuumed && checkpoint.busy && !error ? "copy" : "none");
     this.deps.log?.(
       `maintain: vacuumed=${vacuumed}, free pages ${before.freePages}->${after.freePages}, ` +
         `file ${before.bytesOnDisk ?? "?"}->${after.bytesOnDisk ?? "?"} bytes on disk, ` +
@@ -551,6 +563,66 @@ export class SqliteSessionStore implements SessionStore {
   /** What the file is still owed after a compaction attempt (`none` when nothing is). */
   pendingMaintenance(): PendingMaintenance {
     return this.pending;
+  }
+
+  /**
+   * Record a compaction the caller ASKED for and could not run — the panel's button, when the
+   * idle wait expired with a turn still streaming.
+   *
+   * Without this the request was DROPPED: the user pressed, the host waited five minutes, the
+   * answer was "still working" and nothing was queued — so the click cost an answer and bought
+   * nothing. `compact` outranks `copy` (running the pass pays both), never the other way round.
+   */
+  queueMaintenance(debt: Exclude<PendingMaintenance, "none">): void {
+    if (debt === "copy" && this.pending === "compact") return;
+    this.setPending(debt);
+  }
+
+  /**
+   * Where the debt is remembered: `<sessions.db>.maintenance`, a six-byte sidecar.
+   *
+   * NOT a row in the database, which is where this belongs on paper: the pass that creates the
+   * debt is the one that found the WAL PINNED, and writing a row would append a frame to exactly
+   * the file nobody can truncate — the refusal is supposed to leave the database byte-for-byte
+   * untouched (a test asserts it), and it does. The sidecar is also readable and deletable by
+   * hand, and it survives the extension host dying mid-turn, which is the whole point.
+   *
+   * No `dbPath` (the in-memory store of every test that is not about files): nothing to remember,
+   * nothing to forget.
+   */
+  private debtPath(): string | undefined {
+    return this.deps.dbPath ? `${this.deps.dbPath}.maintenance` : undefined;
+  }
+
+  private loadPendingDebt(): PendingMaintenance {
+    const path = this.debtPath();
+    if (!path) return "none";
+    try {
+      const word = readFileSync(path, "utf8").trim();
+      // A file we do not understand is NOT a debt: guessing would run a synchronous VACUUM on a
+      // database that never asked for one.
+      return word === "compact" || word === "copy" ? word : "none";
+    } catch {
+      return "none"; // no file: nothing owed, the overwhelmingly common case
+    }
+  }
+
+  /** Assign the debt and make sure the NEXT host knows about it. Best effort: a sidecar that
+   * cannot be written (read-only home, full disk) leaves the debt alive in this session, and the
+   * caller is told once instead of the store throwing out of a maintenance path. */
+  private setPending(next: PendingMaintenance): void {
+    if (next === this.pending) return; // already recorded: no write for a state that did not move
+    this.pending = next;
+    const path = this.debtPath();
+    if (!path) return;
+    try {
+      if (next === "none") rmSync(path, { force: true });
+      else writeFileSync(path, `${next}\n`);
+    } catch (e) {
+      this.deps.log?.(
+        `maintenance: the pending \`${next}\` could not be written to ${path} (${e instanceof Error ? e.message : String(e)}) — it lives only in this session`,
+      );
+    }
   }
 
   /**
@@ -593,7 +665,7 @@ export class SqliteSessionStore implements SessionStore {
         pendingMaintenance: "copy",
       };
     }
-    this.pending = "none";
+    this.setPending("none");
     this.deps.log?.(
       `settle: copied the compacted pages into ${this.deps.dbPath ?? "the database"} — ` +
         `${before.bytesOnDisk ?? "?"}->${after.bytesOnDisk ?? "?"} bytes on disk`,

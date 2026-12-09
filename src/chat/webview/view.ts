@@ -8226,9 +8226,10 @@ window.addEventListener("message", (e) => {
       dbVacuumMsg.textContent = "Waiting for the chat to be idle…";
       break;
     case "dbVacuumSkipped":
-      // The host refused to run the synchronous VACUUM over a live session.
+      // The host refused to run the synchronous VACUUM over a live session — and QUEUED it: the
+      // answer says so, or the user reads "not run" and clicks again for the same answer.
       dbVacuumMsg.textContent =
-        "Still working: the VACUUM was not run. Stop the run (or close other sessions) and try again.";
+        "Still working: the VACUUM is queued, and runs by itself at the next quiet moment (a save, a cut, or reopening the panel).";
       dbVacuumRun.disabled = false;
       dbVacuumRun.textContent = "VACUUM & optimize indexes";
       break;

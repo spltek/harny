@@ -1318,11 +1318,14 @@ export class ChatViewProvider implements WebviewViewProvider {
 
   /**
    * Discharge a compaction the store left owing: a pass refused because another connection was
-   * reading, or the copy of pages a VACUUM already rebuilt into the `-wal`.
+   * reading, the copy of pages a VACUUM already rebuilt into the `-wal`, or a request the user made
+   * that found the panel too busy to run it.
    *
-   * Called at the moments the database naturally goes quiet (end of a turn, a delete, the panel
-   * coming up), never by a timer: `busy` belongs to another window's read snapshot and no amount
-   * of polling can know when it lets go. Still busy? Nothing happens and the debt stays.
+   * Called at the four moments the database naturally goes quiet — after a ✂ cut, after a session
+   * delete, after a rewind, and once when the panel comes up — never by a timer: `busy` belongs to
+   * another window's read snapshot and no amount of polling can know when it lets go. Still busy?
+   * Nothing happens and the debt stays. (The `copy` half of it is paid far more often than that:
+   * every write path in the store calls `drainCopiedPages`, which moves bytes and cannot freeze.)
    */
   private settleDbPending(): void {
     if (this.sessions.pendingMaintenance() === "none") return;
@@ -1346,7 +1349,7 @@ export class ChatViewProvider implements WebviewViewProvider {
   }
 
   /**
-   * After a ✂ cut / session delete (and once at startup): SUGGEST compaction
+   * After a ✂ cut / session delete / rewind (and once at startup): SUGGEST compaction
    * when the DB has too many free pages. The check is O(1) (header only);
    * nothing is shown below the threshold. Skipped while a prompt is already up.
    */
@@ -1390,9 +1393,11 @@ export class ChatViewProvider implements WebviewViewProvider {
     const deadline = Date.now() + (this.options.vacuumWaitMs ?? 5 * 60_000);
     while (this.dbBusy() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 1000));
     // Still busy after waiting: NEVER run a synchronous VACUUM over a live turn
-    // (it would freeze the extension host mid-stream). Report that it was
-    // skipped so the user can retry once the chat is idle.
+    // (it would freeze the extension host mid-stream). The request is QUEUED instead of dropped:
+    // the user asked, the moment was ours to choose, so the next quiet moment pays it — a save, a
+    // cut, a delete, a rewind, the panel coming up — and it outlives this extension host.
     if (this.dbBusy()) {
+      this.sessions.queueMaintenance("compact");
       this.view?.webview.postMessage({ type: "dbVacuumSkipped" });
       return;
     }

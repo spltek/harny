@@ -18,7 +18,7 @@
     "src/chat/webview/view.ts:7692-7721",
     "src/chat/webview/view.ts:7722-7739",
     "src/chat/chat-view.ts:199-215",
-    "src/chat/chat-view.ts:2500-2526"
+    "src/chat/chat-view.ts:2505-2531"
   ],
   "coverageAnalysis": "perTest",
   "reporters": [

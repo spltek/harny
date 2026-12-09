@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { DatabaseSync } from "node:sqlite";
-import { mkdtempSync, rmSync, existsSync, statSync } from "node:fs";
+import { mkdtempSync, rmSync, existsSync, statSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SqliteSessionStore } from "./sqlite-session-store";
@@ -1051,6 +1051,74 @@ describeRealFileIo("SqliteSessionStore — the compaction it owes is STATE, not 
     expect(store.pendingMaintenance()).toBe("none");
     expect(store.settlePending()).toBeUndefined();
     reader.exec("COMMIT");
+  });
+
+  it("the debt OUTLIVES the extension host: the next one reads it and pays it", () => {
+    const { store, file, db } = openFile();
+    fill(store);
+    emptyWal(db);
+    const before = footprint(file);
+    const reader = readSnapshot(file);
+
+    store.maintain({ freeRatioThreshold: 0 });
+    expect(store.pendingMaintenance()).toBe("copy");
+    // Remembered OUTSIDE the database, on purpose: the WAL is pinned, and a row would append a
+    // frame to exactly the file nobody can truncate.
+    const sidecar = `${file}.maintenance`;
+    expect(readFileSync(sidecar, "utf8").trim()).toBe("copy");
+
+    // A restart is ANOTHER STORE on the same file: nothing is left in memory to carry the debt.
+    const next = new SqliteSessionStore({ db, fs: fileFs(), dbPath: file, busyTimeoutMs: 50 });
+    expect(next.pendingMaintenance()).toBe("copy");
+
+    reader.exec("COMMIT");
+    expect(next.settlePending()?.pendingMaintenance).toBe("none");
+    expect(footprint(file)).toBeLessThan(before);
+    // Paid means FORGOTTEN: a sidecar left behind would re-run a VACUUM on nothing, forever.
+    expect(existsSync(sidecar)).toBe(false);
+    expect(next.pendingMaintenance()).toBe("none");
+  });
+
+  it("a click that found the panel busy is QUEUED and paid by the next quiet moment", () => {
+    const { store, file, db } = openFile();
+    fill(store);
+    emptyWal(db);
+    const before = footprint(file);
+
+    // What `runVacuum` does when its idle wait expires with a turn still streaming.
+    store.queueMaintenance("compact");
+    expect(store.pendingMaintenance()).toBe("compact");
+    expect(readFileSync(`${file}.maintenance`, "utf8").trim()).toBe("compact");
+
+    const settled = store.settlePending();
+    expect(settled?.vacuumed).toBe(true);
+    expect(footprint(file)).toBeLessThan(before);
+    expect(store.pendingMaintenance()).toBe("none");
+    expect(existsSync(`${file}.maintenance`)).toBe(false);
+  });
+
+  it("`compact` outranks `copy`, and a sidecar it cannot read is NOT a debt", () => {
+    const { store } = makeStore();
+    store.queueMaintenance("copy");
+    expect(store.pendingMaintenance()).toBe("copy");
+    store.queueMaintenance("compact");
+    expect(store.pendingMaintenance()).toBe("compact");
+    store.queueMaintenance("copy"); // never down: running the pass pays both
+    expect(store.pendingMaintenance()).toBe("compact");
+
+    // A file we do not understand must not start a synchronous VACUUM nobody asked for.
+    const dir = mkdtempSync(join(tmpdir(), "harny-debt-"));
+    const file = join(dir, "sessions.db");
+    const db = new DatabaseSync(file);
+    dbs.push(db);
+    try {
+      writeFileSync(`${file}.maintenance`, "compact?\n");
+      const reopened = new SqliteSessionStore({ db, fs: fileFs(), dbPath: file });
+      expect(reopened.pendingMaintenance()).toBe("none");
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("a VACUUM that FAILS for a real reason is not a debt (retrying would fail the same way)", () => {

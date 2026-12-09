@@ -121,6 +121,8 @@ function makeStore(): SessionStore {
     })),
     rename: vi.fn((id, name) => ({ id, name, createdAt: 1, updatedAt: 2, messageCount: 0 })),
     remove: vi.fn(() => true),
+    // What `runVacuum` does with a request the panel is too busy to honour.
+    queueMaintenance: vi.fn(),
     dbVacuumStats: vi.fn(() => ({
       pageCount: 100,
       freePages: 0,
@@ -1512,6 +1514,9 @@ describe("ChatViewProvider", () => {
     await handler({ type: "runVacuum" });
 
     expect(store.maintain as unknown as ReturnType<typeof vi.fn>).not.toHaveBeenCalled();
+    // The request is QUEUED, not dropped: answered "still working" and forgotten is exactly what
+    // made the click cost five minutes of waiting and buy nothing.
+    expect(store.queueMaintenance as unknown as ReturnType<typeof vi.fn>).toHaveBeenCalledWith("compact");
     expect(view.webview.postMessage).toHaveBeenCalledWith({ type: "dbVacuumSkipped" });
   });
 
@@ -7665,7 +7670,8 @@ describe("ChatViewProvider DB vacuum suggestion", () => {
   it("pays a compaction the store still owes at the next quiet moment — nobody clicks twice", async () => {
     const store = makeStore();
     // The store refused a pass earlier because another window was reading: the debt is now
-    // OBSERVABLE, and a delete (or the end of a turn) is the quiet moment that pays it.
+    // OBSERVABLE, and a delete (one of the four quiet moments: cut, delete, rewind, startup) is
+    // what pays it.
     const pendingMaintenance = vi.fn(() => "copy" as const);
     const settlePending = vi.fn(() => ({
       vacuumed: false,

@@ -92,4 +92,12 @@ export class SessionManager {
   pendingMaintenance(): PendingMaintenance {
     return this.store.pendingMaintenance?.() ?? "none";
   }
+
+  /**
+   * Queue a compaction the panel asked for and could not run (no-op when the store does not track
+   * a debt): the next quiet moment pays it, and it survives this extension host.
+   */
+  queueMaintenance(debt: Exclude<PendingMaintenance, "none">): void {
+    this.store.queueMaintenance?.(debt);
+  }
 }
