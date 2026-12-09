@@ -23,6 +23,10 @@ This document is the reference for changing the schema.
 `LATEST_VERSION` is derived from the last entry — **there is no number to bump by
 hand**.
 
+> The `version` numbers in the examples below are **placeholders**, chosen to read in
+> order: the applied list is the one in `migrations.ts` (today `v1` baseline … `v6`
+> `sessions.keep_transcript`), and a new migration takes `LATEST_VERSION + 1`.
+
 ---
 
 ## How it works

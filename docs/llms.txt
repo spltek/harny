@@ -47,7 +47,13 @@ information in plain text, for tools that read text more reliably than they read
   nowhere else, so the answer has to be a path.
 - Each tool declares how it keeps that promise; a tool that declares nothing is refused, which is
   why an MCP server's own readOnlyHint counts only if you marked that server trusted.
-- Build is the mode that applies changes; the host asks once when previews are ready.
+- Build is the mode that applies changes. A run that has prepared its change ENDS there, with one closing
+  note naming the files, and only after that last word does the host ask once whether to switch to Build — a
+  refusal stops nothing (the model is free to walk around a wall) and a sub-agent never stops (it owes its
+  parent a report). Words typed during that run go back to the composer instead of starting a new Analyze run.
+- The settings that outlive a turn cannot be rewritten under a live one: the sessions manager, the provider
+  editor, the MCP editor and the compaction policy are all shut while ANY run works, and each says why on
+  hover.
 - Switching to Analyze or Build is accepted and lands on the next turn. Only a run that orchestrates
   (Parallel on) holds its mode to its last tool result, and its pill wears a padlock instead of the
   chevron — the state is visible, not only explained.
@@ -72,7 +78,11 @@ information in plain text, for tools that read text more reliably than they read
 - Loop guard: detects reasoning loops, repeated tool calls and repeated answers, then injects a
   "Nudge" correction aimed at the loop instead of only stopping the run. Four presets, 13 knobs.
 - Context compaction on long sessions: cut at turn boundaries, keep the recent part verbatim, carry
-  the previous summary forward, and mask old tool output as one-line stubs.
+  the previous summary forward, and mask old tool output as one-line stubs. By default a compaction also
+  DROPS what leaves the window from the stored session — the file follows the window, not the age of the
+  conversation — and a per-session switch (`Keep the whole transcript`) restores the old order; the one part
+  kept above the summary either way is the leftover the summarizer could not fit, marked `pruned` so the
+  next compaction reads it as unsummarized text.
 - 14 built-in tools: Read, Write, StrReplace, Edit, Delete, Shell, Grep, Glob, Git, Skill,
   WebSearch, WebFetch, ReadLints, Delegate.
 - Images: a picture the agent Reads reaches a vision model as pixels — one user message per request,
@@ -107,11 +117,12 @@ information in plain text, for tools that read text more reliably than they read
 
 - License: MIT. Price: free; you pay only the model provider, and nothing for a local model.
 - Requirements: VS Code 1.101+ or VSCodium 1.101+; Node 22.5+ for `node:sqlite`.
-- Evidence, if you would rather check than trust: 3500+ unit tests in 150+ files (`npm test`, about
-  30 s, no network), 15 Stryker mutation matrices that measure the agent loop, the mode policy, the
-  tool scope, `Git`, the byte tools, the webview and the harness, each gated on "no NEW surviving
-  mutant" against a committed baseline, plus guard tests that pin the repo invariants (what ships
-  and what does not, the CI workflows, the stylesheet tokens, the one vitest config).
+- Evidence, if you would rather check than trust: 3600+ unit tests in 150+ files (`npm test`, about
+  30 s, no network), 16 Stryker mutation matrices that measure the agent loop, the mode policy, the
+  tool scope, `Git`, the byte tools, the paste/drop gesture, the webview and the harness, each gated on
+  "no NEW surviving mutant" against a committed baseline, plus guard tests that pin the repo invariants
+  (what ships and what does not, the CI workflows, the stylesheet tokens, the one vitest config) and a
+  type-check ratchet on the test suite, whose error count may only go down.
 - No telemetry, no account, no server of ours: nothing is collected and nothing is sent. The only
   "telemetry" in the tree is a local debug line about event-loop lag, written to the output channel
   only when `HARNY_DEBUG` is set. The agent loop runs in the extension host, in-process.

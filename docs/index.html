@@ -173,7 +173,7 @@
             "name": "Does it write to my files without asking?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "A new session starts in Analyze, where every file-modifying tool is a dry run: it returns the exact diff and writes nothing. Build is the mode that applies changes, and it is one click away when the previews are ready."
+              "text": "A new session starts in Analyze, where every file-modifying tool is a dry run: it returns the exact diff and writes nothing. The run ends at the change it prepared, saying so, and only then does the host ask once whether to switch to Build, the mode that applies changes."
             }
           },
           {
@@ -817,8 +817,10 @@
             <p>
               Sessions are stored in a central SQLite database — not in your repo. Agent tools can never read or corrupt
               transcripts, and cleaning your project never deletes your chat history. Nothing is kept twice either:
-              there is no <code>attachments/</code> folder, no <code>downloads/</code>, no sidecar copy — delete a
-              session, empty it or rewind it and its bytes go with it.
+              there is no <code>attachments/</code> folder, no <code>downloads/</code>, no second copy of anything —
+              delete a session, empty it or rewind it and its bytes go with it. (The one file next to the database is
+              six bytes saying which compaction is still owed, and it is there so a debt outlives the window that did
+              not settle it.)
             </p>
           </article>
 
@@ -892,7 +894,10 @@
           <ul class="ticks">
             <li>New sessions start in <b class="t-cyan">Analyze</b> — your first run is a preview, not a surprise.</li>
             <li>Only the <em>write</em> is withheld: reads, greps and searches still run.</li>
-            <li>When previews are ready, the host asks once whether to switch to Build.</li>
+            <li>
+              A run that has prepared its change <b>ends there</b> — one short closing note naming the files — and only
+              after that last word does the host ask once whether to switch to Build.
+            </li>
             <li>A held pill shows a <b>padlock</b>, not a grey silence — and nothing in the row moves.</li>
           </ul>
 
@@ -907,9 +912,9 @@
         </div>
 
         <div class="sect__panel reveal" data-reveal>
-          <!-- The whole panel, in ANALYZE — and over it the ONE modal the mode actually raises when
-               previews are ready (`promptSwitchToBuild` in src/chat/chat-view.ts: same title, same
-               body, same two answers). The switch under the copy drives both. -->
+          <!-- The whole panel, in ANALYZE — and over it the ONE modal the mode actually raises at the END of a run
+               that prepared previews (`promptSwitchToBuild` in src/chat/chat-view.ts: same title, same body, same two
+               answers). The switch under the copy drives both. -->
           <div class="console console--sect" id="mode-panel">
             <div class="pn-head">
               <span class="pn-brand">
@@ -1083,15 +1088,15 @@
               </div>
             </div>
 
-            <!-- the modal the host raises ONCE when Analyze prepared previews -->
+            <!-- the modal the host raises ONCE, after the closing note of a run that prepared previews -->
             <div class="pn-modal" id="mode-modal">
               <div class="pn-modal__backdrop"></div>
               <div class="pn-modal__card" role="dialog" aria-modal="true" aria-labelledby="pn-modal-title">
                 <h3 id="pn-modal-title">Switch to Build?</h3>
                 <p class="pn-modal__msg">
-                  Changes were prepared as previews — nothing has been written to disk yet. Switch to Build to apply
-                  them. Tip: restart the chat — a clean Build context applies more reliably than continuing this Analyze
-                  transcript.
+                  Changes were prepared as previews — nothing has been written to disk yet, and the run stopped here: in
+                  Analyze there is nothing further to reach. Switch to Build to apply them. Tip: restart the chat — a
+                  clean Build context applies more reliably than continuing this Analyze transcript.
                 </p>
                 <div class="pn-modal__actions">
                   <button type="button" class="pn-modal__cancel" id="pn-modal-cancel">Cancel</button>
@@ -1231,7 +1236,8 @@
           <p class="sect__lede">
             The context window is visible in the transcript: a divider marks where the context begins, and the
             checkpoint is one card with its summary attached. Compaction is what keeps a long coding session alive in a
-            fixed window, and what keeps the token bill from compounding.
+            fixed window, and what keeps the token bill from compounding — and by default the stored session ends where
+            the window does.
           </p>
         </div>
 
@@ -1277,10 +1283,18 @@
               </p>
             </div>
             <div class="ctx__card">
+              <h4>The file follows the window</h4>
+              <p>
+                What a summary has described leaves the <em>stored</em> session too, so a long conversation stops paying
+                for its own archive. <em>Keep the whole transcript</em> — per session, the last row of the card — brings
+                the old order back.
+              </p>
+            </div>
+            <div class="ctx__card">
               <h4>Masked, never rewritten</h4>
               <p>
-                Old tool outputs go as one-line stubs that name the tool. The transcript, the store and any branch keep
-                everything.
+                Old tool outputs go as one-line stubs that name the tool. Masking is a view, not a rewrite: nothing leaves
+                the store — only a compaction does, and only what it has already summarized.
               </p>
             </div>
             <div class="ctx__card">
@@ -1313,7 +1327,9 @@
                 <li><b>Facts:</b> cap <code>2000ms</code>; retry on <code>429</code> and <code>5xx</code>.</li>
               </ul>
             </div>
-            <div class="bubble bubble--note">18 messages above · kept in the session, out of the context window</div>
+            <div class="bubble bubble--note">
+              18 messages above · kept in the session, out of the context window
+            </div>
           </div>
         </div>
 
@@ -1822,7 +1838,7 @@
           <h2 class="sect__title">SOLID first.<br /><span class="grad">Testable to the core.</span></h2>
           <p class="sect__lede">
             The core layer has <strong>zero VS Code imports</strong> — every collaborator is created in the composition
-            root and injected through constructors. Which is why the suite has 3500+ unit tests.
+            root and injected through constructors. Which is why the suite has 3600+ unit tests.
           </p>
         </div>
 
@@ -1843,7 +1859,7 @@
 
           <div class="arch__side">
             <div class="arch__stat">
-              <b data-count="3500" data-suffix="+">3500+</b>
+              <b data-count="3600" data-suffix="+">3600+</b>
               <span>unit tests</span>
             </div>
             <div class="arch__stat">
@@ -1851,12 +1867,13 @@
               <span>wire rules checked pre-flight</span>
             </div>
             <div class="arch__stat">
-              <b>15</b>
+              <b>16</b>
               <span>mutation matrices</span>
             </div>
             <ul class="ticks ticks--tight">
               <li>Versioned schema, migrations on open (<code>PRAGMA user_version</code>).</li>
               <li>Atomic turn groups — a malformed conversation never reaches the provider.</li>
+              <li>The test suite is <strong>type-checked</strong> too, by a ratchet whose number may only go down.</li>
               <li>
                 <code>HARNY_DEBUG=1</code> writes a full request log — <code>0600</code> in a
                 <code>0700</code> directory, outside your project.
@@ -2296,8 +2313,8 @@
             <h3>Does it write to my files without asking?</h3>
             <p>
               A new session starts in <b>Analyze</b>, where every file-modifying tool is a dry run: it returns the exact
-              diff and writes nothing. <b>Build</b> is the mode that applies changes, and it is one click away when the
-              previews are ready.
+              diff and writes nothing. A run that has prepared a change <b>ends there</b> and says so, and only then does
+              the host ask once whether to switch to <b>Build</b>, the mode that applies it.
             </p>
           </article>
 
