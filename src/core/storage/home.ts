@@ -33,6 +33,17 @@ interface ResolveHomeOptions {
  * a single SQLite database): centralized — outside the tool/agent folder scope
  * — with each session tagged by its workspace `folder`.
  *
+ * When these files are created:
+ *
+ * - the FOLDER: `activate()`'s `mkdirSync`, every launch (`0700` when it is ours);
+ * - `sessions.db`: `hardenHome()`'s `appendFileSync` at `0600`, BEFORE SQLite opens it —
+ *   that order is what gives `-wal`/`-shm` the same mode;
+ * - `config.json`: the first SAVE, never at startup.
+ *
+ * READING creates nothing: the config provider returns `undefined` when neither
+ * `config.json` nor `config.jsonc` exists. A file added here later follows the same rule:
+ * the user action that asks for it creates it, never a read.
+ *
  * Nothing else lives here. A message carries its own bytes (an image is a data
  * URI inside `sessions.db`), so there is no folder of payloads to keep in step
  * with the rows; what a tool downloads is a CACHE and belongs to the system's

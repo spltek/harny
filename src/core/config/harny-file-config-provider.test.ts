@@ -685,7 +685,8 @@ describe("HarnyFileConfigProvider multi-provider format", () => {
       },
     });
     expect(ok).toBe(true);
-    // Fresh install: a config.json (not config.jsonc) is created.
+    // Fresh install: the first SAVE creates a config.json (not config.jsonc). Activation
+    // creates nothing here.
     const { existsSync, readFileSync } = require("node:fs") as typeof import("node:fs");
     expect(existsSync(join(dir, "config.json"))).toBe(true);
     expect(existsSync(join(dir, "config.jsonc"))).toBe(false);

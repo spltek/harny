@@ -288,8 +288,11 @@ export class HarnyFileConfigProvider implements PartialConfigProvider, ProviderC
       if (!base) return false;
       const jsonPath = join(base, "config.json");
       const jsoncPath = join(base, "config.jsonc");
-      // Fresh install (no file yet): create config.json. Otherwise keep the
-      // extension the user already uses (json vs jsonc).
+      // This is a WRITE path — nothing here runs at startup. On a fresh install the first
+      // SAVE creates config.json; otherwise keep the extension the user already uses
+      // (json vs jsonc).
+      // (Phrased this way on purpose: "fresh install: create config.json" reads as an
+      // activation behaviour, and it is not one — see the Creation note in home.ts.)
       const jsonExists = this.fs.exists(jsonPath);
       const jsoncExists = this.fs.exists(jsoncPath);
       const path = jsonExists ? jsonPath : jsoncExists ? jsoncPath : jsonPath;
