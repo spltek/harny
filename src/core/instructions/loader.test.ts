@@ -1,9 +1,16 @@
 import { describe, expect, it } from "vitest";
+import type { FileSystem } from "../tools/file-system";
 import { defaultInstructionRoots } from "./roots";
-import { INSTRUCTIONS_MAX_BYTES, instructionStamp, readInstruction } from "./loader";
+import {
+  INSTRUCTIONS_MAX_BYTES,
+  instructionIssue,
+  instructionStamp,
+  readInstruction,
+  resolveInstructionFile,
+} from "./loader";
 import { formatInstructionsSection } from "./section";
 import type { InstructionsSnapshot } from "./registry";
-import { memFs } from "./test-support";
+import { ignoreCase, memFs } from "./test-support";
 
 const HOME = "/home/u";
 const REPO = "/repo";
@@ -148,5 +155,91 @@ describe("formatInstructionsSection", () => {
     expect(text).toContain("- pkg/a/AGENTS.md (12 bytes)");
     expect(text).toContain("call Read on it BEFORE you touch anything there");
     expect(text).toContain("3 more");
+  });
+});
+
+describe("resolveInstructionFile — the NAME is a listing, never a lookup", () => {
+  it("finds the file spelled exactly right, whatever the volume", () => {
+    const fs = memFs();
+    fs.writeText("/repo/AGENTS.md", "use tabs");
+    expect(resolveInstructionFile(fs, "/repo", "AGENTS.md")).toEqual({ kind: "exact", path: "/repo/AGENTS.md" });
+    expect(resolveInstructionFile(ignoreCase(memFs()), "/repo", "AGENTS.md")).toEqual({ kind: "absent" });
+  });
+
+  it("on a volume that IGNORES CASE, `agents.md` is a MISMATCH — even though the lookup says it exists", () => {
+    // The whole decision in one test. `exists` answers YES for a name the volume folds, which is why
+    // a lookup can never decide the name: the same commit would carry rules on a Mac and none on a
+    // Linux CI, with nothing in either prompt saying so.
+    const fs = ignoreCase(memFs());
+    fs.writeText("/repo/agents.md", "use tabs");
+    expect(fs.exists("/repo/AGENTS.md")).toBe(true);
+    expect(resolveInstructionFile(fs, "/repo", "AGENTS.md")).toEqual({ kind: "mismatch", path: "/repo/agents.md" });
+  });
+
+  it("is ABSENT when no spelling of the name is there", () => {
+    expect(resolveInstructionFile(memFs(), "/repo", "AGENTS.md")).toEqual({ kind: "absent" });
+  });
+
+  it("two near-misses resolve to ONE name, alphabetically, whatever the readdir order", () => {
+    // A case-SENSITIVE volume can hold both spellings. Reporting whichever came first in readdir
+    // order would make the warning (and its dedupe key) flicker between the two.
+    const fs = memFs();
+    fs.writeText("/repo/agents.md", "lower");
+    fs.writeText("/repo/Agents.md", "upper");
+    expect(resolveInstructionFile(fs, "/repo", "AGENTS.md")).toEqual({ kind: "mismatch", path: "/repo/Agents.md" });
+  });
+
+  it("an UNLISTABLE directory falls back to the path check: `chmod 111` still lets the file be read", () => {
+    const fs = memFs();
+    fs.writeText("/repo/AGENTS.md", "use tabs");
+    const unlistable: FileSystem = {
+      ...fs,
+      list: () => {
+        throw new Error("EACCES");
+      },
+    };
+    expect(resolveInstructionFile(unlistable, "/repo", "AGENTS.md")).toEqual({
+      kind: "exact",
+      path: "/repo/AGENTS.md",
+    });
+    // Nothing there, and still no crash: the fallback answers the same "absent" the listing would.
+    expect(resolveInstructionFile(unlistable, "/empty", "AGENTS.md")).toEqual({ kind: "absent" });
+  });
+});
+
+describe("instructionIssue — every refusal carries the same once-per-version key", () => {
+  it("names the file, the scope, the reason, the size and the limit", () => {
+    const fs = memFs();
+    fs.writeText("/repo/agents.md", "use tabs");
+    expect(instructionIssue(fs, "/repo/agents.md", "project", "case-mismatch", 10)).toEqual({
+      path: "/repo/agents.md",
+      scope: "project",
+      reason: "case-mismatch",
+      size: 8,
+      limit: 10,
+      key: "/repo/agents.md:8:1000",
+    });
+  });
+
+  it("is UNDEFINED for a file that is gone: a deletion between listing and stat is not a problem", () => {
+    expect(instructionIssue(memFs(), "/repo/agents.md", "project", "case-mismatch")).toBeUndefined();
+  });
+});
+
+describe("resolveInstructionFile — only a NEAR-MISS is a mismatch", () => {
+  it("a directory full of OTHER files is ABSENT: a wrong name is the one that folds to the right one", () => {
+    // Without this, "the first entry of the directory" would report `README.md` as a case mismatch
+    // and refuse a repo that simply has no AGENTS.md.
+    const fs = memFs();
+    fs.writeText("/repo/README.md", "# readme");
+    fs.writeText("/repo/AGENTS.md.bak", "old rules");
+    fs.mkdirRecursive("/repo/AGENTS.md.d");
+    expect(resolveInstructionFile(fs, "/repo", "AGENTS.md")).toEqual({ kind: "absent" });
+  });
+
+  it("never mistakes a DIFFERENT extension for the near-miss", () => {
+    const fs = memFs();
+    fs.writeText("/repo/AGENTS.mdx", "# x");
+    expect(resolveInstructionFile(fs, "/repo", "AGENTS.md")).toEqual({ kind: "absent" });
   });
 });

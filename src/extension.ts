@@ -2,7 +2,7 @@ import { window, workspace, commands } from "vscode";
 import type { ExtensionContext } from "vscode";
 import { appendFileSync, chmodSync, mkdirSync, watch, existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { Agent } from "./core/agent/agent";
 import { imageFileFacts, imageFilePixels } from "./core/agent/tool-images";
 import { resolveLoopGuardOptions } from "./core/agent/loop-guard";
@@ -181,7 +181,9 @@ export async function activate(context: ExtensionContext) {
       const why =
         issue.reason === "too-large"
           ? `it is ${Math.round(issue.size / 1024)} KB, over the ${Math.round(issue.limit / 1024)} KB limit`
-          : "it cannot be read";
+          : issue.reason === "case-mismatch"
+            ? `the file is named "${basename(issue.path)}" and this filesystem ignores case, but the name must be exactly "AGENTS.md"`
+            : "it cannot be read";
       void window.showWarningMessage(`Harny ignored ${issue.path}: ${why}. Nothing from it was added to the prompt.`);
     }
     return formatInstructionsSection(snapshot);

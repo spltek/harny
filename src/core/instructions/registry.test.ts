@@ -3,7 +3,7 @@ import type { FileSystem } from "../tools/file-system";
 import type { InstructionRoot } from "./roots";
 import { InstructionsRegistry } from "./registry";
 import { formatInstructionsSection } from "./section";
-import { memFs } from "./test-support";
+import { ignoreCase, memFs } from "./test-support";
 
 const USER_FILE = "/home/u/.harny/AGENTS.md";
 const REPO_FILE = "/repo/AGENTS.md";
@@ -145,5 +145,77 @@ describe("InstructionsRegistry nested catalog", () => {
     expect(reg.snapshot().nested).toHaveLength(3); // still cached
     now = 1500;
     expect(reg.snapshot().nested).toHaveLength(4); // TTL expired
+  });
+});
+
+describe("InstructionsRegistry — the file NAME is part of the contract", () => {
+  const NEAR = "/repo/agents.md";
+
+  it("a repo whose rules file is `agents.md` feeds NOTHING to the prompt, and says so", () => {
+    // On APFS (as macOS ships it) and NTFS the lookup finds it, on Linux it does not: the listing is
+    // what makes the verdict identical everywhere. Silence is the failure this pins — the reader
+    // would believe their rules are in the prompt.
+    const fs = ignoreCase(memFs());
+    fs.writeText(NEAR, "use tabs");
+    const snapshot = registry(fs, ROOTS).snapshot();
+
+    expect(snapshot.files).toEqual([]);
+    expect(snapshot.issues).toEqual([
+      expect.objectContaining({ reason: "case-mismatch", scope: "project", path: NEAR, size: 8 }),
+    ]);
+    // A refusal is not content: no heading, not one line about it in the system prompt.
+    expect(formatInstructionsSection(snapshot)).toBe("");
+  });
+
+  it("renaming it to AGENTS.md loads it on the NEXT turn: the mismatch is not cached", () => {
+    const fs = ignoreCase(memFs());
+    fs.writeText(NEAR, "use tabs");
+    const reg = registry(fs, ROOTS);
+    expect(reg.snapshot().files).toEqual([]);
+
+    fs.writeText(REPO_FILE, "use tabs");
+    fs.delete(NEAR);
+    const after = reg.snapshot();
+    expect(after.files.map((f) => f.text)).toEqual(["use tabs"]);
+    expect(after.issues).toEqual([]);
+  });
+
+  it("the warning repeats once per VERSION, not once per turn", () => {
+    // Same `path:size:mtime` contract as "too large": a file edited into a new size must warn again,
+    // an untouched file must not nag on every single turn.
+    const fs = ignoreCase(memFs());
+    fs.writeText(NEAR, "short");
+    const reg = registry(fs, ROOTS);
+    const key = () => reg.snapshot().issues[0]?.key;
+    expect(key()).toBe("/repo/agents.md:5:1000");
+    expect(key()).toBe("/repo/agents.md:5:1000");
+    fs.writeText(NEAR, "longer");
+    expect(key()).toBe("/repo/agents.md:6:1001");
+  });
+
+  it("a near-miss in the USER directory is refused too, and the repo file still loads", () => {
+    // The user-level root is a directory of its own (`~/.harny`): one mismatch must not take the
+    // other root down with it.
+    const fs = ignoreCase(memFs());
+    fs.writeText("/home/u/.harny/agents.md", "be brief");
+    fs.writeText(REPO_FILE, "use tabs");
+    const snapshot = registry(fs, ROOTS).snapshot();
+    expect(snapshot.files.map((f) => [f.scope, f.text])).toEqual([["project", "use tabs"]]);
+    expect(snapshot.issues).toEqual([
+      expect.objectContaining({ reason: "case-mismatch", scope: "user", path: "/home/u/.harny/agents.md" }),
+    ]);
+  });
+});
+
+describe("InstructionsRegistry — the near-miss race", () => {
+  it("a near-miss that VANISHES between the listing and the stat is absent, not an empty issue", () => {
+    // readdir said `agents.md`, then a save-with-rename swapped it away: there is nothing left to
+    // report (and nothing to point the reader at), so the snapshot must stay clean rather than
+    // carry an issue with no file.
+    const fs = memFs();
+    const ghost: FileSystem = { ...fs, list: (dir: string) => (dir === "/repo" ? ["agents.md"] : fs.list(dir)) };
+    const snapshot = registry(ghost, ROOTS).snapshot();
+    expect(snapshot.issues).toEqual([]);
+    expect(snapshot.files).toEqual([]);
   });
 });

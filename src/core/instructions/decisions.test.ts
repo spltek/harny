@@ -148,7 +148,8 @@ describe("InstructionsRegistry — the caching and walking decisions (found by m
     fs.writeText("/repo/late/AGENTS.md", "app rules");
     now = 4000; // 2000 ms after the walk that cached nothing: still inside the TTL
     expect(registry.snapshot().nested).toEqual([]);
-    expect(walks.count).toBe(afterFirst);
+    // One listing per ROOT, to verify the file NAME (and no walk): a walk would list `late/` too.
+    expect(walks.count - afterFirst).toBe(ROOTS.length);
 
     now = 5000; // 3000 ms after: the TTL is over, the new file MUST show up
     expect(registry.snapshot().nested.map((n) => n.rel)).toEqual(["late/AGENTS.md"]);
@@ -219,7 +220,12 @@ describe("InstructionsRegistry — the caching and walking decisions (found by m
     fs.writeText("/repo/b/AGENTS.md", "b");
     fs.writeText("/repo/c/AGENTS.md", "c");
 
-    const tight = new InstructionsRegistry(fs, () => ROOTS, { now: () => 0, maxBytes: 5, maxNested: 1, maxScan: 1 }).snapshot();
+    const tight = new InstructionsRegistry(fs, () => ROOTS, {
+      now: () => 0,
+      maxBytes: 5,
+      maxNested: 1,
+      maxScan: 1,
+    }).snapshot();
     // 8 bytes > maxBytes 5: refused, and the reason travels.
     expect(tight.files).toEqual([]);
     expect(tight.issues).toEqual([expect.objectContaining({ reason: "too-large", path: REPO_FILE })]);
@@ -265,11 +271,11 @@ describe("InstructionsRegistry — the caching and walking decisions (found by m
     // workspace is exactly what Workspace Trust exists to prevent.
     const fs = memFs();
     fs.writeText(USER_FILE, "be brief");
-    const walks = { count: 0 };
+    const listed: string[] = [];
     const counted: FileSystem = {
       ...fs,
       list: (dir: string) => {
-        walks.count += 1;
+        listed.push(dir);
         return fs.list(dir);
       },
     };
@@ -280,7 +286,9 @@ describe("InstructionsRegistry — the caching and walking decisions (found by m
       nested: [],
       hidden: 0,
     });
-    expect(walks.count).toBe(0);
+    // Exactly ONE directory is listed, and it is the user's own: the name has to be verified by a
+    // listing (case), but the untrusted workspace is never traversed.
+    expect(listed).toEqual(["/home/u/.harny"]);
   });
 
   it("a walker that throws costs the catalog, never the root files", () => {

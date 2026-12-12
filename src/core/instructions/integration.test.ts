@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -82,5 +82,86 @@ describe("InstructionsRegistry on a real tree", () => {
     expect(snapshot.files.map((f) => f.scope)).toEqual(["project"]);
     expect(snapshot.issues).toEqual([]);
     expect(snapshot.files[0]!.text.length).toBeGreaterThan(0);
+  });
+});
+
+/**
+ * The NAME of the file, decided by the volume this test actually runs on.
+ *
+ * The memfs can be TOLD to ignore case; only a real disk can prove the code does not care which
+ * kind it is. So the verdict below is frozen and the volume's own answer is what moves: on APFS (as
+ * macOS ships it) `exists("AGENTS.md")` is TRUE for a file called `agents.md`, on a Linux runner it
+ * is false — and the rules still load, or still do not, in exactly the same way on both.
+ */
+describe("the instruction file name on a real volume", () => {
+  let root = "";
+  const fs = nodeFileSystem;
+  const write = (rel: string, text: string): void => {
+    const path = join(root, rel);
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, text, "utf-8");
+  };
+  /** Does THIS volume tell `NOTES.MD` from `notes.md`? It decides only what the assertions expect. */
+  const caseSensitive = (dir: string): boolean => {
+    const probe = join(dir, "case-probe.md");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(probe, "x");
+    try {
+      return !existsSync(join(dir, "CASE-PROBE.MD"));
+    } finally {
+      rmSync(probe, { force: true });
+    }
+  };
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "harny-instructions-case-"));
+  });
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("`agents.md` feeds NOTHING to the prompt on any volume, and says so", () => {
+    const home = join(root, "home");
+    const repo = join(root, "repo");
+    write("repo/agents.md", "project: use tabs\n");
+
+    const registry = new InstructionsRegistry(fs, () => defaultInstructionRoots(repo, home));
+    const snapshot = registry.snapshot();
+
+    expect(snapshot.files).toEqual([]);
+    expect(formatInstructionsSection(snapshot)).toBe("");
+    expect(snapshot.issues).toMatchObject([
+      { reason: "case-mismatch", scope: "project", path: join(repo, "agents.md"), size: 18 },
+    ]);
+    // The asymmetry itself, pinned: the LOOKUP's answer is the volume's business…
+    expect(fs.exists(join(repo, "AGENTS.md"))).toBe(!caseSensitive(repo));
+    // …and the verdict is not.
+  });
+
+  it("renaming it to the exact name loads it on the NEXT turn (real stats, real cache)", () => {
+    const home = join(root, "home");
+    const repo = join(root, "repo");
+    write("repo/agents.md", "project: use tabs\n");
+    const registry = new InstructionsRegistry(fs, () => defaultInstructionRoots(repo, home));
+    expect(formatInstructionsSection(registry.snapshot())).toBe("");
+
+    renameSync(join(repo, "agents.md"), join(repo, "AGENTS.md"));
+    const after = registry.snapshot();
+    expect(after.files.map((f) => f.text)).toEqual(["project: use tabs"]);
+    expect(after.issues).toEqual([]);
+    expect(formatInstructionsSection(after)).toContain("use tabs");
+  });
+
+  it("a SYMLINKED AGENTS.md still loads: the entry name is what counts, not where it points", () => {
+    // The reason `realpath` was rejected as the arbiter: it resolves the link, so this perfectly
+    // ordinary setup would have been reported as a case mismatch and dropped.
+    const home = join(root, "home");
+    const repo = join(root, "repo");
+    write("repo/shared/rules.md", "project: use spaces\n");
+    symlinkSync(join("shared", "rules.md"), join(repo, "AGENTS.md"));
+
+    const snapshot = new InstructionsRegistry(fs, () => defaultInstructionRoots(repo, home)).snapshot();
+    expect(snapshot.files.map((f) => [f.scope, f.text])).toEqual([["project", "project: use spaces"]]);
+    expect(snapshot.issues).toEqual([]);
   });
 });

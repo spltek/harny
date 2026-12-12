@@ -3,8 +3,10 @@ import type { FileSystem } from "../tools/file-system";
 import { walkFiles, DEFAULT_SKIP_DIRS } from "../tools/walk";
 import {
   INSTRUCTIONS_MAX_BYTES,
+  instructionIssue,
   instructionStamp,
   readInstruction,
+  resolveInstructionFile,
   type InstructionIssue,
   type LoadedInstruction,
   type LoadResult,
@@ -91,7 +93,7 @@ export class InstructionsRegistry {
     this.now = options.now ?? Date.now;
   }
 
-  /** Everything the prompt needs for ONE turn. Cheap: two stats per root, no walk if cached. */
+  /** Everything the prompt needs for ONE turn. Cheap: one directory listing and two stats per root. */
   snapshot(): InstructionsSnapshot {
     const files: LoadedInstruction[] = [];
     const issues: InstructionIssue[] = [];
@@ -116,16 +118,30 @@ export class InstructionsRegistry {
   }
 
   private load(root: InstructionRoot): LoadResult {
+    // WHICH file is decided by a LISTING, not by a lookup on the constructed path: on a volume that
+    // ignores case (APFS, NTFS) the lookup says yes to `agents.md`, and the same repo would then
+    // carry rules on a Mac and none on Linux. `resolveInstructionFile` is also what lets the
+    // near-miss below be REPORTED instead of vanishing.
+    const found = resolveInstructionFile(this.fs, dirname(root.path), INSTRUCTIONS_FILE);
+    if (found.kind === "absent") {
+      // DROP the entry, do not just skip it: a stale one serves the OLD body when the same file comes
+      // back with the same size+mtime (a `git checkout`, a revert).
+      this.cache.delete(root.path);
+      return { kind: "absent" };
+    }
+    if (found.kind === "mismatch") {
+      const issue = instructionIssue(this.fs, found.path, root.scope, "case-mismatch", this.maxBytes);
+      return issue === undefined ? { kind: "absent" } : { kind: "issue", issue };
+    }
     // ONE lookup decides everything. A vanished file has no stamp, so it cannot match a cached entry
-    // (stamps are strings) and cannot be served stale; and a file that comes BACK with the same
-    // size+mtime as before its deletion cannot match either, because the absence overwrote the
-    // entry. Change, disappearance and resurrection are the same comparison — no separate branch
-    // for "absent", which is also why there is no `cache.delete` to forget.
-    const stamp = instructionStamp(this.fs, root.path);
-    const hit = this.cache.get(root.path);
+    // (stamps are strings) and the entry was already dropped when the listing came back empty;
+    // a file that comes BACK with the same size+mtime as before its deletion therefore cannot be
+    // served stale. Change, disappearance and resurrection are the same comparison.
+    const stamp = instructionStamp(this.fs, found.path);
+    const hit = this.cache.get(found.path);
     if (hit !== undefined && hit.stamp === stamp) return hit.result;
-    const result = readInstruction(this.fs, root.path, root.scope, this.maxBytes);
-    this.cache.set(root.path, { stamp, result });
+    const result = readInstruction(this.fs, found.path, root.scope, this.maxBytes);
+    this.cache.set(found.path, { stamp, result });
     return result;
   }
 
