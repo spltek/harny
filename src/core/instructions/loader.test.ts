@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { FileSystem } from "../tools/file-system";
 import { defaultInstructionRoots } from "./roots";
 import {
@@ -11,6 +11,21 @@ import {
 import { formatInstructionsSection } from "./section";
 import type { InstructionsSnapshot } from "./registry";
 import { ignoreCase, memFs } from "./test-support";
+
+/**
+ * `node:path` is POSIX in this file's module graph, on EVERY operating system.
+ *
+ * The store these tests drive is a POSIX-shaped fake (`/repo/AGENTS.md`), while the module under
+ * test builds every path with the host's `join` — so on Windows the two disagreed: `join` produced
+ * `\repo\AGENTS.md`, the fake found nothing, and the assertions compared `/` literals with `\`
+ * paths. Green on macOS and Ubuntu, red on the one runner that could see it. Pinning the dialect
+ * here makes the literals honest everywhere; the WINDOWS shape is not left to whichever machine
+ * happens to run the suite — `win32.test.ts` mocks `path.win32` and pins it on all three.
+ */
+vi.mock("node:path", async () => {
+  const actual = await vi.importActual<typeof import("node:path")>("node:path");
+  return { ...actual.posix, default: actual.posix };
+});
 
 const HOME = "/home/u";
 const REPO = "/repo";

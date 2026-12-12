@@ -1,10 +1,20 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { FileSystem } from "../tools/file-system";
 import { instructionStamp, readInstruction } from "./loader";
 import { InstructionsRegistry } from "./registry";
 import type { InstructionRoot } from "./roots";
 import { formatInstructionsSection } from "./section";
 import { memFs } from "./test-support";
+
+/**
+ * `node:path` is POSIX in this file's module graph, on EVERY operating system — see the same mock
+ * and the full reasoning in `loader.test.ts`. The fake store is keyed `/repo/...`, and on Windows
+ * the host's `join` hands out `\repo\...`; `win32.test.ts` pins that shape separately.
+ */
+vi.mock("node:path", async () => {
+  const actual = await vi.importActual<typeof import("node:path")>("node:path");
+  return { ...actual.posix, default: actual.posix };
+});
 
 /**
  * The mutants that survived the first `npm run mutate:instructions`, one describe per file.

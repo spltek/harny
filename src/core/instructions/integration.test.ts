@@ -158,7 +158,10 @@ describe("the instruction file name on a real volume", () => {
     const home = join(root, "home");
     const repo = join(root, "repo");
     write("repo/shared/rules.md", "project: use spaces\n");
-    symlinkSync(join("shared", "rules.md"), join(repo, "AGENTS.md"));
+    // An ABSOLUTE target with an explicit `"file"` type: on Windows the type is not optional (a
+    // relative target is stat'ed against the process's cwd, not the link's), and the privilege to
+    // create one is the runner's business, not this test's.
+    symlinkSync(join(repo, "shared", "rules.md"), join(repo, "AGENTS.md"), "file");
 
     const snapshot = new InstructionsRegistry(fs, () => defaultInstructionRoots(repo, home)).snapshot();
     expect(snapshot.files.map((f) => [f.scope, f.text])).toEqual([["project", "project: use spaces"]]);
