@@ -36,6 +36,8 @@ import {
 import { toolDefinitionsForMode } from "./core/tools/mode-policy";
 import { mcpPrefix, type ToolScope } from "./core/tools/tool-scope";
 import { SkillRegistry, defaultSkillRoots } from "./core/skills";
+import { InstructionsRegistry, defaultInstructionRoots, formatInstructionsSection } from "./core/instructions";
+import type { InstructionRoot } from "./core/instructions";
 import { McpManager } from "./core/mcp";
 import { ChatViewProvider } from "./chat/chat-view";
 import { SessionRegistry } from "./chat/session-registry";
@@ -160,6 +162,30 @@ export async function activate(context: ExtensionContext) {
   // enough; nothing has to be reloaded.
   const skillRoots = (): string[] => defaultSkillRoots(workspaceTrusted() ? cwd() : undefined, homedir());
   const skills = new SkillRegistry(nodeFileSystem, skillRoots);
+  // AGENTS.md: the user's `~/.harny/AGENTS.md` plus the repo's, injected at the END of the system
+  // prompt (see DefaultSystemPromptBuilder.instructions). The project file is workSPACE content,
+  // so in Restricted Mode only the user-level one is read — the same verdict as skills. A file
+  // that is missing, empty or whitespace-only contributes NOTHING: no heading, not one line.
+  const instructionRoots = (): InstructionRoot[] =>
+    defaultInstructionRoots(workspaceTrusted() ? cwd() : undefined, homedir());
+  const instructions = new InstructionsRegistry(nodeFileSystem, instructionRoots);
+  // A file that EXISTS and was refused (too large, unreadable) is the one case that must make
+  // noise, because the prompt stays silent either way and the model would just miss the rules.
+  // Deduped by `path:size:mtime`: once per VERSION of the file, not once per turn.
+  const announcedInstructionIssues = new Set<string>();
+  const instructionsSection = (): string => {
+    const snapshot = instructions.snapshot();
+    for (const issue of snapshot.issues) {
+      if (announcedInstructionIssues.has(issue.key)) continue;
+      announcedInstructionIssues.add(issue.key);
+      const why =
+        issue.reason === "too-large"
+          ? `it is ${Math.round(issue.size / 1024)} KB, over the ${Math.round(issue.limit / 1024)} KB limit`
+          : "it cannot be read";
+      void window.showWarningMessage(`Harny ignored ${issue.path}: ${why}. Nothing from it was added to the prompt.`);
+    }
+    return formatInstructionsSection(snapshot);
+  };
   const tools = new ToolRegistry(
     createDefaultTools({
       fs: nodeFileSystem,
@@ -195,6 +221,7 @@ export async function activate(context: ExtensionContext) {
     (mode) => toolDefinitionsForMode(tools.getAll(), mode),
     cwd,
     () => skills.list(),
+    instructionsSection,
   );
   // The summary's output budget is DERIVED per call (a share of the span it replaces,
   // capped by the session's DECLARED output) and travels with it as `maxReplyTokens`:
@@ -327,6 +354,10 @@ export async function activate(context: ExtensionContext) {
       // The SAME skills catalog as the orchestrator: a sub-agent activates a skill on
       // its own when the task matches one (progressive disclosure).
       skills: () => skills.list(),
+      // …and the SAME instruction files: a sub-agent works inside the repo, so the repo's rules
+      // (and the user's) apply to it too. Here they are not a copy of the orchestrator's text but
+      // a second, independent read — a sub-agent spawned later sees the file as it is NOW.
+      instructions: instructionsSection,
       // A sub-agent inherits the session's scope: a tool switched off must be off for the work it
       // delegates too, or the restriction is cosmetic.
       toolScope: () => toolScopeFor(sessionId),

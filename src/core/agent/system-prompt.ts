@@ -33,6 +33,13 @@ export class DefaultSystemPromptBuilder implements SystemPromptBuilder {
     private cwd: () => string,
     /** Installed Agent Skills (catalog only; bodies load on activation). */
     private skills: () => readonly SkillMeta[] = () => [],
+    /**
+     * The `## Project instructions (AGENTS.md)` section, built from the user's and the repo's
+     * instruction files (see core/instructions). LAST in the prompt, and the empty string when
+     * there is no file to read: the default here IS the pre-feature prompt, byte for byte —
+     * which is what makes "no file, no change" a property of the code and not a promise.
+     */
+    private instructions: () => string = () => "",
   ) {}
 
   build(mode: ChatMode = "analyze", effective?: readonly ToolDefinition[]): string {
@@ -146,7 +153,7 @@ Guidelines:
 - Use Grep/Glob to search and explore the codebase.
 - Use ReadLints only on files you've edited or are about to edit.
 - When broadly exploring the codebase, prefer Grep and Glob over Shell find/grep.
-- Never repeat the same tool call with identical arguments: if it failed or returned nothing, change approach (Glob/Grep/Read or different arguments) instead of retrying it.${delegateRules}${analyzeRules}${skillsSection}`;
+- Never repeat the same tool call with identical arguments: if it failed or returned nothing, change approach (Glob/Grep/Read or different arguments) instead of retrying it.${delegateRules}${analyzeRules}${skillsSection}${this.instructions()}`;
   }
 
   private summarize(description: string): string {
@@ -180,6 +187,9 @@ export class SubAgentSystemPromptBuilder implements SystemPromptBuilder {
      * orchestrator, so it can activate a skill on its own (progressive disclosure).
      * Absent/empty = no `## Skills` section, exactly like the orchestrator without skills. */
     private skills: () => readonly SkillMeta[] = () => [],
+    /** Same `## Project instructions` section as the orchestrator: a sub-agent works INSIDE the
+     *  repo, so the rules of the repo apply to it too. Absent = no section (pre-feature prompt). */
+    private instructions: () => string = () => "",
   ) {}
 
   build(mode: ChatMode = "analyze", effective?: readonly ToolDefinition[]): string {
@@ -224,7 +234,7 @@ Rules:
 - Use tools for real; never just announce an action. Prefer Read/Grep/Glob to inspect before editing.
 
 You have access to these tools:
-${toolList}${skillsSection}`;
+${toolList}${skillsSection}${this.instructions()}`;
   }
 
   private summarize(description: string): string {

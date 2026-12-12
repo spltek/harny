@@ -48,6 +48,10 @@ export interface SubAgentRunnerDeps {
    * orchestrator can still point it at a specific skill in the Delegate goal/context.
    * Absent = an empty catalog (no `## Skills` section, the pre-feature behaviour). */
   skills?: () => readonly SkillMeta[];
+  /** Instruction files (`AGENTS.md`): the SAME section the orchestrator gets, so a sub-agent obeys
+   *  the repo's rules — and reads them FRESH, as they are when it starts. Absent = no section
+   *  (the pre-feature prompt, byte for byte). */
+  instructions?: () => string;
   /** Optional turn budget per sub-agent (undefined = UNBOUNDED, like the
    * orchestrator: the loop guard + Stop are the safeguards). */
   maxTurns?: number;
@@ -173,6 +177,7 @@ export class SubAgentRunner {
       this.deps.cwd,
       { role: spec.role, access: spec.access, resources: spec.resources, turnBudget: maxTurns },
       this.deps.skills,
+      this.deps.instructions,
     );
 
     // Preview changes this sub-agent prepares (Analyze only): forwarded to the

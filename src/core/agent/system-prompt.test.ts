@@ -328,3 +328,55 @@ describe("SubAgentSystemPromptBuilder", () => {
     expect(without).not.toContain("## Skills");
   });
 });
+
+describe("## Project instructions (AGENTS.md)", () => {
+  const section =
+    '\n\n## Project instructions (AGENTS.md)\n\n<file scope="project" path="/w/AGENTS.md" bytes="9">\nuse tabs\n</file>';
+
+  it("changes NOTHING when no file was loaded (byte for byte the pre-feature prompt)", () => {
+    const absent = new DefaultSystemPromptBuilder(
+      (mode) => toolDefinitionsForMode(tools(), mode),
+      () => "/w",
+      () => [],
+    ).build("agent");
+    const empty = new DefaultSystemPromptBuilder(
+      (mode) => toolDefinitionsForMode(tools(), mode),
+      () => "/w",
+      () => [],
+      () => "",
+    ).build("agent");
+    expect(absent).toBe(empty);
+    expect(absent).not.toContain("Project instructions");
+  });
+
+  it("lands LAST, after the tools and the skills: it is reference material, not a request", () => {
+    const prompt = new DefaultSystemPromptBuilder(
+      (mode) => toolDefinitionsForMode(tools(), mode),
+      () => "/w",
+      () => [],
+      () => section,
+    ).build("agent");
+    expect(prompt.endsWith("</file>")).toBe(true);
+    expect(prompt).toContain("use tabs");
+    expect(prompt.indexOf("## Project instructions")).toBeGreaterThan(prompt.indexOf("You have access to these tools"));
+  });
+
+  it("reaches the SUB-AGENT too, at the end of its own prompt", () => {
+    const withSection = new SubAgentSystemPromptBuilder(
+      (m) => toolDefinitionsForMode(tools(), m),
+      () => "/w",
+      { access: "read", resources: [] },
+      () => [],
+      () => section,
+    ).build("analyze");
+    expect(withSection.endsWith("</file>")).toBe(true);
+    // No thunk -> no section: a sub-agent spawned with nothing to read is unchanged.
+    const without = new SubAgentSystemPromptBuilder(
+      (m) => toolDefinitionsForMode(tools(), m),
+      () => "/w",
+      { access: "read", resources: [] },
+      () => [],
+    ).build("analyze");
+    expect(without).not.toContain("Project instructions");
+  });
+});

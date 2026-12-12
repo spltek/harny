@@ -205,4 +205,20 @@ describe("walkFiles + .gitignore", () => {
     const fs = memFs({ "/w/.gitignore": "*.log\n", "/w/a.log": "", "/w/a.ts": "" });
     expect(paths(walkFiles(fs, "/w", { respectGitignore: false }))).toContain("/w/a.log");
   });
+
+  it("alwaysSkipDirs skips a vendored tree even when an ignore file governs the branch", () => {
+    // The fallback list is NOT applied here (a .gitignore exists), which is the point: a repo that
+    // never mentions node_modules still gets it skipped when the caller asks for that.
+    const fs = memFs({
+      "/w/.gitignore": "*.log\n",
+      "/w/node_modules/dep/AGENTS.md": "",
+      "/w/src/AGENTS.md": "",
+      "/w/src/a.ts": "",
+    });
+    const found = paths(walkFiles(fs, "/w", { alwaysSkipDirs: new Set(["node_modules"]) }));
+    expect(found).toContain("/w/src/AGENTS.md");
+    expect(found.some((f) => f.includes("node_modules"))).toBe(false);
+    // Off by default: the general walk keeps trusting the ignore files.
+    expect(paths(walkFiles(fs, "/w")).some((f) => f.includes("node_modules"))).toBe(true);
+  });
 });

@@ -1059,6 +1059,24 @@
           "count": 1
         }
       ]
+    },
+    "instructions": {
+      "measured": "2026-12-12",
+      "mutants": 193,
+      "survivors": [
+        {
+          "file": "src/core/instructions/loader.ts",
+          "mutator": "BlockStatement",
+          "replacement": "{}",
+          "count": 1
+        },
+        {
+          "file": "src/core/instructions/registry.ts",
+          "mutator": "ArrayDeclaration",
+          "replacement": "[\"Stryker was here\"]",
+          "count": 1
+        }
+      ]
     }
   }
 }

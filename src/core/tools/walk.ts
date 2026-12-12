@@ -9,7 +9,7 @@ import type { FileSystem } from "./file-system";
  * AUTHORITATIVE (like ripgrep), so a project that tracks `dist/` is not
  * over-skipped.
  */
-const DEFAULT_SKIP_DIRS: ReadonlySet<string> = new Set([
+export const DEFAULT_SKIP_DIRS: ReadonlySet<string> = new Set([
   ".git",
   "node_modules",
   "dist",
@@ -37,6 +37,13 @@ interface WalkOptions {
   skipHidden?: boolean;
   /** Directory names to skip when no ignore file governs the tree. Default {@link DEFAULT_SKIP_DIRS}. */
   skipDirs?: ReadonlySet<string>;
+  /**
+   * Directory names skipped ALWAYS — ignore file or not. Vendored trees are not the caller's tree:
+   * an `AGENTS.md` under `node_modules` is not a project rule, and a walk whose budget (`maxFiles`)
+   * is spent descending into one comes back with the REAL tree half-scanned. Off by default: a
+   * general walk keeps trusting the ignore files, which is the whole point of `skipDirs` being a
+   * fallback. */
+  alwaysSkipDirs?: ReadonlySet<string>;
   maxDepth?: number;
   /** Stop once this many files were collected (perf guard). */
   maxFiles?: number;
@@ -261,6 +268,7 @@ function isIgnored(abs: string, matchers: readonly Matcher[]): boolean {
 export function walkFiles(fs: FileSystem, root: string, opts: WalkOptions = {}): string[] {
   const skipHidden = opts.skipHidden ?? true;
   const skipDirs = opts.skipDirs ?? DEFAULT_SKIP_DIRS;
+  const alwaysSkip = opts.alwaysSkipDirs ?? new Set<string>();
   const respect = opts.respectGitignore ?? true;
   const maxDepth = opts.maxDepth ?? 12;
   const maxFiles = opts.maxFiles ?? Number.POSITIVE_INFINITY;
@@ -291,6 +299,7 @@ export function walkFiles(fs: FileSystem, root: string, opts: WalkOptions = {}):
       const abs = join(dir, name);
       if (respect && branch.length > 0 && isIgnored(abs, branch)) continue;
       if (fs.exists(abs) && fs.isDirectory(abs)) {
+        if (alwaysSkip.has(name)) continue;
         // Curated fallback ONLY when no ignore file governs this branch.
         if (branch.length === 0 && skipDirs.has(name)) continue;
         if (depth < maxDepth) stack.push({ dir: abs, depth: depth + 1, matchers: branch });
