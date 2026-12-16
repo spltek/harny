@@ -135,3 +135,4 @@ information in plain text, for tools that read text more reliably than they read
 - [Demo video: Harny builds its own website](https://youtu.be/DKJm4pCaEIs)
 - [Demo video: parallel analysis](https://youtu.be/9kIBUJJz9v0)
 - [Demo video: context compaction](https://youtu.be/GAhicfHRmxg)
+- [Demo video: FreeCAD phone pocket over MCP](https://youtu.be/YzYa2AeRFHc)
