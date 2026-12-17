@@ -226,12 +226,12 @@ Every numeric control below the model dropdown is a **slider with an exact value
 
 - **Context window** — the compaction ceiling. The slider scale follows the model's _real_ context window when the host reports it (or via the models.dev catalog). Lower it to compact earlier and keep responses sharp.
 - **Output tokens** — the `max_tokens` sent per request. Raise it for long edits and long answers.
-- **Thinking** — `Off` / `Low` / `Medium` / `High`, **generalized across providers**. Harny knows _how_ each provider exposes reasoning and speaks its dialect:
+- **Thinking** — `Off` / `Low` / `Medium` / `High` / `XHigh` / `Max`, **generalized across providers**. The level travels **verbatim**: a host that does not know a rung answers with its own error (Harny never downgrades a level you picked). Which rungs exist depends on the host — `xhigh` on gpt-5.1-codex-max/5.2+, Qwen4, Grok 4.5+, Gemini 4 Neon; `max` on Claude, Kimi K3, DeepSeek V4 (Think Max); Qwen4 has only low/high/xhigh (its platform maps `medium` to `high`). Harny knows _how_ each provider exposes reasoning and speaks its dialect:
 
 | `thinking`  | What Harny sends                                            | Typical                 |
 | ----------- | ----------------------------------------------------------- | ----------------------- |
 | `bool`      | `chat_template_kwargs.enable_thinking` + `reasoning_effort` | llama.cpp, Qwen3, Gemma |
-| `effort`    | `reasoning_effort: low/medium/high`                         | OpenAI                  |
+| `effort`    | `reasoning_effort: low/medium/high`, plus `xhigh`/`max` as-is | OpenAI, Qwen4, Claude  |
 | `reasoning` | `reasoning: { effort }` / `{ enabled: false }`              | OpenRouter              |
 | `type`      | `thinking: { type: "enabled" \| "disabled" }`               | Anthropic-style hosts   |
 | _(absent)_  | nothing — provider default                                  | Ollama, generic hosts   |
@@ -631,7 +631,7 @@ The accounting of what this costs — and what Harny does and does not guarantee
 | `harny.maxTokens`                | `16384`                  | Max tokens per response                                                                                                                                                        |
 | `harny.temperature`              | not set                  | Sampling temperature (omitted when unset; required by strict models)                                                                                                           |
 | `harny.thinkingMode`             | not set                  | How the reasoning phase is expressed (`bool`, `effort`, `type`, `reasoning`, `unspecified`) — the provider's `thinking` field and the per-session radio group override it      |
-| `harny.thinkingLevel`            | `medium`                 | Default thinking level (`off`/`low`/`medium`/`high`); per provider entry you can also set `thinkingLevel` — the radio group only unlocks for providers that declare `thinking` |
+| `harny.thinkingLevel`            | `medium`                 | Default thinking level (`off`/`low`/`medium`/`high`/`xhigh`/`max`); per provider entry you can also set `thinkingLevel` — the radio group only unlocks for providers that declare `thinking` |
 | `harny.autoOpen`                 | `false`                  | Open the chat panel on startup                                                                                                                                                 |
 | `harny.dbVacuumThresholdPercent` | `20`                     | Free-page percentage above which Harny **suggests** compacting the sessions database (VACUUM)                                                                                  |
 | `harny.dbVacuumMinFreeMB`        | `128`                    | Minimum **reclaimable** megabytes below which Harny never suggests compacting (`0` = no minimum)                                                                               |
@@ -643,12 +643,13 @@ The **Reasoning** select in the provider form (the `thinking` field) says how th
 | Reasoning in the form | what is sent                                                  | for which host                                                                                                               |
 | --------------------- | ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | `bool`                | `chat_template_kwargs.enable_thinking` + `reasoning_effort`   | llama.cpp / MLX with a Jinja template (Qwen3, Gemma)                                                                         |
-| `effort`              | top-level `reasoning_effort: low/medium/high`; `Off` omits it | OpenAI-style hosts — and the only option for reasoning-**mandatory** models (the gpt-5 family rejects `Off` with a 400)      |
+| `effort`              | top-level `reasoning_effort: low/medium/high`, plus `xhigh`/`max` sent verbatim; `Off` omits it | OpenAI-style hosts (incl. Qwen4) — and the only option for reasoning-**mandatory** models (the gpt-5 family rejects `Off` with a 400)      |
 | `reasoning`           | `reasoning: { effort }`, or `{ enabled: false }` for `Off`    | OpenRouter-native, and the _reliable_ way to disable models whose default is thinking-on (e.g. `deepseek/deepseek-v4-flash`) |
 | `type`                | `thinking: { type: "enabled" \| "disabled" }`                 | DeepSeek/Anthropic-style toggle: on/off, no tiers — the switch that actually works on opencode-go for DeepSeek/Qwen/Kimi     |
 | _unset_               | nothing                                                       | Harny sends nothing, the radio group stays disabled, the host default applies                                                |
 
 - The level always travels as the standard `reasoning_effort`; `enable_thinking` is only llama.cpp's on/off toggle. The legacy boolean `enableThinking` is still honored and maps to `bool` with a `medium`/`off` level.
+- **The level is never clamped.** `xhigh` and `max` are sent exactly as chosen (like `low`/`medium`/`high`); if the model does not accept that rung the host answers 400 and the error is shown as-is, so a provider is never silently downgraded to a cheaper effort. `type` mode has no tiers — there the level only decides on/off.
 - Reasoning is **passed back** on later turns so tool-call chains keep their chain of thought: `reasoning_content` (llama.cpp / DeepSeek / opencode-go) and the full `reasoning_details` blocks for OpenRouter, captured from the stream and replayed verbatim.
 - A provider entry also carries a **default level** (overridable per session) and an optional **`maxTokens`**, which acts as that provider's cap until the session's **Output tokens** control is set — that one then wins.
 

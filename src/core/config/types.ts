@@ -4,7 +4,10 @@ type ProviderName = "openai" | "openai-compatible" | "anthropic";
  * How the active provider/model exposes the reasoning/thinking phase.
  * - "bool":   llama.cpp-style `chat_template_kwargs.enable_thinking` (on/off)
  *             + the standard `reasoning_effort` level inside `chat_template_kwargs`
- * - "effort": OpenAI-style `reasoning_effort` (low/medium/high)
+ * - "effort": OpenAI-style `reasoning_effort`, the level sent VERBATIM: low/medium/high
+ *             everywhere, plus "xhigh" (gpt-5.1-codex-max, gpt-5.2+, Qwen4, Grok 4.5+,
+ *             Gemini 4 Neon) and "max" where the host knows it (Claude, Kimi K3,
+ *             DeepSeek V4 Think Max)
  * - "type":   DeepSeek/Anthropic-style `thinking: { type: "enabled" | "disabled" }`
  *             (used by OpenCode Go for DeepSeek/Qwen/Kimi models)
  * - "reasoning": OpenRouter-native `reasoning: { effort }` for levels and
@@ -15,11 +18,19 @@ type ProviderName = "openai" | "openai-compatible" | "anthropic";
  */
 export type ThinkingMode = "bool" | "effort" | "type" | "reasoning" | "unspecified";
 
-/** Per-session thinking level, generalized across providers. */
-export type ThinkingLevel = "off" | "low" | "medium" | "high";
+/**
+ * Per-session thinking level, generalized across providers. The ladder is SENT VERBATIM — a level
+ * a host does not know is its own 4xx, which is the contract: Harny never silently downgrades a
+ * rung the reader chose. The hosts disagree on the top: gpt-5.x stops at "xhigh", Claude, Kimi K3
+ * and DeepSeek V4 add "max", and Qwen4 has only low/high/xhigh (its platform maps medium→high).
+ */
+export type ThinkingLevel = "off" | "low" | "medium" | "high" | "xhigh" | "max";
+
+/** The ladder, weakest first — the order the radio group offers. */
+export const THINKING_LEVELS: readonly ThinkingLevel[] = ["off", "low", "medium", "high", "xhigh", "max"];
 
 export function isThinkingLevel(v: unknown): v is ThinkingLevel {
-  return v === "off" || v === "low" || v === "medium" || v === "high";
+  return typeof v === "string" && (THINKING_LEVELS as readonly string[]).includes(v);
 }
 
 export function isThinkingMode(v: unknown): v is ThinkingMode {

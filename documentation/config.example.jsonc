@@ -35,6 +35,9 @@
       "api": "openai-completions",
       "apiKey": "sk-...",
       "thinking": "type", // DeepSeek/Anthropic-style thinking: { type: "enabled" | "disabled" }
+      // level: off | low | medium | high | xhigh | max — sent VERBATIM, never clamped:
+      // xhigh (gpt-5.1-codex-max/5.2+, Qwen4, Grok 4.5+) and max (Claude, Kimi K3,
+      // DeepSeek V4 Think Max) are accepted only where the host knows them.
       "thinkingLevel": "high"
       // no "models": the list comes from the host
     },

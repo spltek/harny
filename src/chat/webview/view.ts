@@ -43,6 +43,9 @@ import { checkpointStart } from "../../core/history/conversation-validity";
 import { toolArgTarget } from "../../core/tools/tool-call-text";
 import { EMPTY_TOOL_SCOPE, normalizeToolScope, type ToolScope } from "../../core/tools/tool-scope";
 import { isToolName } from "../../core/tools/unknown-tool";
+// The ONE ladder of thinking levels the core validates: importing it (pure, dependency-free) is
+// what keeps a radio this panel offers from being a level the host would silently drop.
+import { isThinkingLevel } from "../../core/config/types";
 import type { SessionLiveProjection } from "../session-live-state";
 // The two shapes the HOST owns and this panel only reads: the per-turn metrics it persists
 // with every message, and the attachment metadata it stores beside the text. Imported, never
@@ -7089,7 +7092,7 @@ function renderThinkingSelect(c: ConfigState): void {
   const mode = c.thinkingMode;
   const enabled = mode === "bool" || mode === "effort" || mode === "type" || mode === "reasoning";
   thinkingCapable = enabled;
-  const level = c.thinkingLevel && ["off", "low", "medium", "high"].includes(c.thinkingLevel) ? c.thinkingLevel : "off";
+  const level = c.thinkingLevel && isThinkingLevel(c.thinkingLevel) ? c.thinkingLevel : "off";
   for (const r of thinkingRadios) {
     r.disabled = streamingActive || !enabled;
     r.checked = r.value === level;
@@ -7102,7 +7105,7 @@ for (const r of thinkingRadios) {
   r.addEventListener("change", () => {
     if (!r.checked || r.disabled) return;
     const level = r.value;
-    if (!["off", "low", "medium", "high"].includes(level)) return;
+    if (!isThinkingLevel(level)) return;
     vscode.postMessage({ type: "setThinkingLevel", level });
   });
 }

@@ -4048,7 +4048,7 @@ export class ChatViewProvider implements WebviewViewProvider {
     /** The window's root path, EVEN when it no longer exists (the UI names it). */
     workspaceFolder?: string;
     thinkingMode?: "bool" | "effort" | "type" | "reasoning" | "unspecified";
-    thinkingLevel?: "off" | "low" | "medium" | "high";
+    thinkingLevel?: ThinkingLevel;
     mode?: "analyze" | "agent";
     parallel?: boolean;
     /** The policies the run IN FLIGHT is enforcing (see Agent.runMode): read by the panel to

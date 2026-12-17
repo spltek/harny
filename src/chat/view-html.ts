@@ -362,6 +362,8 @@ ${VIEW_CSS}
             <label class="sampler-opt" data-tip="sampler.thinking.low"><input type="radio" name="thinking-level" id="thinking-low" value="low" />Low</label>
             <label class="sampler-opt" data-tip="sampler.thinking.medium"><input type="radio" name="thinking-level" id="thinking-medium" value="medium" />Medium</label>
             <label class="sampler-opt" data-tip="sampler.thinking.high"><input type="radio" name="thinking-level" id="thinking-high" value="high" />High</label>
+            <label class="sampler-opt" data-tip="sampler.thinking.xhigh"><input type="radio" name="thinking-level" id="thinking-xhigh" value="xhigh" />XHigh</label>
+            <label class="sampler-opt" data-tip="sampler.thinking.max"><input type="radio" name="thinking-level" id="thinking-max" value="max" />Max</label>
           </div>
         </div>
       </div>

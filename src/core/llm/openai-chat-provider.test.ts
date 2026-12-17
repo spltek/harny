@@ -431,6 +431,43 @@ describe("OpenAIChatProvider reasoning support", () => {
     expect(body.reasoning_effort).toBeUndefined();
   });
 
+  it("forwards xhigh and max verbatim, and never leaks a tier into type mode", async () => {
+    // The contract: the level the reader picked is the level the host is asked for. Where it does
+    // not exist the host answers 400 — Harny has no clamp and no silent downgrade.
+    const http = new FakeHttpClient();
+    for (let i = 0; i < 5; i++) http.respondWith(sseResponse("data: [DONE]"));
+
+    const xhigh = new OpenAIChatProvider({ ...config, thinkingMode: "effort", thinkingLevel: "xhigh" }, http, tools);
+    await collect(xhigh.stream([{ role: "user", content: "x" }]));
+    expect(JSON.parse(http.requests[0].body).reasoning_effort).toBe("xhigh");
+
+    const max = new OpenAIChatProvider({ ...config, thinkingMode: "effort", thinkingLevel: "max" }, http, tools);
+    await collect(max.stream([{ role: "user", content: "x" }]));
+    expect(JSON.parse(http.requests[1].body).reasoning_effort).toBe("max");
+
+    const openrouter = new OpenAIChatProvider(
+      { ...config, thinkingMode: "reasoning", thinkingLevel: "xhigh" },
+      http,
+      tools,
+    );
+    await collect(openrouter.stream([{ role: "user", content: "x" }]));
+    expect(JSON.parse(http.requests[2].body).reasoning).toEqual({ effort: "xhigh" });
+
+    const llama = new OpenAIChatProvider({ ...config, thinkingMode: "bool", thinkingLevel: "xhigh" }, http, tools);
+    await collect(llama.stream([{ role: "user", content: "x" }]));
+    expect(JSON.parse(http.requests[3].body).chat_template_kwargs).toEqual({
+      enable_thinking: true,
+      reasoning_effort: "xhigh",
+    });
+
+    // "type" has no tiers: the level only says on/off, and must NOT ride along as an effort.
+    const typed = new OpenAIChatProvider({ ...config, thinkingMode: "type", thinkingLevel: "max" }, http, tools);
+    await collect(typed.stream([{ role: "user", content: "x" }]));
+    const body = JSON.parse(http.requests[4].body);
+    expect(body.thinking).toEqual({ type: "enabled" });
+    expect(body.reasoning_effort).toBeUndefined();
+  });
+
   it("sends thinking.type in type mode (OpenCode Go / DeepSeek toggle)", async () => {
     const http = new FakeHttpClient();
     http.respondWith(sseResponse("data: [DONE]"));

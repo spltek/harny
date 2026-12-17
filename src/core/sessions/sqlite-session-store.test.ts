@@ -454,6 +454,18 @@ describe("SqliteSessionStore — per-session settings", () => {
     expect(store.load("s1").summary.loopGuard).toBeUndefined();
   });
 
+  it("thinkingLevel: the rungs above high (xhigh/max) round-trip, junk is dropped", () => {
+    const { store } = makeStore();
+    store.create();
+    store.saveSettings("s1", { thinkingLevel: "xhigh" });
+    expect(store.load("s1").summary.thinkingLevel).toBe("xhigh");
+    store.saveSettings("s1", { thinkingLevel: "max" });
+    expect(store.load("s1").summary.thinkingLevel).toBe("max");
+    // A level the ladder does not know is not a level: the field clears (default applies).
+    store.saveSettings("s1", { thinkingLevel: "turbo" as never });
+    expect(store.load("s1").summary.thinkingLevel).toBeUndefined();
+  });
+
   it("contextTokens: 0 survives a cut + reload (an explicit clear beats the carry-over)", () => {
     const { store } = makeStore();
     store.create();

@@ -443,6 +443,40 @@ describe("HarnyFileConfigProvider multi-provider format", () => {
     expect(active.thinkingLevel).not.toBe("low");
   });
 
+  it("keeps the rungs above high (xhigh/max) on a provider entry, and drops a level it does not know", () => {
+    writeFileSync(
+      join(dir, "config.json"),
+      JSON.stringify({
+        providers: {
+          claude: {
+            baseUrl: "https://api.anthropic.com/v1",
+            api: "openai-completions",
+            thinking: "effort",
+            thinkingLevel: "max",
+          },
+          qwen4: {
+            baseUrl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+            api: "openai-completions",
+            thinking: "effort",
+            thinkingLevel: "xhigh",
+          },
+          bogus: {
+            baseUrl: "http://localhost:1234/v1",
+            api: "openai-completions",
+            thinking: "effort",
+            thinkingLevel: "turbo",
+          },
+        },
+      }),
+    );
+    const provider = new HarnyFileConfigProvider(tmp, nodeFileSystem);
+
+    expect(provider.getProvider("claude")?.thinkingLevel).toBe("max");
+    expect(provider.getProvider("qwen4")?.thinkingLevel).toBe("xhigh");
+    // Not a rung of the ladder: the entry simply declares no default level.
+    expect(provider.getProvider("bogus")?.thinkingLevel).toBeUndefined();
+  });
+
   it("gear editor preserves unmanaged keys — a save is lossless", () => {
     writeFileSync(
       join(dir, "config.json"),

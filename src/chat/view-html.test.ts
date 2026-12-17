@@ -1498,7 +1498,14 @@ describe("renderViewHtml", () => {
     expect(html).not.toContain('id="ctx-input"');
     expect(html).not.toContain('id="samp-input"');
     expect(html).toMatch(/type="range" id="par-range"[\s\S]*?id="par-value"/);
-    expect(html).toMatch(/name="thinking-level"[\s\S]*?id="thinking-off"[\s\S]*?id="thinking-high"/);
+    // The thinking ladder in order, weakest → strongest, Off first: the two rungs above High
+    // ("xhigh" for gpt-5.x / Qwen4 / Grok 4.5+, "max" for Claude / Kimi K3 / DeepSeek V4) travel
+    // verbatim, so the radio group must offer them.
+    expect(html).toMatch(
+      /name="thinking-level"[\s\S]*?id="thinking-off"[\s\S]*?id="thinking-low"[\s\S]*?id="thinking-medium"[\s\S]*?id="thinking-high"[\s\S]*?id="thinking-xhigh"[\s\S]*?id="thinking-max"/,
+    );
+    expect(html).toMatch(/id="thinking-xhigh" value="xhigh"/);
+    expect(html).toMatch(/id="thinking-max" value="max"/);
     expect(html).toMatch(
       /name="lg-level"[\s\S]*?id="lg-off"[\s\S]*?id="lg-low"[\s\S]*?id="lg-medium"[\s\S]*?id="lg-high"/,
     );

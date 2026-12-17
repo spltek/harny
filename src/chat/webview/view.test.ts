@@ -108,7 +108,7 @@ function setupDom(initOverrides: Record<string, unknown> = {}, savedState: Recor
     </div>
     <div id="status">AI Model: <button id="model-btn"><span id="model-btn-label">Select a model</span><span id="model-warn" class="hidden"></span></button><button id="gear-btn">⚙</button><input type="range" id="ctx-range" min="1000" max="2000000" step="1000"><input type="text" id="ctx-value"><span id="ctx-range-label"></span><input type="range" id="out-range" min="256" max="262144" step="256"><input type="text" id="out-value"><span id="out-range-label"></span><input id="sampler-temp" type="radio" name="sampler" checked><input id="sampler-topp" type="radio" name="sampler"><input type="range" id="samp-range" min="0" max="2" step="0.1"><input type="text" id="samp-value" placeholder="Auto" /><span id="samp-range-label"></span><button id="samp-auto">Auto</button><input type="range" id="presence-range" min="0" max="2" step="0.1"><input type="text" id="presence-value" placeholder="Auto" /><button id="presence-auto">Auto</button><input type="range" id="freq-range" min="0" max="2" step="0.1"><input type="text" id="freq-value" placeholder="Auto" /><button id="freq-auto">Auto</button></div>
     <div id="ctl-cards"><input type="range" id="par-range" min="1" max="100" step="1" /><input type="text" id="par-value" placeholder="∞" /><button id="lg-reset"></button><div id="lg-head"><div id="lg-toggle" class="sampler-toggle"><input type="radio" name="lg-level" id="lg-off" value="off" /><input type="radio" name="lg-level" id="lg-low" value="low" /><input type="radio" name="lg-level" id="lg-medium" value="medium" checked /><input type="radio" name="lg-level" id="lg-high" value="high" /><input type="checkbox" id="lg-response" /></div><button id="lg-collapse"></button></div><div id="lg-params-field"><div id="lg-fields"></div></div><div id="skills-card" class="hidden"><div id="skills-list"></div></div><div id="mcp-card" class="hidden"><div id="mcp-list"></div><button id="mcp-configure"></button></div></div>
-    <div id="metrics"><input type="radio" name="thinking-level" id="thinking-off" value="off" /><input type="radio" name="thinking-level" id="thinking-low" value="low" /><input type="radio" name="thinking-level" id="thinking-medium" value="medium" /><input type="radio" name="thinking-level" id="thinking-high" value="high" /><span id="met-tokens"></span><span id="met-ctx"></span><span id="met-pct"></span><span id="met-window"></span><span id="met-cache"></span><div id="ctx-bar-wrap"><div id="ctx-bar"></div></div><button id="compact-btn">Compact</button><span id="compact-threshold-label"></span><button id="compact-settings-btn">⚙</button></div>
+    <div id="metrics"><input type="radio" name="thinking-level" id="thinking-off" value="off" /><input type="radio" name="thinking-level" id="thinking-low" value="low" /><input type="radio" name="thinking-level" id="thinking-medium" value="medium" /><input type="radio" name="thinking-level" id="thinking-high" value="high" /><input type="radio" name="thinking-level" id="thinking-xhigh" value="xhigh" /><input type="radio" name="thinking-level" id="thinking-max" value="max" /><span id="met-tokens"></span><span id="met-ctx"></span><span id="met-pct"></span><span id="met-window"></span><span id="met-cache"></span><div id="ctx-bar-wrap"><div id="ctx-bar"></div></div><button id="compact-btn">Compact</button><span id="compact-threshold-label"></span><button id="compact-settings-btn">⚙</button></div>
     <div id="compact-settings-modal" class="hidden">
       <div class="cs-backdrop"></div>
       <div class="cs-card">
@@ -871,6 +871,33 @@ describe("view webview client", () => {
     low.checked = true;
     low.dispatchEvent(new Event("change"));
     expect(posted).toContainEqual({ type: "setThinkingLevel", level: "low" });
+
+    // The rungs ABOVE High travel verbatim as well, and a pushed level lands on its own radio.
+    const xhigh = document.getElementById("thinking-xhigh") as HTMLInputElement;
+    xhigh.checked = true;
+    xhigh.dispatchEvent(new Event("change"));
+    expect(posted).toContainEqual({ type: "setThinkingLevel", level: "xhigh" });
+
+    const max = document.getElementById("thinking-max") as HTMLInputElement;
+    max.checked = true;
+    max.dispatchEvent(new Event("change"));
+    expect(posted).toContainEqual({ type: "setThinkingLevel", level: "max" });
+
+    hostMessage({
+      type: "config",
+      config: {
+        provider: "openai-compatible",
+        model: "qwen.gguf",
+        hasKey: true,
+        thinkingMode: "bool",
+        thinkingLevel: "max",
+        models: [],
+        providerModels: [],
+        contextWindow: 128000,
+      },
+    });
+    expect(max.checked).toBe(true);
+    expect((document.getElementById("thinking-high") as HTMLInputElement).checked).toBe(false);
 
     // effort-style providers also enable the radios
     hostMessage({
