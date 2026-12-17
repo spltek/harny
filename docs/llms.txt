@@ -2,7 +2,7 @@
 
 > Harny is an AI coding agent for VS Code and VSCodium. It previews every change in an Analyze
 > mode, applies them in Build, and drives either a local LLM on your own machine (Ollama, LM Studio,
-> llama.cpp, MLX) or any OpenAI-compatible cloud model. Free, MIT licensed, no subscription.
+> llama.cpp, MLX) or any OpenAI-compatible cloud model. Free, open-source, MIT licensed, no subscription.
 
 Harny is a VS Code extension, not a service: the agent loop runs on your machine, the conversation
 lives in a central SQLite database outside your repository, and API keys never enter the project.

@@ -3,10 +3,10 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Harny — VS Code AI coding agent, local LLM or cloud</title>
+    <title>Harny — Open-Source AI Coding Agent &amp; Harness for VS Code</title>
     <meta
       name="description"
-      content="AI coding agent for VS Code &amp; VSCodium: preview in Analyze, apply in Build, and point it at a local LLM (Ollama, LM Studio, llama.cpp) or any OpenAI-compatible API."
+      content="Harny is a free, MIT-licensed open-source AI coding agent for VS Code and VSCodium. Run local models via Ollama or llama.cpp, or connect OpenAI and Anthropic."
     />
     <meta name="theme-color" content="#00050a" />
     <link rel="canonical" href="https://harny.dev/" />
@@ -14,12 +14,15 @@
     <meta name="author" content="SPLTek" />
     <meta
       name="keywords"
-      content="VS Code AI coding agent, AI coding agent, local LLM coding agent, local LLM, Ollama, LM Studio, llama.cpp, Model Context Protocol, MCP, VSCodium, OpenAI compatible, BYOK, MIT"
+      content="open-source AI coding agent, VS Code AI coding agent, AI coding agent, local LLM coding agent, local LLM, Ollama, LM Studio, llama.cpp, Model Context Protocol, MCP, VSCodium, OpenAI compatible, BYOK, MIT"
     />
-    <meta property="og:title" content="Harny — VS Code AI coding agent, local LLM or cloud" />
+    <!-- og:title and og:description repeat the <title> and description word for word on purpose: Google
+         may fall back to them when it builds a snippet, so two different strings would mean an
+         unpredictable SERP line. twitter:* mirrors them for the same reason. -->
+    <meta property="og:title" content="Harny — Open-Source AI Coding Agent &amp; Harness for VS Code" />
     <meta
       property="og:description"
-      content="Preview, then apply. A local LLM or any OpenAI-compatible cloud model. Real parallelism. Never locked out."
+      content="Harny is a free, MIT-licensed open-source AI coding agent for VS Code and VSCodium. Run local models via Ollama or llama.cpp, or connect OpenAI and Anthropic."
     />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://harny.dev/" />
@@ -30,10 +33,10 @@
     <meta property="og:image:width" content="1600" />
     <meta property="og:image:height" content="643" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="Harny — VS Code AI coding agent, local LLM or cloud" />
+    <meta name="twitter:title" content="Harny — Open-Source AI Coding Agent &amp; Harness for VS Code" />
     <meta
       name="twitter:description"
-      content="Preview, then apply. A local LLM or any OpenAI-compatible cloud model. Real parallelism. Never locked out."
+      content="Harny is a free, MIT-licensed open-source AI coding agent for VS Code and VSCodium. Run local models via Ollama or llama.cpp, or connect OpenAI and Anthropic."
     />
     <meta name="twitter:image" content="https://harny.dev/assets/img/harny_wall.jpg" />
     <link rel="preload" href="assets/fonts/chakra-petch-700.woff2" as="font" type="font/woff2" crossorigin />
@@ -72,7 +75,7 @@
         "alternateName": "Harny - AI Coding Harness",
         "applicationCategory": "DeveloperApplication",
         "applicationSubCategory": "AI coding agent",
-        "keywords": "AI coding agent, VS Code AI coding agent, local LLM coding agent, Ollama, LM Studio, llama.cpp, OpenAI-compatible, BYOK, MIT",
+        "keywords": "open-source AI coding agent, AI coding agent, VS Code AI coding agent, local LLM coding agent, Ollama, LM Studio, llama.cpp, OpenAI-compatible, BYOK, MIT",
         "featureList": [
           "Analyze mode: every file-modifying tool runs as a dry run and returns the diff",
           "Build mode: the same tools write to disk",
@@ -96,7 +99,7 @@
         "screenshot": "https://harny.dev/assets/img/harny_wall.jpg",
         "downloadUrl": "https://marketplace.visualstudio.com/items?itemName=spltek.harny",
         "operatingSystem": "Windows, macOS, Linux",
-        "description": "Harny is an AI coding agent for VS Code and VSCodium: it previews changes in Analyze, applies them in Build, and drives either a local LLM (Ollama, LM Studio, llama.cpp) or any OpenAI-compatible cloud model.",
+        "description": "Harny is a free, open-source (MIT) AI coding agent and LLM harness for VS Code and VSCodium: it previews changes in Analyze, applies them in Build, and drives either a local model (Ollama, LM Studio, llama.cpp) or a cloud one (OpenAI, Anthropic).",
         "url": "https://harny.dev/",
         "license": "https://github.com/spltek/harny/blob/main/LICENSE",
         "isAccessibleForFree": true,
@@ -173,7 +176,7 @@
             "name": "Does it write to my files without asking?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "A new session starts in Analyze, where every file-modifying tool is a dry run: it returns the exact diff and writes nothing. The run ends at the change it prepared, saying so, and only then does the host ask once whether to switch to Build, the mode that applies changes."
+              "text": "A new session starts in Analyze, where every file-modifying tool is a dry run: it returns the exact diff and writes nothing. A run that has prepared a change ends there and says so, and only then does the host ask once whether to switch to Build, the mode that applies it."
             }
           },
           {
@@ -189,7 +192,7 @@
             "name": "Is it actually free?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "The extension is MIT licensed and costs nothing. With a local model the whole loop is free; with a cloud provider you pay that provider, with your own key, kept in Harny's own data folder."
+              "text": "The extension is open-source under the MIT license and costs nothing. With a local model the whole loop is free; with a cloud provider you pay that provider, with your own key, kept in Harny's own data folder."
             }
           },
           {
@@ -197,7 +200,7 @@
             "name": "Where do my chats and API keys live?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Outside the project. Sessions go into a central SQLite database and keys into Harny's configuration; in Analyze nothing is written into your project or your home (the file tools return a diff — the only bytes that reach the disk are a fetched body in the OS temp folder), and in Build they write where you point them, so deleting a repository never deletes the history. They are files on your disk, not a vault: Read can open them the way it opens anything your account can open, and the key sits in that file as plaintext."
+              "text": "Outside the project. Sessions go into a central SQLite database, keys into Harny's configuration — Harny owns both files, in Analyze nothing is written into your project or your home (the file tools return a diff; the only bytes that reach the disk are a fetched body in the OS temp folder), and in Build they write where you point them; deleting a repository never deletes the history. They are files on your disk, not a vault: Read opens them the way it opens anything your account can open, and the key is plaintext in a file written 0600."
             }
           },
           {
@@ -671,7 +674,7 @@
             What the harness adds on top is the part an API does not give you: an <b class="t-cyan">Analyze</b> mode
             where every write is a dry run, parallel sub-agents that declare the files they touch, a loop guard that
             steers a stuck model instead of only stopping it, and context compaction that keeps a long session — and its
-            token bill — from compounding. Harny is free and MIT licensed.
+            token bill — from compounding. Harny is free, open-source and MIT licensed.
           </p>
         </div>
       </section>
@@ -2374,8 +2377,9 @@
           <article class="card">
             <h3>Is it actually free?</h3>
             <p>
-              The extension is MIT licensed and costs nothing. With a local model the whole loop is free; with a cloud
-              provider you pay that provider, with your own key, kept in Harny's own data folder.
+              The extension is open-source under the MIT license and costs nothing. With a local model the whole loop
+              is free; with a cloud provider you pay that provider, with your own key, kept in Harny's own data
+              folder.
             </p>
           </article>
 
