@@ -18,7 +18,7 @@ import type { ChatHistory } from "../core/history/chat-history";
 import type { ChatMessage } from "../core/history/types";
 import { InMemoryChatHistory } from "../core/history/in-memory-chat-history";
 import { ChatViewProvider, SESSION_META_CEILING_MS } from "./chat-view";
-import { Compactor, DEFAULT_COMPACTION, estimateContextTokens } from "../core/sessions/compactor";
+import { Compactor, DEFAULT_COMPACTION, estimateContextTokens, estimateWindowTokens } from "../core/sessions/compactor";
 import type { LLMProviderFactory } from "../core/llm/types";
 import { conversationFaults } from "../core/history/conversation-validity";
 import { infoLog } from "../logger";
@@ -4362,14 +4362,6 @@ describe("ChatViewProvider per-session model", () => {
 });
 
 describe("ChatViewProvider context window", () => {
-  /** The host's "no room for another message" dialogs, in the order they were posted. */
-  function contextAlerts(view: any): { type?: string; title?: string; message?: string }[] {
-    const calls = view.webview.postMessage.mock.calls as unknown[][];
-    return calls
-      .map((c) => c[0] as { type?: string; title?: string; message?: string })
-      .filter((m) => m?.type === "modal" && m.title === "No room for another message");
-  }
-
   it("setContextWindow persists on the session and clamps", async () => {
     const { store, registry, provider } = buildHarness();
     const { handler } = resolveWith(provider);
@@ -4379,72 +4371,71 @@ describe("ChatViewProvider context window", () => {
     expect(store.saveSettings).toHaveBeenCalledWith("s1", { contextWindow: 200000 });
   });
 
-  it("announces a session that a SMALLER window just left with no room to send", async () => {
-    // The state does not come from a gesture on the prompt: the user shrank the window (or picked
-    // a model with less context) and the session that fitted a moment ago now overflows. Nobody
-    // said so, so the host does — the play key would otherwise look ready and refuse on click.
-    const { registry, provider } = buildHarness();
+  it("compacts BEFORE the request a session already past what its context can read", async () => {
+    // A fill over the threshold is not refused, it is COMPACTED — an over-full session above
+    // all, since the compaction is the way out. The decision is taken per turn: read the fill,
+    // read the thresholds, compact when it is over one.
+    const summarizer = {
+      create: vi.fn(() => ({
+        protocol: "chat" as const,
+        async *stream() {
+          yield { type: "text", content: "## Goal\nConsolidated summary" };
+        },
+      })),
+    } as unknown as LLMProviderFactory;
+    const options = { compactor: new Compactor(summarizer), compaction: DEFAULT_COMPACTION };
+    const { registry, provider } = buildHarness(options);
     const { handler, view } = resolveWith(provider);
     await provider.createNew(); // s1
+    await handler({ type: "setModel", model: "m", provider: "p" });
     const rt = registry.get("s1")!;
-    rt.contextTokens = 120_000;
-    const alerts = () => contextAlerts(view);
+    // 183.6k usable against a REPORTED 190k: the session holds more than its context can read,
+    // because what the provider counts is far heavier than the text (images, tool schemas).
+    rt.contextWindow = 200_000;
+    rt.contextTokens = 190_000;
+    rt.history.replace([
+      { role: "user", content: "let's go ".repeat(1_400), timestamp: 1 },
+      { role: "assistant", content: "ok", timestamp: 2 },
+      { role: "user", content: "then", timestamp: 3 },
+      { role: "assistant", content: "done", timestamp: 4 },
+    ]);
+    const send = (rt.agent as any).send;
 
-    // 200k of window (100 reserved for the reply) still reads the 120k: nothing to say.
-    await handler({ type: "setContextWindow", value: 200_000 });
-    await vi.waitFor(() => expect(registry.get("s1")!.contextWindow).toBe(200_000));
-    expect(alerts()).toEqual([]);
+    await handler({ type: "send", text: "one more thing" });
 
-    // 64k window − 100 reserved = 63 900 usable against 120k held: no room for another message.
-    await handler({ type: "setContextWindow", value: 64_000 });
-    await vi.waitFor(() => expect(alerts()).toHaveLength(1));
+    const conv = registry.get("s1")!.history.conversation();
+    expect(conv[0].role).toBe("user");
+    expect(String(conv[1].content)).toContain("## Goal");
+    expect(view.webview.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "compactStart", sessionId: "s1" }),
+    );
+    expect(send).toHaveBeenCalled(); // the run goes out once the window has room again
+    expect(view.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "denied" }));
   });
 
-  it("announces the rise ONCE per episode, and again after the session fits", async () => {
+  it("refuses the send when the compaction makes no room, and says the numbers", async () => {
+    // Nothing to compact with (no compactor configured), so the window cannot hold another
+    // message and the compaction cannot change that: the provider would refuse the request, so
+    // the refusal happens here — TYPED, and the run never starts.
     const { registry, provider } = buildHarness();
     const { handler, view } = resolveWith(provider);
     await provider.createNew(); // s1
+    await handler({ type: "setModel", model: "m", provider: "p" });
     const rt = registry.get("s1")!;
+    rt.contextWindow = 64_000; // 47.6k usable
     rt.contextTokens = 120_000;
-    const alerts = () => contextAlerts(view);
-    const pushConfig = (provider as unknown as { pushConfig: () => Promise<void> }).pushConfig.bind(provider);
+    const send = (rt.agent as any).send;
 
-    await handler({ type: "setContextWindow", value: 64_000 });
-    await vi.waitFor(() => expect(alerts()).toHaveLength(1));
+    await handler({ type: "send", text: "one more thing" });
 
-    // A usage landing, another config push: the state is the SAME episode, so it keeps quiet.
-    rt.contextTokens = 130_000;
-    await pushConfig();
-    await pushConfig();
-    expect(alerts()).toHaveLength(1);
-
-    // The session fits again → the memory is dropped, so a RELAPSE speaks up once more.
-    await handler({ type: "setContextWindow", value: 200_000 });
-    await vi.waitFor(() => expect(registry.get("s1")!.contextWindow).toBe(200_000));
-    await pushConfig();
-    await handler({ type: "setContextWindow", value: 64_000 });
-    await vi.waitFor(() => expect(alerts()).toHaveLength(2));
-  });
-
-  it("answers the panel's contextBlocked click with the dialog (and only when it still holds)", async () => {
-    // The play key asks WHY it cannot send; the host re-checks before it speaks, because the
-    // panel can be a paint behind.
-    const { registry, provider } = buildHarness();
-    const { handler, view } = resolveWith(provider);
-    await provider.createNew(); // s1
-    const rt = registry.get("s1")!;
-    const alerts = () => contextAlerts(view);
-
-    rt.contextTokens = 120_000;
-    rt.contextWindow = 64_000;
-    await handler({ type: "contextBlocked" });
-    await vi.waitFor(() => expect(alerts()).toHaveLength(1));
-    expect(alerts()[0].message).toContain("120k");
-    expect(alerts()[0].message).toContain("63.9k");
-
-    rt.contextTokens = 1_000; // the panel's guard was stale: the session fits after all
-    await handler({ type: "contextBlocked" });
-    expect(alerts()).toHaveLength(1);
+    expect(send).not.toHaveBeenCalled();
+    const denied = view.webview.postMessage.mock.calls.find(
+      (c: unknown[]) => (c[0] as { type?: string }).type === "denied",
+    )?.[0] as { action?: string; reason?: string };
+    expect(denied?.action).toBe("send");
+    expect(denied?.reason).toContain("120k");
+    expect(denied?.reason).toContain("47.6k");
+    expect(denied?.reason).toContain("not sent");
   });
 });
 
@@ -5215,6 +5206,47 @@ describe("ChatViewProvider compaction", () => {
     rt.contextTokens = 3_600_000;
     await provider.maybeCompactDuringRun("s1");
     expect(started()).toBe(true);
+  });
+
+  it("a window heavy in reasoning and tool output compacts on the ESTIMATE alone, and lands under its target", async () => {
+    // The reality the numbers came from: a window of ~110k whose weight is reasoning echoed back
+    // and tool results at full length, while the truncated view the summarizer reads says ~25k.
+    // With the keep budget spent on THAT view, the whole window "fit", the plan came out empty
+    // and every boundary logged "no summary written" — for as long as the session lived.
+    const summarize = vi.fn(async () => "Summary of past interactions\n---\n## Goal\ncarried");
+    const { registry, provider } = buildHarness({
+      compactor: { summarize } as unknown as Compactor,
+      compaction: DEFAULT_COMPACTION,
+    });
+    await provider.createNew(); // s1
+    const rt = registry.get("s1")!;
+    rt.contextWindow = 128_000; // usable ≈ 111.6k: the 80% trigger sits at ≈ 89.3k
+    const history: ChatMessage[] = [];
+    for (let i = 0; i < 12; i++) {
+      history.push({ role: "user", content: `q${i} ` + "q".repeat(4_000), timestamp: i * 3 + 1 });
+      history.push({
+        role: "assistant",
+        content: "a".repeat(4_000),
+        thinking: "t".repeat(36_000),
+        timestamp: i * 3 + 2,
+      });
+    }
+    rt.history.replace(history);
+    expect(estimateWindowTokens(history)).toBeGreaterThan(89_300);
+
+    await provider.maybeCompactDuringRun("s1");
+
+    expect(summarize).toHaveBeenCalled();
+    const conv = rt.history.conversation();
+    expect(String(conv[1].content)).toContain("## Goal"); // the checkpoint pair is there
+    expect(conv.length).toBeLessThan(history.length); // …and something was actually summarized
+    // The landing: the summary pair plus the kept tail, an order of magnitude smaller than the
+    // window it replaced — not a "compaction" that kept everything and freed nothing.
+    expect(estimateWindowTokens(conv)).toBeLessThan(40_000);
+    // …and the next boundary is QUIET: a compaction that lands under the trigger stays done.
+    rt.contextTokens = 0;
+    await provider.maybeCompactDuringRun("s1");
+    expect(summarize).toHaveBeenCalledTimes(1);
   });
 
   it("a message that arrives DURING the summary is kept, not rebuilt away", async () => {

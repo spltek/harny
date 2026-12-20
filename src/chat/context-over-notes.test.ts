@@ -1,11 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  compactTokens,
-  contextOverAlert,
-  contextOverSendNote,
-  overContext,
-  type ContextOverFacts,
-} from "./context-over-notes";
+import { compactTokens, contextOverSendNote, overContext, type ContextOverFacts } from "./context-over-notes";
 
 const BLOCKED: ContextOverFacts = { used: 400_000, window: 144_000, reserve: 16_000, usable: 128_000 };
 
@@ -37,19 +31,9 @@ describe("context-over-notes", () => {
     expect(note).toContain("128k");
     expect(note).toContain("144k");
     expect(note).toContain("16k");
+    // The note is what a send leaves behind AFTER the compaction failed to make room, so it
+    // must say that the compaction already had its turn — otherwise the reader retries it.
+    expect(note).toContain("compacting made no room");
     expect(note).toContain("not sent");
-  });
-
-  it("puts the compaction BEFORE shrinking the context in the dialog", () => {
-    // A compaction is refused while the span is bigger than the model can read, so the order
-    // is not cosmetic: the smaller context is the LAST step, not the first.
-    const { title, message } = contextOverAlert(BLOCKED);
-    expect(title.length).toBeGreaterThan(0);
-    expect(message).toContain("400k");
-    expect(message).toContain("128k");
-    const compact = message.indexOf("Compact");
-    const shrink = message.indexOf("use a bigger model or context");
-    expect(compact).toBeGreaterThan(-1);
-    expect(shrink).toBeGreaterThan(compact);
   });
 });

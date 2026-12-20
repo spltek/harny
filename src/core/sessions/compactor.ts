@@ -3,6 +3,7 @@ import { assetPaths } from "../history/asset-paths";
 import { turnEnd, turnStart } from "../history/conversation-validity";
 import type { HarnyConfig } from "../config/types";
 import type { LLMProviderFactory } from "../llm/types";
+import { IMAGE_TOKENS } from "../agent/tool-images";
 import { pastedAssetPath } from "../tools/scratch";
 import { describeToolCall } from "../tools/tool-call-text";
 
@@ -155,6 +156,39 @@ function lastAssistantWithUsage(messages: ChatMessage[], from: number, to: numbe
 }
 
 /**
+ * The token weight of ONE message as the REQUEST pays for it.
+ *
+ * The same rule the request estimate uses (see `Agent.estimatedRequestTokens`): the text, the
+ * tool CALLS (name + arguments), the images, and the reasoning passed BACK. Reasoning travels
+ * as `reasoningDetails` OR as the plaintext `thinking`, never both (the converter decides), so
+ * counting both would double it.
+ *
+ * This is NOT the summarizer's view: {@link serializeConversation} truncates tool results and
+ * drops reasoning and arguments on purpose — that is the text a model is asked to READ. This is
+ * what the window PAYS for. Confusing the two is what made a 100k window look like 3k: the tail
+ * already fit the keep budget, so every compaction produced an empty plan and a full window.
+ */
+export function messageTokens(m: ChatMessage): number {
+  let calls = 0;
+  m.toolCalls?.forEach((tc) => (calls += estimateTokens(tc.name + JSON.stringify(tc.arguments))));
+  return (
+    estimateTokens(m.content ?? "") +
+    calls +
+    (m.images?.length ?? 0) * IMAGE_TOKENS +
+    estimateTokens(m.reasoningDetails?.length ? JSON.stringify(m.reasoningDetails) : (m.thinking ?? ""))
+  );
+}
+
+/**
+ * What `messages` weigh in the window: the sum of {@link messageTokens} over what actually
+ * travels (system rows and UI-only rows never do). It is the scale of `meta.inputTokens` — the
+ * scale the budget, the threshold and the planner all speak — so the three agree.
+ */
+export function estimateWindowTokens(messages: ChatMessage[]): number {
+  return messages.filter((m) => m.role !== "system" && !m.uiOnly).reduce((total, m) => total + messageTokens(m), 0);
+}
+
+/**
  * REAL token size of the message window `[from, end)` derived from the
  * provider-reported cumulative `meta.inputTokens`: the delta between the last
  * assistant INSIDE the window and the last one BEFORE it (a window starting at
@@ -169,7 +203,7 @@ export function realWindowTokens(messages: ChatMessage[], from = 0): number | un
   const beforeIdx = lastAssistantWithUsage(messages, 0, from);
   const base = beforeIdx >= 0 ? (messages[beforeIdx].meta?.inputTokens ?? 0) : 0;
   const window = Math.max(0, lastInput - base);
-  return window + estimateTokens(serializeConversation(messages.slice(lastIdx)));
+  return window + estimateWindowTokens(messages.slice(lastIdx));
 }
 
 /**
@@ -181,8 +215,8 @@ export function realWindowTokens(messages: ChatMessage[], from = 0): number | un
  * the old cumulative counts).
  */
 export function estimateContextTokens(messages: ChatMessage[]): number {
-  if (messages.some((m) => m.synthetic)) return estimateTokens(serializeConversation(messages));
-  return realWindowTokens(messages) ?? estimateTokens(serializeConversation(messages));
+  if (messages.some((m) => m.synthetic)) return estimateWindowTokens(messages);
+  return realWindowTokens(messages) ?? estimateWindowTokens(messages);
 }
 
 /**
@@ -467,9 +501,9 @@ function budgetedCut(visible: ChatMessage[], budgetTokens: number): number {
   let start = visible.length;
   let acc = 0;
   for (let i = visible.length - 1; i >= 0; i--) {
-    if (acc + estimateTokens(visible[i].content) > budget && start < visible.length) break;
+    if (acc + messageTokens(visible[i]) > budget && start < visible.length) break;
     start = i;
-    acc += estimateTokens(visible[i].content);
+    acc += messageTokens(visible[i]);
   }
   return start;
 }

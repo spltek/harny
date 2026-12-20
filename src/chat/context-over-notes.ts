@@ -1,12 +1,12 @@
 /**
- * The words for the ONE state the panel refuses to send from: a session that already
- * holds more input tokens than its context can read.
+ * The words for the ONE state a turn cannot be sent from: a session that holds more input
+ * tokens than its context can read.
  *
- * The numbers ARE the argument, so they are said out loud — used, usable, and the
- * window/reserve pair the usable came from (`usableContext`). The STEPS are ordered on
- * purpose: a compaction is refused while the span is bigger than the model can read
- * (the whole span is covered by the summary, or nothing is), so a smaller context is
- * not a way out — it is the thing to shrink LAST.
+ * That state is not the END of the road — it is answered by a compaction FIRST, before every
+ * turn (`compactBeforeRun`), like any other fill over the threshold. What is left is the
+ * case where the compaction made no room; then the request would be refused by the provider,
+ * so the send is refused here with the numbers said out loud — used, usable, and the
+ * window/reserve pair the usable came from (`usableContext`).
  */
 
 /** What a session holds against what its context can take. */
@@ -38,21 +38,7 @@ export function contextOverSendNote(f: ContextOverFacts): string {
   return (
     `This session holds ${compactTokens(f.used)} input tokens and this context can take ` +
     `${compactTokens(f.usable)} (${compactTokens(f.window)} window − ${compactTokens(f.reserve)} for the reply): ` +
-    "another message would not fit, so it was not sent. Compact first, or raise the context."
+    "another message would not fit, and compacting made no room, so it was not sent. " +
+    "Use a bigger model or raise the context."
   );
-}
-
-/** The same fact as a dialog: what happened, and then the only order that gets out of it. */
-export function contextOverAlert(f: ContextOverFacts): { title: string; message: string } {
-  return {
-    title: "No room for another message",
-    message:
-      `This session holds ${compactTokens(f.used)} input tokens and this context can take ` +
-      `${compactTokens(f.usable)} (${compactTokens(f.window)} window − ${compactTokens(f.reserve)} for the reply): ` +
-      "there is no room for another message.\n\n" +
-      "To get out of it:\n" +
-      "1. Compact: the summary replaces the old turns and the session fits again.\n" +
-      "2. If the compaction refuses — the span is bigger than this model can read at this size — " +
-      "use a bigger model or context, compact, then reduce.",
-  };
 }

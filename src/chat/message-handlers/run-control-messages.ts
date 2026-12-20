@@ -1,5 +1,4 @@
 import { workspaceGoneSendNote } from "../workspace-gone-notes";
-import { contextOverSendNote, overContext, type ContextOverFacts } from "../context-over-notes";
 import type { SendIntent, SessionSendPort, SessionAbortPort } from "../session-engine";
 import type { PendingInputQueue } from "../pending-input-queue";
 import type { SessionRuntime } from "../session-registry";
@@ -9,25 +8,13 @@ export interface RunControlMessageDeps {
   activeRuntime(): SessionRuntime | undefined;
   workspaceReady(): boolean;
   currentFolder(): string;
-  /** The session's fill against what its context can read — the context guard's two numbers.
-   *  `undefined` until a first usage has landed (nothing to guard yet). */
-  contextFacts(): ContextOverFacts | undefined;
-  /** Say out loud why nothing can be sent (the host owns the modal queue and its surface). */
-  contextAlert(facts: ContextOverFacts): void;
   enginePort(rt: SessionRuntime): SessionSendPort & SessionAbortPort;
   post(message: unknown): void;
 }
 
 /** Handles run submission, cancellation and pending-input controls. */
 export class RunControlMessageHandler {
-  private static readonly types = new Set([
-    "send",
-    "abort",
-    "abortSubAgent",
-    "cancelPending",
-    "setPendingMode",
-    "contextBlocked",
-  ]);
+  private static readonly types = new Set(["send", "abort", "abortSubAgent", "cancelPending", "setPendingMode"]);
 
   constructor(private readonly deps: RunControlMessageDeps) {}
 
@@ -54,26 +41,14 @@ export class RunControlMessageHandler {
           });
           break;
         }
-        // A session that holds more than its context can read has no room for another message:
-        // the request would be refused by the provider (or by the overflow path, which cannot
-        // summarize a span bigger than the model reads). Same TYPED refusal as above — the
-        // panel takes the paint back and the note carries the numbers and the way out.
-        const facts = this.deps.contextFacts();
-        if (facts && overContext(facts)) {
-          this.deps.post({ type: "denied", action: "send", reason: contextOverSendNote(facts) });
-          break;
-        }
+        // No context guard here: whether the window can hold another message is decided per
+        // turn, INSIDE the run sequence (`compactBeforeRun`), where a fill over the threshold —
+        // even one already past what the context can read — is compacted first. The route only
+        // hands the intent over; the engine refuses it if the compaction made no room.
         // The run SEQUENCE (lock, queue, status, refresh) lives in the session's
         // engine; this route only hands it the port (services + view posts).
         if (rt) await rt.engine.send(msg as SendIntent, this.deps.enginePort(rt));
         break;
-      case "contextBlocked": {
-        // The play key asking WHY it cannot send. Answering with a dialog and not with a send is
-        // the whole point: the click is the question, the modal is the answer.
-        const facts = this.deps.contextFacts();
-        if (facts && overContext(facts)) this.deps.contextAlert(facts);
-        break;
-      }
       case "abort":
         if (rt) await rt.engine.abort(this.deps.enginePort(rt));
         break;

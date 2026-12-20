@@ -15,7 +15,14 @@ import type { ChatMessage } from "../core/history/types";
  * it never needed, the refresh after a background run clobbers the tab you are on.
  */
 function makeHarness(
-  options: { hasModel?: boolean; prompt?: PreparedPrompt | null; emitError?: boolean; active?: boolean } = {},
+  options: {
+    hasModel?: boolean;
+    prompt?: PreparedPrompt | null;
+    emitError?: boolean;
+    active?: boolean;
+    /** `false` = the window cannot hold the request even after compacting. */
+    preTurnFits?: boolean;
+  } = {},
 ) {
   const calls: string[] = [];
   const sent: { text: string; options?: SendOptions }[] = [];
@@ -67,6 +74,7 @@ function makeHarness(
     // a missing member in the same literal, so the fake went unnoticed by every type check.
     compactBeforeRun: async () => {
       calls.push("compactBefore");
+      return options.preTurnFits !== false;
     },
     compactAfterRun: async () => {
       calls.push("compactAfter");
@@ -121,6 +129,19 @@ describe("SessionEngine.send — the run sequence", () => {
     // The row can only lock from the first instant if `streaming` is already true
     // when the host's working set is computed.
     expect(calls.indexOf("agent.send")).toBeLessThan(calls.indexOf("onRunStarted"));
+  });
+
+  it("runs NOTHING when the pre-turn check cannot make room for the request", async () => {
+    // `compactBeforeRun` already compacted what it could; `false` means the window still
+    // cannot hold the request, so the provider would refuse it and the host posted why.
+    // No request, no run, no post-response fill — nothing left to do with a message that
+    // never went out. `drain` still runs: a message parked while this one was being typed
+    // must not be stranded.
+    const { engine, port, calls } = makeHarness({ preTurnFits: false });
+
+    await engine.send({ text: "hello" }, port);
+
+    expect(calls).toEqual(["prepareAgent", "preparePrompt", "compactBefore", "drain"]);
   });
 
   it("reports the run's end with the send lock ALREADY released", async () => {

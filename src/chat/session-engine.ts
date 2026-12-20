@@ -61,8 +61,10 @@ export interface SessionSendPort {
   /** Inline the attachments, apply `/skill`, validate modalities. `undefined` means
    * "already handled": an error was posted or a local command ran. */
   preparePrompt(intent: SendIntent): Promise<PreparedPrompt | undefined>;
-  /** Best-effort compaction BEFORE the request (already over the threshold). */
-  compactBeforeRun(): Promise<void>;
+  /** Before EVERY turn: read the fill against the thresholds and compact when it is over one
+   * (including a session already past what its context can read). `false` means the window
+   * still cannot hold the request — the host posted the reason, and nothing is sent. */
+  compactBeforeRun(): Promise<boolean>;
   /** Best-effort compaction AFTER the response. */
   compactAfterRun(): Promise<void>;
   /** Another message is already queued/draining for this session. */
@@ -330,7 +332,7 @@ export class SessionEngine {
     }
     const prompt = await port.preparePrompt(intent);
     if (!prompt) return; // an error was posted, or a local command ran
-    await port.compactBeforeRun();
+    if (!(await port.compactBeforeRun())) return; // the window cannot hold it: nothing is sent
     this.live.reset();
     // A QUEUED message: the view deliberately drew no bubble when it was typed (it
     // sat in the pending footer), so the host shows it NOW — attachments included —

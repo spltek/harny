@@ -15,9 +15,11 @@ import {
   compactionSpanTokens,
   estimateContextTokens,
   estimateTokens,
+  estimateWindowTokens,
   fitTargetTokens,
   isUsableSummary,
   maxSummaryInputTokens,
+  messageTokens,
   minExplicitTargetPercent,
   planCompactionToBudget,
   planForTarget,
@@ -1139,13 +1141,13 @@ describe("compactor: real-data context accounting", () => {
 
   it("estimateContextTokens prefers the last REAL input count + trailing estimate", () => {
     const msgs: ChatMessage[] = [u("hello"), asst("hi", 1000), u("x".repeat(40))];
-    const trailing = estimateTokens(serializeConversation(msgs.slice(1)));
+    const trailing = estimateWindowTokens(msgs.slice(1));
     expect(estimateContextTokens(msgs)).toBe(1000 + trailing);
   });
 
   it("estimateContextTokens falls back to a pure estimate with no real usage", () => {
     const msgs: ChatMessage[] = [u("hello"), asst("hi")];
-    expect(estimateContextTokens(msgs)).toBe(estimateTokens(serializeConversation(msgs)));
+    expect(estimateContextTokens(msgs)).toBe(estimateWindowTokens(msgs));
   });
 
   it("estimateContextTokens falls back after a COMPACTION (prefix rewritten)", () => {
@@ -1154,7 +1156,7 @@ describe("compactor: real-data context accounting", () => {
       { role: "assistant", content: "ok", timestamp: 2, synthetic: true },
       asst("old", 5000),
     ];
-    expect(estimateContextTokens(msgs)).toBe(estimateTokens(serializeConversation(msgs)));
+    expect(estimateContextTokens(msgs)).toBe(estimateWindowTokens(msgs));
   });
 
   it("estimateContextTokens is 0 for an empty history", () => {
@@ -1163,13 +1165,13 @@ describe("compactor: real-data context accounting", () => {
 
   it("realWindowTokens subtracts the cumulative baseline BEFORE the window", () => {
     const msgs: ChatMessage[] = [u("a"), asst("b", 1000), u("c"), asst("d", 1600)];
-    const expected = 1600 - 1000 + estimateTokens(serializeConversation(msgs.slice(3)));
+    const expected = 1600 - 1000 + estimateWindowTokens(msgs.slice(3));
     expect(realWindowTokens(msgs, 2)).toBe(expected);
   });
 
   it("realWindowTokens from 0 uses the cumulative count as-is", () => {
     const msgs: ChatMessage[] = [u("a"), asst("b", 1000)];
-    expect(realWindowTokens(msgs, 0)).toBe(1000 + estimateTokens(serializeConversation(msgs.slice(1))));
+    expect(realWindowTokens(msgs, 0)).toBe(1000 + estimateWindowTokens(msgs.slice(1)));
   });
 
   it("realWindowTokens is undefined when the window has no real usage", () => {
@@ -1453,6 +1455,76 @@ describe("estimateTokens — the ASCII boundary is EXCLUSIVE", () => {
   });
 });
 
+describe("messageTokens / estimateWindowTokens — the count the WINDOW pays for", () => {
+  const m = (extra: Partial<ChatMessage>): ChatMessage => ({ role: "assistant", content: "", timestamp: 1, ...extra });
+
+  it("counts a tool result at its FULL size, not at the truncated view the summarizer reads", () => {
+    const huge: ChatMessage = { role: "tool", content: "x".repeat(40_000), toolCallId: "k", timestamp: 2 };
+    expect(messageTokens(huge)).toBe(10_000);
+    // The summarizer's view keeps 2k chars: ~30× less. A keep budget spent on THAT number is
+    // how a 100k window got an empty plan on every boundary.
+    expect(estimateTokens(serializeConversation([huge]))).toBeLessThan(600);
+  });
+
+  it("counts the tool CALLS the request carries: the name and the arguments, per call", () => {
+    const args = { content: "y".repeat(4_000) };
+    const call = m({ toolCalls: [{ id: "c1", name: "write", arguments: args }] });
+    expect(messageTokens(call)).toBe(estimateTokens("write" + JSON.stringify(args)));
+    expect(messageTokens(call)).toBeGreaterThan(1_000);
+  });
+
+  it("counts the reasoning passed back — details OR thinking, never both", () => {
+    const thinking = m({ content: "a", thinking: "t".repeat(4_000) });
+    const details = m({ content: "a", reasoningDetails: [{ type: "reasoning.text", text: "t".repeat(4_000) }] });
+    // A session that passes reasoning back pays for it, and thinking echoed on every turn is
+    // what made the provider report ~40× the text estimate.
+    expect(messageTokens(thinking)).toBe(1_001);
+    expect(messageTokens(details)).toBeGreaterThan(1_000);
+    expect(messageTokens({ ...thinking, reasoningDetails: details.reasoningDetails })).toBe(messageTokens(details));
+  });
+
+  it("counts images at their flat price", () => {
+    expect(messageTokens(m({ images: [{}, {}] as never }))).toBe(4_000);
+  });
+
+  it("a message with nothing in it weighs ZERO: absent fields cost nothing", () => {
+    // The fallbacks on `content`/`toolCalls`: an empty row must not invent weight — billing the
+    // brackets of an empty list or a placeholder string is a silent tax on every message.
+    expect(messageTokens({ role: "assistant", timestamp: 1 } as unknown as ChatMessage)).toBe(0);
+  });
+
+  it("leaves out what never travels: system rows and UI-only rows", () => {
+    expect(
+      estimateWindowTokens([
+        { role: "system", content: "s".repeat(4_000), timestamp: 1 },
+        { role: "user", content: "u".repeat(40), timestamp: 2 },
+        { role: "assistant", content: "a".repeat(40), timestamp: 3, uiOnly: true },
+      ]),
+    ).toBe(10);
+  });
+});
+
+describe("a window heavy in reasoning compacts instead of summarizing NOTHING", () => {
+  const msgs: ChatMessage[] = [];
+  for (let i = 0; i < 10; i++) {
+    msgs.push({ role: "user", content: `q${i} ` + "q".repeat(4_000), timestamp: i * 3 + 1 });
+    msgs.push({ role: "assistant", content: "a".repeat(4_000), thinking: "t".repeat(36_000), timestamp: i * 3 + 2 });
+  }
+
+  it("weighs what the provider counts, not what the summarizer would read", () => {
+    expect(estimateWindowTokens(msgs)).toBeGreaterThan(100_000);
+    // …while the truncated view says the whole window fits the keep budget below: that
+    // disagreement is the bug, stated as a ratio.
+    expect(estimateTokens(serializeConversation(msgs))).toBeLessThan(25_000);
+  });
+
+  it("keeps a tail inside the budget and has something left to summarize", () => {
+    const plan = planCompactionToBudget(msgs, 32_000);
+    expect(plan.toSummarize.length).toBeGreaterThan(0);
+    expect(estimateWindowTokens(plan.kept)).toBeLessThanOrEqual(32_000);
+  });
+});
+
 describe("serializeConversation — the tool-result cut", () => {
   const tool = (n: number): ChatMessage => ({ role: "tool", content: "x".repeat(n), toolCallId: "k", timestamp: 3 });
 
@@ -1469,19 +1541,19 @@ describe("serializeConversation — the tool-result cut", () => {
 describe("real usage — the edges of the cumulative counter", () => {
   it("sees usage on the FIRST message of the window (index 0 is inside [from, to))", () => {
     const msgs = [withUsage("hi", 1_000), u("next")];
-    expect(realWindowTokens(msgs, 0)).toBe(1_000 + estimateTokens(serializeConversation(msgs)));
+    expect(realWindowTokens(msgs, 0)).toBe(1_000 + estimateWindowTokens(msgs));
   });
 
   it("subtracts a baseline that sits at index 0", () => {
     const msgs = [withUsage("a", 5_000), u("b"), withUsage("c", 6_000)];
     // From 1: what the FIRST turn spent is other context, so this window is the DELTA.
-    expect(realWindowTokens(msgs, 1)).toBe(1_000 + estimateTokens(serializeConversation(msgs.slice(2))));
+    expect(realWindowTokens(msgs, 1)).toBe(1_000 + estimateWindowTokens(msgs.slice(2)));
   });
 
   it("treats a recorded 0 as NO data, not as an empty prompt", () => {
     const zero = [u("a"), withUsage("zero", 0), u("b")];
     expect(realWindowTokens(zero)).toBeUndefined();
-    expect(estimateContextTokens(zero)).toBe(estimateTokens(serializeConversation(zero)));
+    expect(estimateContextTokens(zero)).toBe(estimateWindowTokens(zero));
   });
 
   it("only an ASSISTANT turn carries a cumulative count (a user row's meta is not usage)", () => {

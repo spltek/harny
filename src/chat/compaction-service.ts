@@ -12,6 +12,7 @@ import {
   compactHistory,
   compactionSpanTokens,
   estimateTokens,
+  estimateWindowTokens,
   fitTargetTokens,
   maxSummaryInputTokens,
   minExplicitTargetPercent,
@@ -151,7 +152,7 @@ export class CompactionService {
       0,
       this.deps.sessionConfig.configuredOutputTokens(rt),
     );
-    return minExplicitTargetPercent(usable, summaryBudgetTokens, estimateTokens(serializeConversation(plan.kept)));
+    return minExplicitTargetPercent(usable, summaryBudgetTokens, estimateWindowTokens(plan.kept));
   }
 
   needsAutoCompact(rt: SessionRuntime): boolean {
@@ -167,7 +168,7 @@ export class CompactionService {
     // The percentage the bar shows, and NOTHING on top of it: the provider's count when there is
     // one (the same number the footer displays), the estimate only until the first report. A
     // heuristic max()'d over a real measurement can only agree with the bar by accident.
-    const tokens = knownTokens > 0 ? knownTokens : estimateTokens(serializeConversation(messages));
+    const tokens = knownTokens > 0 ? knownTokens : estimateWindowTokens(messages);
     return shouldCompact(
       tokens,
       usableContext(window, this.deps.sessionConfig.budgetReserve(rt)),
@@ -191,7 +192,7 @@ export class CompactionService {
     // window after compaction even though the text looks small. Use the reported ratio to
     // project any candidate, rather than losing it or treating the full gap as permanent
     // overhead (images in a summarized span are gone).
-    const activeEstimate = estimateTokens(serializeConversation(all.slice(activeStart)));
+    const activeEstimate = estimateWindowTokens(all.slice(activeStart));
     const reportedTokens = rt.contextTokens ?? 0;
     // Where the rebuilt window must LAND (session policy, see compactionSettings). This
     // replaces the old fixed recent budget: the verbatim tail is whatever the summary
@@ -256,7 +257,7 @@ export class CompactionService {
     // A summary can overshoot the budget it was asked for. The compaction is still WRITTEN (the
     // span is covered, which is what matters), but the session may be over its window again —
     // which the send guard turns into a stated block instead of a lost request.
-    const projectedEstimate = estimateTokens(serializeConversation(result.history));
+    const projectedEstimate = estimateWindowTokens(result.history);
     const projectedLanding = projectReportedTokens(projectedEstimate, reportedTokens, activeEstimate);
     if (projectedLanding > usable) {
       infoLog(
@@ -283,7 +284,7 @@ export class CompactionService {
           this.deps.sessionConfig.configuredOutputTokens(rt),
         ),
         keepBudgetTokens: result.keepBudgetTokens,
-        keptTokens: estimateTokens(serializeConversation(result.kept)),
+        keptTokens: estimateWindowTokens(result.kept),
         summaryBudgetTokens: result.summaryBudgetTokens,
         summaryTokens: result.summaryTokens,
         summarizedCount: result.summarized.length,
@@ -331,8 +332,7 @@ export class CompactionService {
     // delta across it): the summary rewrote the prefix, so re-estimating the
     // whole history would no longer match the provider's numbers.
     const keptFrom = result.kept.length > 0 ? messages.indexOf(result.kept[0]) : -1;
-    const keptTokens =
-      keptFrom >= 0 ? (realWindowTokens(messages, keptFrom) ?? estimateTokens(serializeConversation(result.kept))) : 0;
+    const keptTokens = keptFrom >= 0 ? (realWindowTokens(messages, keptFrom) ?? estimateWindowTokens(result.kept)) : 0;
     // The checkpoint is the TAIL of the rebuilt history: the preserved past sits
     // before it, so the pair is no longer at index 0.
     const next =

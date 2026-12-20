@@ -11394,10 +11394,12 @@ describe("context metrics line", () => {
     expect(title).toContain("2.1M reserved for the response");
   });
 
-  it("play on a session bigger than its context asks the host WHY instead of sending", async () => {
+  it("play on a session bigger than its context still SENDS: the host compacts first", async () => {
     // The state a smaller window leaves behind: 400k of transcript, 128k of usable context (a
-    // 1M window reduced to 144k, or a model switch). No request can be accepted, so the gesture
-    // must not pretend to send — it asks, and the host answers with the dialog (the numbers).
+    // 1M window reduced to 144k, or a model switch). The panel has no wall of its own — the
+    // decision belongs to the turn (`compactBeforeRun`), which compacts BEFORE the request. So
+    // the gesture is an ordinary send; only if the compaction frees nothing does the host take
+    // the paint back with a typed refusal.
     await loadView();
     hostMessage({
       type: "config",
@@ -11414,17 +11416,10 @@ describe("context metrics line", () => {
     });
     const input = document.getElementById("user-input") as HTMLTextAreaElement;
     input.value = "one more thing";
-    const painted = document.querySelectorAll(".msg").length;
     posted.length = 0;
     (document.getElementById("send-btn") as HTMLButtonElement).click();
-    expect(posted).toContainEqual({ type: "contextBlocked" });
-    expect(posted.some((m: any) => m.type === "send")).toBe(false);
-    // Nothing was painted and the typed text was NOT eaten: being refused costs nothing. No
-    // optimistic user bubble joins the seeded transcript, and nothing was streamed in.
-    expect(document.querySelectorAll(".msg").length).toBe(painted);
-    expect(document.getElementById("messages")?.textContent ?? "").not.toContain("one more thing");
-    expect(document.querySelectorAll(".msg.assistant.streaming").length).toBe(0);
-    expect(input.value).toBe("one more thing");
+    expect(posted.some((m: any) => m.type === "send")).toBe(true);
+    expect(posted.some((m: any) => m.type === "contextBlocked")).toBe(false);
     // The footer says the same thing where the numbers are, and stays reachable.
     const card = tipTextOf(document.getElementById("met-pct") as HTMLElement);
     expect(card).toContain("400k");

@@ -3677,14 +3677,10 @@ function send(): void {
     vscode.postMessage({ type: "openSessionFolder", id: activeId });
     return;
   }
-  // A session bigger than its context can read has no room for another message, and the host
-  // refuses it anyway (see the context guard). Nothing is painted and nothing is lost: the
-  // gesture becomes the QUESTION — the host answers with the dialog that names the numbers and
-  // the one order that gets out of it. The footer carries the same fact as a card.
-  if (overContext()) {
-    vscode.postMessage({ type: "contextBlocked" });
-    return;
-  }
+  // No context wall here: a session bigger than its context can read is compacted BEFORE the
+  // request (the host decides per turn, in `compactBeforeRun`), so the gesture is a normal send
+  // — the paint, the compaction and the run. Only if the compaction frees nothing does the host
+  // take the paint back with a typed refusal. The footer still carries the fact as a card.
   const text = inputEl.value.trim();
   const attachments = attachedFiles.slice();
   // A file whose payload could not survive a reload must NOT be sent as an empty

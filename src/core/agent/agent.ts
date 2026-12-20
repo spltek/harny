@@ -11,8 +11,8 @@ import {
   matchedOverflowSignature,
   overflowLimitFromError,
 } from "../llm/context-overflow";
-import { estimateTokens } from "../sessions/compactor";
-import { IMAGE_TOKENS, type ImageFacts } from "./tool-images";
+import { estimateTokens, messageTokens } from "../sessions/compactor";
+import { type ImageFacts } from "./tool-images";
 import type { LLMProviderFactory, Usage } from "../llm/types";
 import type { Tool, ToolCall, ToolRegistry, ToolResult } from "../tools";
 import { DEFAULT_ANALYZE_POLICY, type AnalyzePolicy } from "../tools/tool";
@@ -1072,15 +1072,7 @@ export class Agent implements ChatController {
     // misses a whole payload under-reports the fill, and under-reporting here means a
     // size rejection goes unrecognised and the session dies instead of recovering.
     return this.llmConversation().reduce(
-      (total, m) =>
-        total +
-        estimateTokens(m.content ?? "") +
-        estimateTokens((m.toolCalls ?? []).map((tc) => JSON.stringify(tc.arguments)).join("")) +
-        (m.images?.length ?? 0) * IMAGE_TOKENS +
-        // Reasoning pass-back: the wire carries reasoning_details OR the plaintext
-        // `thinking`, NEVER both — so counting both would double it. Same rule as the
-        // converter, which is the only place that decides it.
-        estimateTokens(m.reasoningDetails?.length ? JSON.stringify(m.reasoningDetails) : (m.thinking ?? "")),
+      (total, m) => total + messageTokens(m),
       estimateTokens(system) + estimateTokens(JSON.stringify(definitions)),
     );
   }

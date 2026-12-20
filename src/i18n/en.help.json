@@ -72,7 +72,7 @@
     "metrics.cacheWrite": "Tokens written into the prompt cache: {written}.",
     "metrics.ctx": "{window} context window − {reserve} reserved for the response = {usable} usable tokens.",
     "metrics.ctxNoReserve": "{window} context window (no response reserve).",
-    "metrics.over": "{used} tokens held and only {usable} usable: another message would not fit. Press play to see how to make room.",
+    "metrics.over": "{used} tokens held and only {usable} usable: another message would not fit as it stands. Play compacts first and makes room.",
     "metrics.tokens": "Input tokens used in this context window.",
     "metrics.tokensExact": "Exactly {used} input tokens in this context.",
     "mode.analyze": "Analyze: read-only — it inspects but never modifies files.",
