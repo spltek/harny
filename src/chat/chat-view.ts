@@ -1,27 +1,15 @@
 import type { ExtensionContext, WebviewView, WebviewViewProvider, WebviewViewResolveContext } from "vscode";
 import {
-  EMPTY_TOOL_SCOPE,
   declaresReadOnlyInAnalyze,
   mcpPrefix,
-  normalizeToolScope,
   reconcileToolScope,
   sanitizeToolNamePart,
   type ToolScope,
 } from "../core/tools/tool-scope";
 import type { McpServerStatus } from "../core/mcp/types";
-import { Uri, window, workspace } from "vscode";
+import { Uri, workspace } from "vscode";
 import * as fs from "fs";
-import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
-import type {
-  ConfigProvider,
-  HarnyConfig,
-  ProviderCatalog,
-  ProviderEditorData,
-  ThinkingLevel,
-} from "../core/config/types";
-import { isThinkingLevel } from "../core/config/types";
-import { SessionConfigProvider } from "../core/config/session-config-provider";
+import type { ConfigProvider, HarnyConfig, ProviderCatalog, ThinkingLevel } from "../core/config/types";
 import { requiresApiKey } from "../core/config/requires-api-key";
 import type { ModelInfo, ModelListProvider } from "../core/llm/model-list";
 import { modelsDevProviderCandidates } from "../core/llm/models-dev";
@@ -45,13 +33,11 @@ import type { AttachmentService } from "./attachment-service";
 import type { AttachmentPart } from "./attachment-types";
 import { WorkspaceActions } from "./workspace-actions";
 import { ModalStallGuard } from "./modal-stall-guard";
-import { workspaceGoneRunNote, workspaceGoneSendNote } from "../core/agent/workspace-gone";
-import { noSessionNote, untrustedBuildNote } from "../core/agent/workspace-trust";
+import { workspaceGoneRunNote } from "./workspace-gone-notes";
+import { untrustedBuildNote } from "./workspace-trust";
 import type { PendingOpenAction, PendingOpens } from "./pending-open";
 import { debugLog, infoLog } from "../logger";
-import { preprocessJsonc } from "../core/config/jsonc";
 import { renderViewHtml } from "./view-html";
-import { toTemperature, toTopP } from "./temperature";
 import {
   CONTEXT_SLIDER_STEP,
   DEFAULT_CONTEXT_WINDOW,
@@ -61,8 +47,6 @@ import {
   MIN_OUTPUT_TOKENS,
   OUTPUT_SLIDER_STEP,
   reachableStep,
-  REQUEST_SAFETY_MARGIN,
-  REQUEST_SAFETY_MARGIN_SHARE,
   clampAdoptedContextWindow,
   clampAdoptedOutputTokens,
   clampContextWindow,
@@ -70,48 +54,40 @@ import {
   toContextWindow,
   toOutputTokens,
   usableContext,
-} from "./context-window";
+} from "../core/config/context-window";
 import { PanelModalQueue } from "./panel-modal-queue";
 import {
   Compactor,
-  DEFAULT_COMPACTION,
   CompactionSettings,
   autoTargetPercent,
   carriedState,
-  clampTargetPercent,
-  compactHistory,
-  compactionSpanTokens,
   estimateContextTokens,
   estimateTokens,
   maxSummaryInputTokens,
-  minExplicitTargetPercent,
   newestWithin,
   planForTarget,
-  realWindowTokens,
   serializeConversation,
-  shouldCompact,
   targetTokensFor,
   toCompactionThresholdPercent,
   toTargetPercent,
-  trimHistory,
-  type CompactedHistory,
-  type TrimResult,
 } from "../core/sessions/compactor";
 import { CompactionTally } from "../core/sessions/compaction-tally";
 import type { SkillRegistry } from "../core/skills/skill-registry";
 import type { McpManager } from "../core/mcp";
-import { McpStdioClient, McpHttpClient, type McpClient } from "../core/mcp";
-import type { McpServerConfig, McpStdioServerConfig, McpHttpServerConfig } from "../core/config/types";
-import {
-  LOOP_GUARD_FIELD_RANGES,
-  clampLoopGuardOverrides,
-  loopGuardPresets,
-  normalizeLoopGuardSensitivity,
-  resolveLoopGuardOptions,
-} from "../core/agent/loop-guard";
+import type { McpServerConfig } from "../core/config/types";
+import { LOOP_GUARD_FIELD_RANGES, loopGuardPresets } from "../core/agent/loop-guard";
 import type { LoopGuardOptions } from "../core/agent/loop-guard";
 import { DEFAULT_MAX_PARALLEL_SUB_AGENTS } from "../core/agent/agent";
 import type { ContextOverflowEvidence } from "../core/agent/agent";
+import { CompactionService, type CompactionEvent } from "./compaction-service";
+import { ConfigurationMessageHandler } from "./message-handlers/configuration-messages";
+import { SessionSettingsMessageHandler } from "./message-handlers/session-settings-messages";
+import { RunControlMessageHandler } from "./message-handlers/run-control-messages";
+import { SessionNavigationMessageHandler } from "./message-handlers/session-navigation-messages";
+import { WorkspaceMessageHandler } from "./message-handlers/workspace-messages";
+import { PanelLifecycleMessageHandler } from "./message-handlers/panel-lifecycle-messages";
+import { ModelLimitStore } from "./model-limit-store";
+import { SessionConfigService } from "./session-config-service";
 import type { ChatHistory } from "../core/history/chat-history";
 import type { ChatMessage } from "../core/history/types";
 
@@ -166,53 +142,6 @@ function assetVersion(fsPath: string): string {
   }
 }
 
-/** Convert a pasted `file://` URI or plain path to a local filesystem path. */
-function toLocalPath(input: string): string {
-  const raw = input.trim();
-  if (!raw) return "";
-  if (raw.startsWith("file://")) {
-    try {
-      const url = new URL(raw);
-      let p = decodeURIComponent(url.pathname);
-      if (/^\/[A-Za-z]:\//.test(p)) p = p.slice(1); // Windows /C:/... -> C:/...
-      return p;
-    } catch {
-      return raw.replace(/^file:\/\//, "");
-    }
-  }
-  return raw;
-}
-
-/** What a pasted or dropped string NAMED, as something the attachment service can look at.
- *
- * A path reaches the panel in three shapes and all three mean "go and look here", which is why none
- * of them may be thrown away for being written differently:
- *   · absolute — `/Users/me/proj`, `\\\\server\\share`, `C:\\dev\\app`;
- *   · HOME-relative — `~/proj` is how people type a home folder, and no shell is involved to expand
- *     the tilde for them;
- *   · WORKSPACE-relative — `src/chat/webview/view.ts` is how a file is named in a conversation, and
- *     the workspace is the only base the panel and the host share.
- *
- * Anything else comes back unchanged: `fromPaths` will not find it and `refusalReason` will say so,
- * which is exactly how the reader's text gets back into the prompt (see the panel's `attachRefused`
- * handler). Nothing here can lose a character. */
-function resolvePastedPath(input: string, root: string | undefined): string {
-  const local = toLocalPath(input);
-  if (!local) return "";
-  if (local === "~") return homedir();
-  if (/^~[\\/]/.test(local)) return join(homedir(), local.slice(2));
-  if (isAbsolute(local)) return local;
-  // A Windows path on a POSIX host (or the reverse) is left alone: `C:\dev` is absolute to the
-  // READER even where `isAbsolute` disagrees, and resolving it against the workspace would invent a
-  // file name. It fails to attach, and the text comes back.
-  if (/^[A-Za-z]:[\\/]/.test(local) || /^\\\\/.test(local)) return local;
-  // JOIN, not `resolve`: the base is the WORKSPACE and nothing else. `resolve` also consults the
-  // process, so a Windows root written without a drive (`\work\app` — a test's fake folder, and
-  // any root a caller hands over unqualified) came back as `D:\work\app\…`: the runner's cwd drive
-  // in front of a path the reader typed. `join` has no cwd to consult. (windows-latest, 1d5e487.)
-  return root ? join(root, local) : local;
-}
-
 /**
  * Single side-view (webview view) hosting: a hideable sessions list, a tab bar
  * of the open sessions, and the ACTIVE chat (overlapping tabs — one chat
@@ -253,9 +182,10 @@ export class ChatViewProvider implements WebviewViewProvider {
   /** models.dev context windows resolved for hosts that do NOT report one
    * (e.g. opencode-go), keyed by `provider|model`. Filled in the background so
    * the model LIST shows the same window that selecting the model adopts. */
-  private readonly modelsDevContext = new Map<string, number>();
+  private readonly modelsDevContext: Map<string, number>;
   /** models.dev MAX OUTPUT tokens, parallel to {@link modelsDevContext}. */
-  private readonly modelsDevOutput = new Map<string, number>();
+  private readonly modelsDevOutput: Map<string, number>;
+  private readonly sessionConfigService: SessionConfigService;
   /** `provider|model` keys already looked up this session (avoid re-hitting the
    * catalog on every config push). */
   private readonly modelsDevAttempted = new Set<string>();
@@ -283,6 +213,14 @@ export class ChatViewProvider implements WebviewViewProvider {
    *  A log answers "what happened here"; only a ratio answers "is the trim a rare
    *  rescue or the normal path" — which is a question about the tuning. */
   private readonly tally = new CompactionTally();
+  private readonly compactionService: CompactionService;
+  private readonly configurationMessages: ConfigurationMessageHandler;
+  private readonly sessionSettingsMessages: SessionSettingsMessageHandler;
+  private readonly runControlMessages: RunControlMessageHandler;
+  private readonly sessionNavigationMessages: SessionNavigationMessageHandler;
+  private readonly workspaceMessages: WorkspaceMessageHandler;
+  private readonly panelLifecycleMessages: PanelLifecycleMessageHandler;
+  private readonly unsubscribeCompaction: () => void;
   /** Per-session queue of messages typed while the agent works (queue/steer). */
   private readonly pendingQueue: PendingInputQueue;
   /** The AbortController of each session's IN-FLIGHT compaction: the Stop button cancels the
@@ -325,6 +263,34 @@ export class ChatViewProvider implements WebviewViewProvider {
   private isCompacting(sessionId: string): boolean {
     return this.registry.get(sessionId)?.engine.compacting === true;
   }
+
+  private onCompactionEvent(event: CompactionEvent): void {
+    const active = this.activeId === event.rt.sessionId;
+    if (event.type === "runStarted") {
+      if (active) this.view?.webview.postMessage({ type: "compactStart", sessionId: event.rt.sessionId });
+      return;
+    }
+    if (event.type === "contextAdopted") {
+      if (active) this.pushConfigSoon();
+      return;
+    }
+    if (event.type === "overflowFinished") {
+      if (active && event.compacted) {
+        this.refreshTranscript(event.rt);
+        void this.pushConfig();
+      }
+      return;
+    }
+    if (active) {
+      if (event.compacted) this.refreshTranscript(event.rt);
+      this.view?.webview.postMessage({
+        type: "compactDone",
+        ok: event.compacted,
+        sessionId: event.rt.sessionId,
+      });
+      this.pushConfigSoon();
+    }
+  }
   /** A refresh was requested while a modal was open: run it once the queue
    * drains, instead of rebuilding the page (which would wipe the modal). */
   private refreshDeferred = false;
@@ -352,7 +318,7 @@ export class ChatViewProvider implements WebviewViewProvider {
        * It does not hide the panel — an extension that vanishes reads as a broken one (see
        * `capabilities.untrustedWorkspaces` in package.json) — it changes what a session can DO:
        * the mode resolves to Analyze, and asking for Build is answered with the reason
-       * (`core/agent/workspace-trust.ts`) instead of being stored and silently ignored.
+       * (`chat/workspace-trust.ts`) instead of being stored and silently ignored.
        *
        * Absent = trusted (tests, other embedders): no trust verdict to consult is not the same as
        * "this folder is dirty".
@@ -383,8 +349,71 @@ export class ChatViewProvider implements WebviewViewProvider {
       mcp?: McpManager;
       /** Full-text search across sessions (SQLite FTS5). Absent = no search. */
       searchSessions?: (query: string) => { sessionId: string; snippet: string }[];
+      modelLimits?: ModelLimitStore;
+      sessionConfig?: SessionConfigService;
+      compactionService?: CompactionService;
     } = {},
   ) {
+    const modelLimits = options.modelLimits ?? new ModelLimitStore();
+    this.modelsDevContext = modelLimits.context;
+    this.modelsDevOutput = modelLimits.output;
+    this.sessionConfigService =
+      options.sessionConfig ?? new SessionConfigService({ config: this.config, registry, providers, modelLimits });
+    this.compactionService =
+      options.compactionService ??
+      new CompactionService({
+        registry,
+        sessions,
+        sessionConfig: this.sessionConfigService,
+        compactor: options.compactor,
+        compaction: options.compaction,
+        manualKeepFraction: options.manualKeepFraction,
+        tally: this.tally,
+      });
+    this.unsubscribeCompaction = this.compactionService.subscribe((event) => this.onCompactionEvent(event));
+    this.configurationMessages = new ConfigurationMessageHandler({
+      providers,
+      modelList,
+      registry,
+      skills: options.skills,
+      mcp: options.mcp,
+      post: (message) => this.view?.webview.postMessage(message),
+      pushConfig: () => this.pushConfig(),
+      skillCatalog: () => this.skillCatalog(),
+      mcpEditorData: () => this.mcpEditorData(),
+      workingIds: () => this.workingIds(),
+      isWorking: (id) => this.isWorking(id),
+      config: () => this.config.get(),
+      alert: (opts) => this.inPanelAlert(opts),
+    });
+    this.sessionSettingsMessages = new SessionSettingsMessageHandler({
+      providers,
+      sessions,
+      sessionConfig: this.sessionConfigService,
+      mcp: options.mcp,
+      activeRuntime: () => this.activeRuntime(),
+      post: (message) => this.view?.webview.postMessage(message),
+      pushConfig: () => this.pushConfig(),
+      fetchHostModels: (provider) => this.fetchHostModels(provider),
+      ensureModelLimits: (rt, model, provider, alert, adoptedCtx, adoptedOut) =>
+        this.ensureModelLimits(rt, model, provider, alert, adoptedCtx, adoptedOut),
+      userLimitsFor: (provider, model) => this.userLimits.get(`${provider}|${model}`),
+      rememberContext: (provider, model, value) => this.modelsDevContext.set(`${provider}|${model}`, value),
+      rememberOutput: (provider, model, value) => this.modelsDevOutput.set(`${provider}|${model}`, value),
+      commitSetting: (persist) => this.commitSetting(persist),
+      workspaceTrusted: () => this.workspaceTrusted(),
+      setSessionMode: (rt, mode) => this.setSessionMode(rt, mode),
+      applyLoopGuard: (rt) => this.applyLoopGuard(rt),
+      isCompacting: (sessionId) => this.isCompacting(sessionId),
+      alert: (opts) => this.inPanelAlert(opts),
+      compactNow: (rt) => this.compactNow(rt),
+      targetFloorFor: (rt) => this.targetFloorFor(rt),
+      compactionSettings: (rt) => this.compactionSettings(rt),
+      postCompactionPreview: (msg) => this.postCompactionPreview(msg),
+      setInteractiveHelp: (enabled) => {
+        this.interactiveHelp = enabled;
+      },
+    });
     // Folder flows go through one injectable object: a test can prove the provider
     // never reaches for `vscode` itself, and a new flow is a call, not a new command.
     this.workspace = options.workspace ?? new WorkspaceActions();
@@ -405,6 +434,51 @@ export class ChatViewProvider implements WebviewViewProvider {
     this.pendingQueue = new PendingInputQueue({
       buildContext: (files) => this.attachments.buildContext(files),
       post: (sessionId, items) => this.postPending(sessionId, items),
+    });
+    this.runControlMessages = new RunControlMessageHandler({
+      pendingQueue: this.pendingQueue,
+      activeRuntime: () => this.activeRuntime(),
+      workspaceReady: () => this.workspaceReady(),
+      currentFolder: () => this.options.currentFolder?.() ?? "",
+      enginePort: (rt) => this.enginePort(rt),
+      post: (message) => this.view?.webview.postMessage(message),
+    });
+    this.sessionNavigationMessages = new SessionNavigationMessageHandler({
+      registry,
+      setActive: (id) => this.setActive(id),
+      closeTab: (id) => this.closeTab(id),
+      createNew: () => this.createNew(),
+      openSession: (id) => this.openSession(id),
+      renameSession: (id) => this.renameSession(id),
+      branchSession: (id) => this.branchSession(id),
+      branchAt: (index) => this.branchAt(index),
+      truncateAt: (index) => this.truncateAt(index),
+      deleteSession: (id) => this.deleteSession(id),
+      sessionsManagerPayload: (show) => this.sessionsManagerPayload(show),
+      dropPendingSessionMeta: () => this.dropPendingSessionMeta(),
+      sessionsForView: () => this.sessionsForView(),
+      searchSessions: options.searchSessions,
+      post: (message) => this.view?.webview.postMessage(message),
+    });
+    this.workspaceMessages = new WorkspaceMessageHandler({
+      attachments,
+      currentFolder: () => this.currentFolder(),
+      hasView: () => !!this.view,
+      openWorkspace: () => this.openWorkspace(),
+      openSessionFolder: (id) => this.openSessionFolder(id),
+      changeSessionFolder: (id) => this.changeSessionFolder(id),
+      post: (message) => this.view?.webview.postMessage(message),
+    });
+    this.panelLifecycleMessages = new PanelLifecycleMessageHandler({
+      pageReplaced: () => this.modals.pageReplaced(),
+      flushModals: () => this.modals.flush(),
+      postSwitchView: (force) => this.postSwitchView(force),
+      modalResponse: (id, value) => this.onPanelModalResponse(id, value),
+      runVacuum: () => this.runVacuum(),
+      vacuumStats: () => this.sessions.dbVacuumStats(),
+      openVacuumModal: (stats) => this.openVacuumModal(stats),
+      setVacuumThreshold: (percent) => this.setVacuumThreshold(percent),
+      setVacuumMinFreeMB: (mb) => this.setVacuumMinFreeMB(mb),
     });
     // The panel is the ONLY listener for history writes: a write moves the session's
     // `updatedAt` and the list on screen follows it. Registered HERE, not in the
@@ -1507,6 +1581,7 @@ export class ChatViewProvider implements WebviewViewProvider {
    * could fire against a closed store.
    */
   dispose(): void {
+    this.unsubscribeCompaction();
     this.telemetry.stop();
     if (this.configSoonTimer !== undefined) {
       clearTimeout(this.configSoonTimer);
@@ -1714,840 +1789,16 @@ export class ChatViewProvider implements WebviewViewProvider {
     }));
   }
 
-  private async onMessage(msg: any): Promise<void> {
+  private onMessage(msg: any): Promise<void> {
     debugLog("view message:", JSON.stringify(msg)?.slice(0, 120));
-    const rt = this.activeRuntime();
-    switch (msg.type) {
-      // ── "the page is here" ────────────────────────────────────────────────────────────────────
-      // The one message that makes every OTHER message trustworthy. A gesture that changed the
-      // folder asks for a session on a host that has just been reloaded (`pendingOpens`), and
-      // `runWhenReady` finishes it the moment the view OBJECT exists — which is too early: it is
-      // set before `refresh()`, and `webview.html = …` only STARTS loading a document. A
-      // `postMessage` sent in that window is dropped, not queued.
-      //
-      // That is the reported bug: change folder from a session of ANOTHER folder, and the tab
-      // appeared with an EMPTY transcript — the HTML had been built before the session became
-      // active, and the `switchView` that carried the messages died in a document that did not
-      // exist yet. Closing and reopening the view rebuilt the page and everything was there.
-      // So the page now says it is alive (last line of `webview/view.ts`) and the host answers
-      // with the CURRENT state: a post that landed nowhere is told again, and a page that comes
-      // up after a slow load is reconciled with whatever happened meanwhile. Cheap by
-      // construction — no timer, no retry, one message per page load.
-      case "ready":
-        // The document is ALIVE: the only moment a `postMessage` is guaranteed to be heard.
-        // A modal queued while there was no page (or while this one was loading) is shown
-        // NOW — it used to be posted into the void, its promise never resolved, and every
-        // later refresh deferred behind it until the stall guard gave up (a frozen panel).
-        // A brand-new document: it cannot be showing a dialog (the old one went away with
-        // it), so the head is marked as not-shown and shown again right here. This is also
-        // the recovery for a modal posted while the document was still LOADING — the post
-        // landed nowhere, and without this the queue would wait for an answer to a dialog
-        // that was never drawn (and every later refresh would defer behind it).
-        this.modals.pageReplaced();
-        this.modals.flush();
-        await this.postSwitchView(true);
-        break;
-      case "switchTab":
-        if (typeof msg.id === "string") await this.setActive(msg.id);
-        break;
-      case "closeTab":
-        if (typeof msg.id === "string") await this.closeTab(msg.id);
-        break;
-      case "reorderTabs":
-        // Drag & drop on the tab strip. The view has ALREADY moved the tab, so only
-        // the host's order is updated: a postSwitchView here would rebuild the
-        // transcript (and restore its scroll position) for a purely cosmetic change,
-        // and every later switchView carries the new order anyway.
-        if (Array.isArray(msg.ids)) {
-          this.registry.reorder(msg.ids.filter((id: unknown): id is string => typeof id === "string"));
-        }
-        break;
-      case "newSession":
-        await this.createNew();
-        break;
-      case "openSession":
-        if (typeof msg.id === "string") this.openSession(msg.id);
-        break;
-      case "renameSession":
-        if (typeof msg.id === "string") await this.renameSession(msg.id);
-        break;
-      case "branchSession":
-        if (typeof msg.id === "string") await this.branchSession(msg.id);
-        break;
-      case "branchAt":
-        await this.branchAt(Number(msg.index));
-        break;
-      case "truncateAt":
-        await this.truncateAt(Number(msg.index));
-        break;
-      case "deleteSession":
-        if (typeof msg.id === "string") await this.deleteSession(msg.id);
-        break;
-      case "getAllSessions":
-        // show:true — the user clicked the gear: the form opens with this data.
-        this.view?.webview.postMessage(this.sessionsManagerPayload(true));
-        break;
-      case "refreshSessions":
-        // The list's section was just OPENED: re-read it so the ORDER is current.
-        // The order is owned here (`SessionManager.list()` sorts most recent first),
-        // but a live date patch never moves a row, so the list on screen can be
-        // ranked by dates that have since changed. One `SELECT *`, and NOT a
-        // `switchView`: the transcript, the config and the live turn are untouched.
-        // It also carries every date, so whatever patch was still pending is now
-        // redundant.
-        this.dropPendingSessionMeta();
-        this.view?.webview.postMessage({ type: "sessions", sessions: this.sessionsForView() });
-        break;
-      case "openWorkspace":
-        // The home screen's CTA: pick a folder and open it as the workspace. No session is
-        // touched ("New session" is its own flow, which remembers that a session was next).
-        await this.openWorkspace();
-        break;
-      case "openSessionFolder":
-        // A HOME row: open the folder that session lives in (the picker when that folder
-        // is gone or unset — see openSessionFolder). A session is never opened here: with
-        // no root its tools would run in `process.cwd()`.
-        if (typeof msg.id === "string") await this.openSessionFolder(msg.id);
-        break;
-      case "searchSessions": {
-        // Full-text search over session messages: reply with the matching ids.
-        // `scope` (main list vs all-sessions modal) is echoed so the webview
-        // routes the reply to the right filter.
-        const query = typeof msg.query === "string" ? msg.query : "";
-        this.view?.webview.postMessage({
-          type: "sessionsSearchResult",
-          query,
-          scope: msg.scope === "main" ? "main" : "modal",
-          matches: this.options.searchSessions?.(query) ?? [],
-        });
-        break;
-      }
-      case "sessionsManagerChangeFolder":
-        if (typeof msg.id === "string") await this.changeSessionFolder(msg.id);
-        break;
-      case "sessionsManagerOpenFolder":
-        if (typeof msg.id === "string") await this.openSessionFolder(msg.id);
-        break;
-      case "modalResponse": {
-        if (typeof msg.id === "number") this.onPanelModalResponse(msg.id, msg.value);
-        break;
-      }
-      case "runVacuum":
-        await this.runVacuum();
-        break;
-      case "openVacuumModal":
-        // NOT awaited: the modal stays open until the user closes it.
-        void this.openVacuumModal(this.sessions.dbVacuumStats());
-        break;
-      case "setVacuumThreshold":
-        await this.setVacuumThreshold(Number(msg.percent));
-        break;
-      case "setVacuumMinFreeMB":
-        await this.setVacuumMinFreeMB(Number(msg.mb));
-        break;
-      case "getConfig":
-        await this.pushConfig();
-        break;
-      case "getSkills":
-        // Lightweight (no network): the webview re-reads the installed skills
-        // when the control stack is expanded or the panel regains focus, so an
-        // install/REMOVE shows up at once. Invalidate the cache to force a scan.
-        this.options.skills?.invalidate();
-        this.view?.webview.postMessage({ type: "skills", skills: this.skillCatalog() });
-        break;
-      case "getMcpServers":
-        this.view?.webview.postMessage({ type: "mcpServers", data: this.mcpEditorData(), open: true });
-        break;
-      case "toggleMcpServer": {
-        // Enable/disable ONE server from the card: persisted with the config,
-        // then reconnect (a disabled server is not connected and exposes no tools).
-        const name = typeof msg.name === "string" ? msg.name : "";
-        const enabled = msg.enabled === true;
-        const servers = this.providers.readMcpServers?.() ?? {};
-        if (!name || !servers[name]) break;
-        infoLog(`[mcp] toggle "${name}" enabled=${enabled}`);
-        servers[name] = { ...servers[name], enabled };
-        const ok = this.providers.saveMcpServers?.(servers) ?? false;
-        if (ok) {
-          // ONLY this server: a full pass would respawn every other npx process, and the
-          // card would rewrite every row while the user is clicking in it.
-          await this.options.mcp?.connect(name);
-          this.view?.webview.postMessage({ type: "mcpServers", data: this.mcpEditorData() });
-          void this.pushConfig();
-        }
-        break;
-      }
-      case "saveMcpServers": {
-        const servers =
-          msg.servers && typeof msg.servers === "object" ? (msg.servers as Record<string, McpServerConfig>) : {};
-        // A REMOVAL breaks an in-flight turn that is using that server: its tools leave the
-        // registry immediately, and the model may be about to call one (the call would come back as
-        // "Unknown tool"). So a removal is refused WHILE a RUNNING session has that server on —
-        // and only then: a server nobody is using can be removed in a second, and one used by a
-        // session that is idle can too (it will simply not be there when that session next runs).
-        // Editing the file by hand skips this, which is why the graceful path stays tested.
-        const removed = Object.keys(this.providers.readMcpServers?.() ?? {}).filter((name) => !(name in servers));
-        const busyUsing = removed.flatMap((name) =>
-          this.registry
-            .listOpenIds()
-            .filter((id) => {
-              if (!this.isWorking(id)) return false;
-              const scope = this.registry.get(id)?.toolScope;
-              // An UNDECLARED scope ALLOWS every server (the legacy meaning, see toolScopeAllows),
-              // so a working session without one may well be using this very server — the brake
-              // must hold for it too, or it would be missing exactly where it matters most.
-              return !scope || scope.mcp.includes(name);
-            })
-            .map((id) => ({ id, name })),
-        );
-        if (busyUsing.length > 0) {
-          const [first] = busyUsing;
-          this.view?.webview.postMessage({
-            type: "mcpSaved",
-            ok: false,
-            reason: `Stop the run first — a session is using "${first.name}" right now`,
-          });
-          break;
-        }
-        const ok = this.providers.saveMcpServers?.(servers) ?? false;
-        if (ok) {
-          // Reconnect + re-register the MCP tools, then refresh the card/modal.
-          await this.options.mcp?.connect();
-          this.view?.webview.postMessage({ type: "mcpServers", data: this.mcpEditorData() });
-          void this.pushConfig();
-        }
-        this.view?.webview.postMessage({ type: "mcpSaved", ok });
-        break;
-      }
-      case "testMcpServer": {
-        const cfg = msg.server as McpServerConfig | undefined;
-        const isStdio = !!cfg && typeof cfg === "object" && "command" in cfg && !!cfg.command;
-        const isHttp = !!cfg && typeof cfg === "object" && "url" in cfg && !!cfg.url;
-        if (!isStdio && !isHttp) {
-          this.view?.webview.postMessage({
-            type: "mcpTested",
-            ok: false,
-            error: "A server needs 'command' (stdio) or 'url' (http).",
-          });
-          break;
-        }
-        const client: McpClient = isStdio
-          ? new McpStdioClient({
-              command: (cfg as McpStdioServerConfig).command,
-              args: (cfg as McpStdioServerConfig).args,
-              env: (cfg as McpStdioServerConfig).env,
-              timeoutMs: 15000,
-            })
-          : new McpHttpClient({
-              url: (cfg as McpHttpServerConfig).url,
-              headers: (cfg as McpHttpServerConfig).headers,
-              timeoutMs: 15000,
-            });
-        try {
-          await client.start();
-          const infos = await client.listTools();
-          this.view?.webview.postMessage({
-            type: "mcpTested",
-            ok: true,
-            toolCount: infos.length,
-            tools: infos.map((t) => t.name),
-          });
-        } catch (e) {
-          this.view?.webview.postMessage({
-            type: "mcpTested",
-            ok: false,
-            error: e instanceof Error ? e.message : String(e),
-          });
-        } finally {
-          client.close();
-        }
-        break;
-      }
-      case "getProvidersEditor":
-        this.view?.webview.postMessage({
-          type: "providersEditor",
-          data: this.providers.readProvidersEditor(),
-        });
-        break;
-      case "saveProviders": {
-        const data = msg.data;
-        if (!data || typeof data !== "object") break;
-        // A provider edit rewrites the endpoint/key that EVERY open run resolves on
-        // its NEXT request: while anything streams, that would silently change a run
-        // already in flight (the gears stay usable — the session manager does not
-        // touch runs — but this save does).
-        if (this.workingIds().length > 0) {
-          await this.inPanelAlert({
-            kind: "info",
-            title: "Sessions still working",
-            message:
-              "A session is still working: changing providers now would change the endpoint or key of a run already in flight.\n" +
-              "Stop the running sessions, then save.",
-            confirmText: "OK",
-          });
-          this.view?.webview.postMessage({ type: "providersSaved", ok: false });
-          break;
-        }
-        // The modal no longer edits the legacy global cap: carry the existing
-        // config value through so a providers save never wipes it.
-        const merged: ProviderEditorData = {
-          ...(data as ProviderEditorData),
-          maxParallelSubAgents:
-            (data as ProviderEditorData).maxParallelSubAgents ?? this.config.get().maxParallelSubAgents,
-        };
-        const ok = this.providers.saveProvidersEditor(merged);
-        if (ok) {
-          // Refresh the dropdown/thinking state from the new config immediately.
-          void this.pushConfig();
-        }
-        this.view?.webview.postMessage({ type: "providersSaved", ok });
-        break;
-      }
-      case "exportProviders": {
-        const data = this.providers.exportProviders();
-        const payload = JSON.stringify({ harny: 1, ...data }, null, 2) + "\n";
-        const target = await window.showSaveDialog({
-          saveLabel: "Export",
-          filters: { "Harny providers": ["json"] },
-          defaultUri: Uri.file("harny-providers.json"),
-        });
-        if (!target) break;
-        try {
-          await workspace.fs.writeFile(target, Buffer.from(payload, "utf8"));
-          this.view?.webview.postMessage({ type: "providersExported", ok: true, path: target.fsPath });
-        } catch (e) {
-          this.view?.webview.postMessage({ type: "providersExported", ok: false, error: (e as Error)?.message });
-        }
-        break;
-      }
-      case "importProviders": {
-        const picked = await window.showOpenDialog({
-          canSelectMany: false,
-          openLabel: "Import",
-          filters: { "Harny providers": ["json", "jsonc"] },
-        });
-        const uri = picked?.[0];
-        if (!uri) break;
-        try {
-          const text = Buffer.from(await workspace.fs.readFile(uri)).toString("utf8");
-          const parsed = JSON.parse(preprocessJsonc(text));
-          const ok = this.providers.importProviders(parsed, "merge");
-          this.view?.webview.postMessage({ type: "providersImported", ok, path: uri.fsPath });
-          if (ok) {
-            // Reload the editor with the merged providers + refresh the picker.
-            this.view?.webview.postMessage({ type: "providersEditor", data: this.providers.readProvidersEditor() });
-            void this.pushConfig();
-          }
-        } catch (e) {
-          this.view?.webview.postMessage({ type: "providersImported", ok: false, error: (e as Error)?.message });
-        }
-        break;
-      }
-      case "testProvider": {
-        const data = msg.data ?? {};
-        const baseUrl = typeof data.baseUrl === "string" ? data.baseUrl.trim() : "";
-        if (!baseUrl) break;
-        const apiKey = typeof data.apiKey === "string" ? data.apiKey : undefined;
-        try {
-          const models = await this.modelList.fetchModels({ baseUrl, apiKey });
-          this.view?.webview.postMessage({ type: "providersTested", ok: true, models });
-        } catch (e) {
-          this.view?.webview.postMessage({
-            type: "providersTested",
-            ok: false,
-            error: e instanceof Error ? e.message : String(e),
-          });
-        }
-        break;
-      }
-      case "setModel": {
-        const rt = this.activeRuntime();
-        if (!rt || typeof msg.model !== "string" || !msg.model.trim()) break;
-        const model = msg.model.trim();
-        const provider = typeof msg.provider === "string" && msg.provider.trim() ? msg.provider.trim() : undefined;
-        rt.model = model;
-        rt.modelProvider = provider;
-        // Reasoning provider: default to Medium only when the session has no
-        // explicit level. NON-reasoning provider: drop a stale level so it is
-        // never sent as an unsupported param.
-        if (provider) {
-          const entry = this.providers.getProvider(provider);
-          // The PROVIDER's declared thinking mode is authoritative here: the
-          // composite config may still carry the PREVIOUS provider's override.
-          const mode = entry?.thinkingMode;
-          const reasoning = mode === "bool" || mode === "effort" || mode === "type" || mode === "reasoning";
-          if (!reasoning) rt.thinkingLevel = undefined;
-          else if (!rt.thinkingLevel) rt.thinkingLevel = "medium";
-        }
-        // If the host reports this model's limits, adopt them (the compaction
-        // ceiling + the output cap follow the real model). When the host is
-        // unreachable the limits stay UNKNOWN, so the DEFAULT fallback below
-        // applies (never the previous model's values).
-        let adoptedCtx: number | undefined;
-        let adoptedOut: number | undefined;
-        if (provider) {
-          try {
-            const infos = await this.fetchHostModels(provider);
-            const info = infos.find((m) => m.id === model);
-            if (info?.contextLength && info.contextLength > 0)
-              adoptedCtx = clampAdoptedContextWindow(info.contextLength);
-            if (info?.maxOutputTokens && info.maxOutputTokens > 0)
-              adoptedOut = clampAdoptedOutputTokens(info.maxOutputTokens);
-          } catch {
-            /* host unreachable: leave the limits unknown (default below) */
-          }
-        }
-        // KNOWN model: adopt its real limits. UNKNOWN model: fall back to the
-        // DEFAULTS (context 128k / output = the provider's maxTokens or 8 192)
-        // — never keep the PREVIOUS model's values.
-        const entryMaxTokens = provider ? this.providers.getProvider(provider)?.maxTokens : undefined;
-        // A model the USER already sized (answered in the "Model limits unknown"
-        // form): that answer outranks the provider default — otherwise coming back
-        // to a local model would re-ask and throw away what was typed. What the
-        // HOST reports still wins: it is the model's own declaration.
-        const answered = provider ? this.userLimits.get(`${provider}|${model}`) : undefined;
-        rt.contextWindow = adoptedCtx ?? answered?.context ?? DEFAULT_CONTEXT_WINDOW;
-        rt.outputTokens =
-          adoptedOut ??
-          answered?.output ??
-          (typeof entryMaxTokens === "number"
-            ? Math.min(this.ceilingsFor(provider, model).out, Math.max(1, Math.round(entryMaxTokens)))
-            : DEFAULT_OUTPUT_TOKENS);
-        if (adoptedCtx && provider) this.modelsDevContext.set(`${provider}|${model}`, adoptedCtx);
-        if (adoptedOut && provider) this.modelsDevOutput.set(`${provider}|${model}`, adoptedOut);
-        this.sessions.saveSettings(rt.sessionId, {
-          model,
-          ...(provider ? { modelProvider: provider } : {}),
-          // Always sent so switching to a NON-reasoning provider CLEARS a stale
-          // level instead of leaving it in the DB.
-          thinkingLevel: rt.thinkingLevel,
-          contextWindow: rt.contextWindow,
-          outputTokens: rt.outputTokens,
-        });
-        // ALSO persist the choice as the config default (top-level `model`,
-        // comment-preserving): the README's promise, and it is what new
-        // consumers/other windows read. The session value above still wins at
-        // runtime.
-        this.providers.saveModelSelection?.(model, provider);
-        // Lightweight config push (no full HTML rebuild: the typed prompt,
-        // scroll and streaming state are preserved).
-        void this.pushConfig();
-        // The host did not report one/both limits (e.g. OpenCode Go): resolve
-        // them from models.dev in the background and update the panel.
-        if (!adoptedCtx || !adoptedOut) void this.ensureModelLimits(rt, model, provider, true, adoptedCtx, adoptedOut);
-        break;
-      }
-
-      case "setThinkingLevel": {
-        const rt = this.activeRuntime();
-        if (!rt || !isThinkingLevel(msg.level)) break;
-        rt.thinkingLevel = msg.level as ThinkingLevel;
-        this.commitSetting(() =>
-          this.sessions.saveSettings(rt.sessionId, { thinkingLevel: msg.level as ThinkingLevel }),
-        );
-        break;
-      }
-
-      case "setMode": {
-        const rt = this.activeRuntime();
-        if (msg.mode !== "analyze" && msg.mode !== "agent") break;
-        // From here on the panel has ALREADY painted the new mode (it is optimistic on purpose:
-        // the click must feel immediate). So every path below has to ANSWER — accepting silently
-        // leaves the paint standing over a decision nobody made, which is the worst of both. The
-        // answer is either the config push (the mode it carries is the host's truth, and the
-        // panel repaints from it) or a reason the reader can see.
-        if (!rt) {
-          // No active runtime (raced with a tab switch/close).
-          this.view?.webview.postMessage({ type: "denied", action: "setMode", reason: noSessionNote() });
-          void this.pushConfig();
-          break;
-        }
-        // Restricted Mode: a preference the host would refuse to honour must not be STORED —
-        // the panel would go on painting "Build" over a read-only run, which is the one thing
-        // worse than a refusal (a lie). The reason lands in the transcript, the surface being
-        // looked at; trusting the folder is the only way in, and it needs nothing else from us.
-        if (msg.mode === "agent" && !this.workspaceTrusted()) {
-          this.view?.webview.postMessage({ type: "denied", action: "setMode", reason: untrustedBuildNote() });
-          break;
-        }
-        this.setSessionMode(rt, msg.mode);
-        break;
-      }
-
-      case "setToolScope": {
-        // PER-SESSION tool scope: which MCP servers this conversation uses and which built-in tools
-        // it turned off. Written on the session (not the global config: installing a server is a
-        // machine fact, USING it is this conversation's decision) and read live by the agent, so
-        // the next turn already sees it — no reconnect, no restart.
-        const rt = this.activeRuntime();
-        if (!rt) break;
-        // A MISSING or malformed payload must change NOTHING: `normalizeToolScope(undefined)` is
-        // `undefined`, which means "nothing declared" — the ONE value that allows every server. So
-        // accepting it here would turn a garbled message into "this session may use everything".
-        if (!msg.scope || typeof msg.scope !== "object") {
-          void this.pushConfig(); // re-state the host's truth, so an optimistic UI cannot stick
-          break;
-        }
-        const scope = normalizeToolScope(msg.scope) ?? EMPTY_TOOL_SCOPE;
-        rt.toolScope = scope;
-        this.commitSetting(() => this.sessions.saveSettings(rt.sessionId, { toolScope: scope }));
-        void this.pushConfig();
-        break;
-      }
-
-      case "setMcpToolSelection": {
-        // The tools panel's Save, as INTENT: which of one server's tools this session may use, and
-        // which of them IT declares read-only for Analyze. Both are the SESSION's decision — the
-        // same tool can be shown and read-only here, hidden there — so they travel together and land
-        // in the same row, in ONE write. Nothing in the config file is touched: the file only seeds a
-        // new session (see seededAnalyzeList / seededToolOffList).
-        // The names are the host's business (sanitized prefix, merge with the other decisions): the
-        // webview never learns how a tool is spelled on the wire.
-        const server = typeof msg.server === "string" ? msg.server : "";
-        const rt = this.activeRuntime();
-        if (!server || !rt) break;
-        const all =
-          (this.options.mcp?.getStatuses() ?? []).find((s) => s.name === server)?.tools?.map((t) => t.name) ?? [];
-        const strings = (value: unknown): string[] =>
-          (Array.isArray(value) ? (value as unknown[]) : [])
-            .filter((n): n is string => typeof n === "string")
-            .map((n) => n.trim())
-            .filter((n) => n !== "");
-        const wanted = new Set(strings(msg.enabled));
-        // An INCLUDE list, of the tools this session declares read-only. Names the server does not
-        // offer are dropped: a declaration about a tool that is gone would come back to life if the
-        // server ever renamed another one to it. Deduplicated: the wire is a UI, not a schema.
-        const declared = [...new Set(strings(msg.analyze).filter((name) => all.includes(name)))];
-        const prefix = mcpPrefix(server);
-        const previous = rt.toolScope ?? EMPTY_TOOL_SCOPE;
-        const off = [
-          ...previous.off.filter((name) => !name.startsWith(prefix)),
-          ...all.filter((name) => !wanted.has(name)).map((name) => prefix + sanitizeToolNamePart(name)),
-        ];
-        const analyze = [
-          ...previous.analyze.filter((name) => !name.startsWith(prefix)),
-          ...declared.map((name) => prefix + sanitizeToolNamePart(name)),
-        ];
-        const mcp = previous.mcp.filter((name) => name !== server);
-        // WHETHER this session uses the server is the CARD's switch; which of its tools the model
-        // sees is this panel's. So a server that was NOT in the scope stays out of it: it used to be
-        // pushed as soon as one tool was picked, which turned a server the user had switched off
-        // back ON just for editing its tools. The other direction keeps the old meaning of
-        // "expose no tool of this server": a server the session WAS using, left with every tool
-        // off, drops out of the scope.
-        if (previous.mcp.includes(server) && all.some((name) => wanted.has(name))) mcp.push(server);
-        rt.toolScope = { mcp, off, analyze };
-        this.commitSetting(() => this.sessions.saveSettings(rt.sessionId, { toolScope: rt.toolScope }));
-        // The panel's answer: success closes the popover, a failure keeps the draft. It names the
-        // SESSION now (not the config), because that is what was written.
-        this.view?.webview.postMessage({ type: "mcpToolSelectionSaved", server, ok: true });
-        break;
-      }
-
-      case "setInteractiveHelp": {
-        // Memory only, deliberately: no `saveSettings`, no `globalState`, no config write. The value
-        // comes back to the NEXT page through `buildConfig` (the panel is destroyed when hidden).
-        this.interactiveHelp = msg.on === true;
-        break;
-      }
-
-      case "setParallel": {
-        if (typeof msg.parallel !== "boolean") break;
-        const rt = this.activeRuntime();
-        if (!rt) break;
-        // PER-SESSION Parallel switch (persisted): applies to this session's
-        // agent now and is re-synced at send time.
-        rt.parallel = msg.parallel === true ? true : undefined;
-        rt.agent.setDelegation(rt.parallel === true);
-        this.commitSetting(() => this.sessions.saveSettings(rt.sessionId, { parallel: rt.parallel }));
-        break;
-      }
-
-      case "setMaxParallelSubAgents": {
-        const rt = this.activeRuntime();
-        if (!rt) break;
-        // Per-session cap: a number >= 0 (0 = explicitly no cap, which the panel shows as a
-        // blank box reading "Off"); anything else clears the override so the config default
-        // (then 4) applies.
-        const value =
-          typeof msg.value === "number" && Number.isFinite(msg.value) && msg.value >= 0
-            ? Math.trunc(msg.value)
-            : undefined;
-        rt.maxParallelSubAgents = value;
-        rt.agent.setMaxParallelSubAgents(value);
-        this.commitSetting(() => this.sessions.saveSettings(rt.sessionId, { maxParallelSubAgents: value }));
-        break;
-      }
-
-      case "setLoopGuard": {
-        const rt = this.activeRuntime();
-        if (!rt) break;
-        // Per-session Loop Guard sensitivity; undefined clears the override (= medium).
-        const level = normalizeLoopGuardSensitivity(msg.value);
-        rt.loopGuard = level;
-        // Picking a level RESETS the saved field overrides: the preset becomes
-        // the new baseline (the UI repopulates its fields from it).
-        rt.loopGuardOverrides = undefined;
-        this.applyLoopGuard(rt);
-        this.commitSetting(() =>
-          this.sessions.saveSettings(rt.sessionId, { loopGuard: level, loopGuardParams: undefined }),
-        );
-        break;
-      }
-
-      case "setLoopGuardOverrides": {
-        const rt = this.activeRuntime();
-        if (!rt) break;
-        // Tuning from the Loop Guard fields: clamped to the editable ranges,
-        // applied to the agent AND SAVED on the session (persisted per session).
-        rt.loopGuardOverrides = clampLoopGuardOverrides(msg.overrides);
-        this.applyLoopGuard(rt);
-        this.commitSetting(() => this.sessions.saveSettings(rt.sessionId, { loopGuardParams: rt.loopGuardOverrides }));
-        break;
-      }
-
-      case "setLoopGuardResponse": {
-        const rt = this.activeRuntime();
-        if (!rt) break;
-        // Opt-in final-answer guard: a boolean persisted on the session.
-        const value = msg.value === true;
-        rt.loopGuardResponse = value;
-        this.applyLoopGuard(rt);
-        this.commitSetting(() => this.sessions.saveSettings(rt.sessionId, { loopGuardResponse: value }));
-        break;
-      }
-
-      case "setKeepTranscript": {
-        const rt = this.activeRuntime();
-        if (!rt) break;
-        // What a compaction leaves BEHIND for this session: `undefined` — never `false` — is the
-        // stored shape of "prune", so turning it off leaves NULL in the column instead of a
-        // second spelling of the default (the same explicit-clear the landing point uses).
-        const value = msg.value === true ? true : undefined;
-        rt.keepTranscript = value;
-        this.commitSetting(() => this.sessions.saveSettings(rt.sessionId, { keepTranscript: value }));
-        break;
-      }
-
-      case "compact": {
-        const r = this.activeRuntime();
-        if (!r || this.isCompacting(r.sessionId)) break;
-        const ok = await this.inPanelAlert({
-          kind: "confirm",
-          title: "Compact context",
-          message:
-            "Run context compaction now?\n" +
-            "The older messages leave the context window and a summary takes their place.\n" +
-            (r.keepTranscript
-              ? "This session keeps them in the transcript, readable and searchable."
-              : "This session does NOT keep them: its stored transcript stops above the summary " +
-                "(turn on “Keep the whole transcript” to preserve it)."),
-          confirmText: "Compact",
-        });
-        if (!ok) break;
-        await this.compactNow(r);
-        break;
-      }
-
-      case "setContextWindow": {
-        const rt = this.activeRuntime();
-        if (!rt) break;
-        // Clamped with the CEILING OF THE TRACK, not with the global fallback: the only value a
-        // slider can send is one it can reach, and a 4.2M model's track reaches past 2M. Clamping
-        // here with the fallback answered 2M to a 3M drag, so the top of the track was dead and the
-        // setting snapped back the moment it was touched (same bug, one card down, for output).
-        const value = toContextWindow(msg.value, this.ceilingsFor(rt.modelProvider, rt.model).ctx);
-        rt.contextWindow = value;
-        // Context window does not affect the per-model overrides: skip recompute.
-        this.commitSetting(() => this.sessions.saveSettings(rt.sessionId, { contextWindow: value }));
-        break;
-      }
-      case "setOutputTokens": {
-        const rt = this.activeRuntime();
-        if (!rt) break;
-        const value = toOutputTokens(msg.value, this.ceilingsFor(rt.modelProvider, rt.model).out);
-        rt.outputTokens = value;
-        // Re-apply the active overrides so the runtime config carries maxTokens.
-        this.commitSetting(() => this.sessions.saveSettings(rt.sessionId, { outputTokens: value }));
-        break;
-      }
-      case "setCompactionThreshold": {
-        const rt = this.activeRuntime();
-        if (!rt) break;
-        const value = toCompactionThresholdPercent(msg.value);
-        rt.compactionThresholdPercent = value;
-        // The landing point has a DERIVED upper bound (threshold−1): an explicit value at or
-        // above the new trigger would free nothing, so it follows the trigger down.
-        const target =
-          rt.compactionTargetPercent !== undefined
-            ? clampTargetPercent(rt.compactionTargetPercent, value, this.targetFloorFor(rt))
-            : undefined;
-        if (target !== undefined) rt.compactionTargetPercent = target;
-        // Threshold only affects auto-compaction, never the per-model overrides.
-        this.commitSetting(() =>
-          this.sessions.saveSettings(rt.sessionId, {
-            compactionThresholdPercent: value,
-            ...(target !== undefined ? { compactionTargetPercent: target } : {}),
-          }),
-        );
-        break;
-      }
-      case "setCompactionTarget": {
-        const rt = this.activeRuntime();
-        if (!rt) break;
-        // MISSING (the Auto button) CLEARS the override, so the landing point follows the
-        // trigger again. 0 is a REAL choice — "only the summary remains" — and so is any other
-        // reachable value, clamped below the trigger and above the derived floor.
-        const thresholdPercent = this.compactionSettings(rt).thresholdPercent;
-        const value =
-          msg.value === undefined || msg.value === null
-            ? undefined
-            : toTargetPercent(msg.value, thresholdPercent, this.targetFloorFor(rt));
-        rt.compactionTargetPercent = value;
-        this.commitSetting(() => this.sessions.saveSettings(rt.sessionId, { compactionTargetPercent: value }));
-        break;
-      }
-      case "previewCompaction":
-        this.postCompactionPreview(msg);
-        break;
-      case "setSamplerMode": {
-        const rt = this.activeRuntime();
-        if (!rt) break;
-        const mode = msg.mode === "topP" ? "topP" : "temperature";
-        rt.sampler = mode;
-        // Switching sampler ALWAYS resets the shared value to Auto (never a
-        // number interpreted on the wrong scale) — clear both stored values
-        // and runtime fields, all in a single atomic write.
-        const resetTemperature = rt.temperature !== undefined;
-        const resetTopP = rt.topP !== undefined;
-        if (resetTemperature) rt.temperature = undefined;
-        if (resetTopP) rt.topP = undefined;
-        this.commitSetting(() =>
-          this.sessions.saveSettings(rt.sessionId, {
-            sampler: mode,
-            ...(resetTemperature ? { temperature: undefined } : {}),
-            ...(resetTopP ? { topP: undefined } : {}),
-          }),
-        );
-        break;
-      }
-      case "setSamplerValue": {
-        const rt = this.activeRuntime();
-        if (!rt) break;
-        // The shared stepper value lands on the ACTIVE sampler's field; the
-        // clamp/scale follows the current radio selection.
-        const active = rt.sampler === "topP" ? "topP" : "temperature";
-        if (active === "topP") {
-          const value = toTopP(msg.value);
-          rt.topP = value;
-          this.commitSetting(() => this.sessions.saveSettings(rt.sessionId, { topP: value }));
-        } else {
-          const value = toTemperature(msg.value);
-          rt.temperature = value;
-          this.commitSetting(() => this.sessions.saveSettings(rt.sessionId, { temperature: value }));
-        }
-        break;
-      }
-      case "setPresencePenalty": {
-        const rt = this.activeRuntime();
-        if (!rt) break;
-        const value = toTemperature(msg.value); // same 0–2, one-decimal clamp
-        rt.presencePenalty = value;
-        this.commitSetting(() => this.sessions.saveSettings(rt.sessionId, { presencePenalty: value }));
-        break;
-      }
-      case "setFrequencyPenalty": {
-        const rt = this.activeRuntime();
-        if (!rt) break;
-        const value = toTemperature(msg.value); // same 0–2, one-decimal clamp
-        rt.frequencyPenalty = value;
-        this.commitSetting(() => this.sessions.saveSettings(rt.sessionId, { frequencyPenalty: value }));
-        break;
-      }
-      case "send":
-        // The engine never ENTERS working without a usable root: with none, every tool would
-        // run against a folder that is not there (and could recreate it). Defence in depth —
-        // the panel disables the prompt too, but the HOST is what cannot be bypassed.
-        if (!this.workspaceReady()) {
-          // A TYPED refusal, not a dialog: the panel takes back the paint it had already made
-          // (the optimistic bubble and its "Working…" bar) and says why in the transcript,
-          // where the message would have appeared. One surface — the one the user is looking
-          // at — and nothing left hanging (see the `denied` handler in the webview).
-          this.view?.webview.postMessage({
-            type: "denied",
-            action: "send",
-            reason: workspaceGoneSendNote(this.options.currentFolder?.() ?? ""),
-          });
-          break;
-        }
-        // The run SEQUENCE (lock, queue, status, refresh) lives in the session's
-        // engine; this route only hands it the port (services + view posts).
-        if (rt) await rt.engine.send(msg as SendIntent, this.enginePort(rt));
-        break;
-      case "abort":
-        if (rt) await rt.engine.abort(this.enginePort(rt));
-        break;
-      case "abortSubAgent":
-        // Stop ONE sub-agent (its Delegate bubble), leaving the run alive. The
-        // orchestrator still receives that Delegate's tool result (interrupted)
-        // so it can continue with the remaining work.
-        if (rt && typeof msg.toolCallId === "string") {
-          // Record the request FIRST: a rebuild must keep the ⏹ state on that
-          // bubble instead of resurrecting an enabled abort button.
-          rt.engine.live.markAbortRequested(msg.toolCallId);
-          rt.agent.abortSubAgent(msg.toolCallId);
-        }
-        break;
-      case "cancelPending":
-        // Drop a queued/steer message the user changed their mind about.
-        if (rt && typeof msg.id === "string") this.pendingQueue.cancel(rt, msg.id);
-        break;
-      case "setPendingMode":
-        // Convert a pending message between queue and steer. Not a cosmetic flip:
-        // the two are delivered at different MOMENTS (see PendingInputQueue.setMode).
-        if (rt && typeof msg.id === "string" && (msg.mode === "steer" || msg.mode === "queue")) {
-          this.pendingQueue.setMode(rt, msg.id, msg.mode);
-        }
-        break;
-      case "pickFiles":
-        if (this.view) {
-          const files = await this.attachments.pick();
-          this.view.webview.postMessage({ type: "attachments", files });
-        }
-        break;
-      case "attachPath": {
-        // A pasted/dropped path or file:// URI: attach it if it exists. `resolvePastedPath` is what
-        // makes `~/proj` and `src/chat` mean the same thing as `/Users/me/proj/src/chat`.
-        const raw = String(msg.path ?? "");
-        const local = resolvePastedPath(raw, this.currentFolder());
-        const files = local ? this.attachments.fromPaths([local]) : [];
-        this.view?.webview.postMessage({ type: "attachments", files });
-        // A gesture that pointed at something we cannot attach is REFUSED OUT LOUD, on its own
-        // message: `attachments: []` is also what a cancelled picker sends, and the panel ignores
-        // an empty list on purpose (a cancel must not clear a selection it did not make). Sharing
-        // that message meant a folder dragged from the Explorer — or a file that moved while the
-        // drag was in flight — got no answer at all.
-        if (local && files.length === 0) {
-          this.view?.webview.postMessage({
-            type: "attachRefused",
-            path: local,
-            reason: this.attachments.refusalReason(local),
-            // A path that arrived as TEXT (`gesture: "text"`: a paste or a text drop) had to be
-            // SWALLOWED by the panel to be tried at all, so a refusal owes the reader the very
-            // string back — and `path` cannot serve: it is the DECODED local path (`file://`
-            // unwrapped, surrounding space trimmed). The raw text rides along here instead, and
-            // only for that gesture: a drag swallowed nothing, so nothing is given back.
-            ...(msg.gesture === "text" ? { gesture: "text", text: raw } : {}),
-          });
-        }
-        break;
-      }
-      case "dragDebug": {
-        // Diagnostics: what a drag & drop actually delivered (Output > Harny).
-        infoLog("webview drop:", JSON.stringify(msg.detail ?? {}));
-        break;
-      }
-    }
+    // Return owned promises directly: an extra await changes webview message timing.
+    if (this.configurationMessages.handles(msg.type)) return this.configurationMessages.handle(msg);
+    if (this.sessionSettingsMessages.handles(msg.type)) return this.sessionSettingsMessages.handle(msg);
+    if (this.runControlMessages.handles(msg.type)) return this.runControlMessages.handle(msg);
+    if (this.sessionNavigationMessages.handles(msg.type)) return this.sessionNavigationMessages.handle(msg);
+    if (this.workspaceMessages.handles(msg.type)) return this.workspaceMessages.handle(msg);
+    if (this.panelLifecycleMessages.handles(msg.type)) return this.panelLifecycleMessages.handle(msg);
+    return Promise.resolve();
   }
 
   /**
@@ -2560,7 +1811,7 @@ export class ChatViewProvider implements WebviewViewProvider {
    * another tab becoming visible cannot affect what this session sends.
    */
   sessionConfigFor(sessionId: string): ConfigProvider {
-    return new SessionConfigProvider(this.config, () => this.deriveOverrides(sessionId));
+    return this.sessionConfigService.forSession(sessionId);
   }
 
   /** The session's overrides as of NOW; `{}` when it has no model (the chain owns it all).
@@ -2570,14 +1821,9 @@ export class ChatViewProvider implements WebviewViewProvider {
    *  which is seconds long). If that ever matters the fix belongs INSIDE
    *  `HarnyFileConfigProvider` (invalidated by the watcher that already exists), not in a
    *  per-session copy: one cache, in one place. */
-  private deriveOverrides(sessionId: string): Partial<HarnyConfig> {
-    const rt = this.registry.get(sessionId);
-    return rt?.model ? this.computeOverrides(rt, rt.model, rt.modelProvider) : {};
-  }
-
   /** The effective config of a GIVEN session (a snapshot, for one host-side request). */
   private sessionConfig(rt: SessionRuntime): HarnyConfig {
-    return this.sessionConfigFor(rt.sessionId).get();
+    return this.sessionConfigService.configFor(rt);
   }
 
   private activeRuntime(): SessionRuntime | undefined {
@@ -2619,7 +1865,7 @@ export class ChatViewProvider implements WebviewViewProvider {
     this.compactionAborts.set(rt.sessionId, own);
     let compacted = false;
     try {
-      compacted = await this.performCompaction(rt, own.signal);
+      compacted = await this.compactionService.performCompaction(rt, own.signal);
     } catch (e: unknown) {
       // A Stop is not a failure to report — the session is simply not compacted. Anything
       // else is logged: `performCompaction` already degrades to the trim on its own errors,
@@ -2661,41 +1907,7 @@ export class ChatViewProvider implements WebviewViewProvider {
    * "working" status is deliberately NOT touched: the agent is still running.
    */
   async maybeCompactDuringRun(sessionId: string, signal?: AbortSignal): Promise<void> {
-    const rt = this.registry.get(sessionId);
-    if (!rt || this.isCompacting(rt.sessionId)) return;
-    // Re-clamp the output budget at EVERY turn boundary: the context grows
-    // during the run, so what fitted at the start may not fit now.
-    if (!this.needsAutoCompact(rt)) return;
-    await this.compactDuringRun(rt, signal);
-  }
-
-  private async compactDuringRun(rt: SessionRuntime, signal?: AbortSignal): Promise<void> {
-    rt.engine.beginCompaction();
-    const isActive = this.activeId === rt.sessionId;
-    if (isActive) this.view?.webview.postMessage({ type: "compactStart", sessionId: rt.sessionId });
-    let compacted = false;
-    try {
-      compacted = await this.performCompaction(rt, signal);
-    } catch (e: any) {
-      infoLog("mid-run auto-compaction failed; continuing:", e?.message || String(e));
-    } finally {
-      rt.engine.endCompaction();
-      // Re-read: the run can end, and the user switch tabs, while the summary is in flight.
-      if (this.activeId === rt.sessionId) {
-        // ALIGNED with the manual path (`compactNow`): a compaction has a VISIBLE result —
-        // the divider and the summary card — and this path used to leave it for the next
-        // unrelated refresh, showing a stand-in bubble in the meantime. The webview is
-        // built for exactly this ("A refresh can land MID-RUN (a compaction, …)") and
-        // restores the in-flight stream, so rebuilding cannot disturb the running turn.
-        if (compacted) this.refreshTranscript(rt);
-        // Still NO `status` posts: the working indicator must keep showing, because the
-        // run is still in flight. After a rebuild `compactDone` is a no-op for the bubble
-        // (the refresh handler already dropped `compactionEl`) — what it still does is
-        // leave the pointer to the card where the reader is (see addCompactedHint).
-        this.view?.webview.postMessage({ type: "compactDone", ok: compacted, sessionId: rt.sessionId });
-      }
-    }
-    if (this.activeId === rt.sessionId) this.pushConfigSoon();
+    await this.compactionService.maybeCompactDuringRun(sessionId, signal);
   }
 
   /**
@@ -2703,23 +1915,12 @@ export class ChatViewProvider implements WebviewViewProvider {
    * with the session's own threshold % (first run = DEFAULT_COMPACTION 80).
    */
   private compactionSettings(rt: SessionRuntime): CompactionSettings {
-    const base = this.options.compaction ?? DEFAULT_COMPACTION;
-    const thresholdPercent =
-      rt.compactionThresholdPercent ?? base.thresholdPercent ?? DEFAULT_COMPACTION.thresholdPercent;
-    // AUTO (no session value) lands at an EIGHTH of the trigger (AUTO_TARGET_SHARE) — a share of
-    // the window, derived from the other knob. An explicit value is clamped below the trigger and
-    // above the derived floor (see targetFloorFor).
-    const targetPercent = clampTargetPercent(
-      rt.compactionTargetPercent ?? base.targetPercent ?? autoTargetPercent(thresholdPercent),
-      thresholdPercent,
-    );
-    return { ...base, thresholdPercent, targetPercent };
+    return this.compactionService.compactionSettings(rt);
   }
 
   /** The landing % this session actually uses (see {@link compactionSettings}). */
   private targetPercentFor(rt: SessionRuntime): number {
-    const settings = this.compactionSettings(rt);
-    return settings.targetPercent ?? autoTargetPercent(settings.thresholdPercent);
+    return this.compactionService.targetPercentFor(rt);
   }
 
   /**
@@ -2728,52 +1929,7 @@ export class ChatViewProvider implements WebviewViewProvider {
    * allows anyway, so there is no constant to defend — the floor moves with the session.
    */
   private targetFloorFor(rt: SessionRuntime): number {
-    const usable = usableContext(this.budgetWindow(rt), this.budgetReserve(rt));
-    const all = rt.history.all();
-    const messages = all.slice(checkpointStart(all));
-    if (messages.length === 0) return 0;
-    // Target 0 = the STRUCTURAL minimum (the last complete turn): its checkpoint + tail is
-    // the smallest fill this session can land at.
-    const { plan, summaryBudgetTokens } = planForTarget(messages, 0, this.configuredOutputTokens(rt));
-    return minExplicitTargetPercent(usable, summaryBudgetTokens, estimateTokens(serializeConversation(plan.kept)));
-  }
-
-  /**
-   * True when the runtime's context fill exceeds the auto-compaction threshold.
-   * Provider-reported usage is authoritative when present; the current
-   * transcript estimate is always taken into account (as a floor) so a
-   * provider that does not report usage still triggers. New sessions have no
-   * explicit window yet — the shared DEFAULT_CONTEXT_WINDOW applies (the same
-   * one the metrics UI shows).
-   */
-  private needsAutoCompact(rt: SessionRuntime): boolean {
-    return this.needsCompact(rt, rt.history.conversation(), rt.contextTokens ?? 0);
-  }
-
-  /**
-   * Does this conversation have to be compacted before the next request?
-   *
-   * ONE threshold for every conversation that runs on this session: the agent's own and
-   * a sub-agent's (which is heavier: unbounded, full of big reads). `knownTokens` is what
-   * the provider last reported for that conversation, when it is the session's.
-   *
-   * The threshold applies to the USABLE budget, not to the raw window: the provider
-   * counts `input + max_tokens` against the window, so an input that reaches the
-   * threshold on the raw window is already past the limit. (1M window / 384k output: the
-   * request died at 63.4% while the auto-compact waited for 80% — the compaction could
-   * never fire when it was needed.)
-   */
-  private needsCompact(rt: SessionRuntime, messages: ChatMessage[], knownTokens = 0): boolean {
-    if (!this.options.compactor) return false;
-    // The same window the bar is measured against (`budgetWindow`), model ceiling included: a
-    // second spelling of "the window" is how the trigger ends up waiting for 80% of a 2M clamp
-    // while the footer shows a model that has 4.2M.
-    const window = this.budgetWindow(rt);
-    // The percentage the bar shows, and NOTHING on top of it: the provider's count when there is
-    // one (the same number the footer displays), the estimate only until the first report. A
-    // heuristic max()'d over a real measurement can only agree with the bar by accident.
-    const tokens = knownTokens > 0 ? knownTokens : estimateTokens(serializeConversation(messages));
-    return shouldCompact(tokens, usableContext(window, this.budgetReserve(rt)), this.compactionSettings(rt));
+    return this.compactionService.targetFloorFor(rt);
   }
 
   /**
@@ -2783,16 +1939,7 @@ export class ChatViewProvider implements WebviewViewProvider {
    * {@link computeOverrides} sends when nothing has to be clamped.
    */
   private configuredOutputTokens(rt?: SessionRuntime): number {
-    if (typeof rt?.outputTokens === "number") return clampAdoptedOutputTokens(rt.outputTokens);
-    const entry = rt?.modelProvider ? this.providers.getProvider(rt.modelProvider) : undefined;
-    if (typeof entry?.maxTokens === "number") {
-      // Capped at the MODEL's ceiling too: a provider entry declaring 1M of output on a 1M model is
-      // reserving what that model really has, and the slider shows that number.
-      const ceiling = this.ceilingsFor(rt?.modelProvider, rt?.model).out;
-      return Math.min(ceiling, Math.max(1, Math.round(entry.maxTokens)));
-    }
-    const cfg = this.config.get().maxTokens;
-    return typeof cfg === "number" && cfg > 0 ? Math.round(cfg) : DEFAULT_OUTPUT_TOKENS;
+    return this.sessionConfigService.configuredOutputTokens(rt);
   }
 
   /**
@@ -2802,13 +1949,7 @@ export class ChatViewProvider implements WebviewViewProvider {
    * is exactly the class of bug this avoids.
    */
   private budgetWindow(rt?: SessionRuntime): number {
-    // The MODEL's ceiling, for the same reason the setters use it: a 4.2M window clamped by the 2M
-    // fallback made the bar, the compaction trigger and the reserve math all stop at 2M — a model
-    // advertised as 4.2M could never be filled past half of what it really has.
-    return clampContextWindow(
-      rt?.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
-      this.ceilingsFor(rt?.modelProvider, rt?.model).ctx,
-    );
+    return this.sessionConfigService.budgetWindow(rt);
   }
 
   /**
@@ -2827,12 +1968,7 @@ export class ChatViewProvider implements WebviewViewProvider {
    * limit is a fact, and the request clamp bounds it anyway.
    */
   private ceilingsFor(provider?: string, model?: string): { ctx: number; out: number } {
-    const key = provider && model ? `${provider}|${model}` : "";
-    const ctx = (key ? this.modelsDevContext.get(key) : undefined) ?? MAX_CONTEXT_WINDOW;
-    return {
-      ctx,
-      out: (key ? this.modelsDevOutput.get(key) : undefined) ?? ctx,
-    };
+    return this.sessionConfigService.ceilingsFor(provider, model);
   }
 
   /**
@@ -2844,10 +1980,7 @@ export class ChatViewProvider implements WebviewViewProvider {
    * drift apart.
    */
   private budgetReserve(rt?: SessionRuntime): number {
-    return Math.max(
-      MIN_OUTPUT_TOKENS,
-      Math.min(this.configuredOutputTokens(rt), Math.floor(this.budgetWindow(rt) / 2)),
-    );
+    return this.sessionConfigService.budgetReserve(rt);
   }
 
   /**
@@ -2857,28 +1990,6 @@ export class ChatViewProvider implements WebviewViewProvider {
    * value, and never below the floor — a session with no room left is a compaction
    * problem, not an output problem.
    */
-  private outputBudgetFor(rt?: SessionRuntime, configured?: number): number {
-    const window = this.budgetWindow(rt);
-    // The margin absorbs the difference between our ESTIMATE and the provider's
-    // real tokenizer (plus the tokens a request adds on its own), so it must not
-    // be a bigger share of a small window than of a big one: a fixed 8192 is 8% of
-    // a 100k model but 100% of an 8k one, where it would leave no room at all.
-    // Scaled, and never more than the absolute value it was tuned at.
-    const margin = Math.min(REQUEST_SAFETY_MARGIN, Math.floor(window * REQUEST_SAFETY_MARGIN_SHARE));
-    const room = Math.max(MIN_OUTPUT_TOKENS, window - (rt?.contextTokens ?? 0) - margin);
-    // …and never more than the RESERVE the bar already drew (`budgetReserve`, capped
-    // at half the window). `room` alone TRUSTS the input estimate, and the estimate
-    // cannot see the system prompt or the tool schemas — that is precisely what the
-    // margin exists to absorb. On a session whose declared output is bigger than half
-    // its window (subq-savant: 4 194 304 of 4 194 304) the first turn would ask for
-    // `window − margin` of output on top of an input nothing has measured yet. Capped
-    // at the reserve, the request cannot claim more than the bar reserved for it, so
-    // `input + max_tokens ≤ window` holds BY CONSTRUCTION, independent of the
-    // estimate — and bar, compaction threshold and request are all derived from the
-    // same number instead of two that disagree.
-    return Math.min(configured ?? this.configuredOutputTokens(rt), room, this.budgetReserve(rt));
-  }
-
   /**
    * Apply the per-turn output clamp to the runtime config, so the request that
    * is about to be sent can never ask for more than the window has left.
@@ -2916,17 +2027,13 @@ export class ChatViewProvider implements WebviewViewProvider {
    * agent and the sub-agents cannot end up guarded differently.
    */
   private resolvedLoopGuard(rt: SessionRuntime): LoopGuardOptions {
-    return {
-      ...resolveLoopGuardOptions(rt.loopGuard, rt.loopGuardResponse),
-      ...rt.loopGuardOverrides,
-    };
+    return this.sessionConfigService.resolvedLoopGuard(rt);
   }
 
   /** The resolved guard of a session, for a caller that runs its own agents on the
    * same session (the sub-agent runner). Falls back to the preset defaults. */
   loopGuardOptionsFor(sessionId: string): LoopGuardOptions {
-    const rt = this.registry.get(sessionId);
-    return rt ? this.resolvedLoopGuard(rt) : resolveLoopGuardOptions(undefined, undefined);
+    return this.sessionConfigService.loopGuardOptionsFor(sessionId);
   }
 
   /**
@@ -3007,7 +2114,7 @@ export class ChatViewProvider implements WebviewViewProvider {
         // Auto-compaction before the request when already over the threshold: the
         // EXACT same routine as the manual Compact button. BEST-EFFORT — if the
         // summarizer errors (network), the user's request must still run.
-        if (!this.needsAutoCompact(rt) || this.isCompacting(rt.sessionId)) return;
+        if (!this.compactionService.needsAutoCompact(rt) || this.isCompacting(rt.sessionId)) return;
         try {
           await this.compactNow(rt);
         } catch (e: any) {
@@ -3016,7 +2123,7 @@ export class ChatViewProvider implements WebviewViewProvider {
       },
       compactAfterRun: async () => {
         // Post-response: evaluate the CURRENT fill right after every final answer.
-        if (!this.needsAutoCompact(rt) || this.isCompacting(rt.sessionId)) return;
+        if (!this.compactionService.needsAutoCompact(rt) || this.isCompacting(rt.sessionId)) return;
         try {
           await this.compactNow(rt);
         } catch (e: any) {
@@ -3181,71 +2288,6 @@ export class ChatViewProvider implements WebviewViewProvider {
    * a run happening elsewhere — wrong model, wrong samplers, and no
    * `x-opencode-session` (400 MissingSessionID on strict hosts).
    */
-  private computeOverrides(rt: SessionRuntime, model: string, providerName?: string): Partial<HarnyConfig> {
-    const overrides: Partial<HarnyConfig> = { model };
-    // Stable per-conversation id, used for routing/session headers (e.g.
-    // OpenCode Go's x-opencode-session) and diagnostic logs.
-    overrides.sessionId = rt.sessionId;
-    if (providerName) {
-      const entry = this.providers.getProvider(providerName);
-      if (entry) {
-        overrides.activeProvider = providerName;
-        overrides.provider = "openai-compatible";
-        if (entry.baseUrl) overrides.baseUrl = entry.baseUrl;
-        if (typeof entry.apiKey === "string") overrides.apiKey = entry.apiKey;
-        if (typeof entry.enableThinking === "boolean") overrides.enableThinking = entry.enableThinking;
-        // Explicit undefined clears a stale value from a previously active provider.
-        overrides.thinkingMode = entry.thinkingMode;
-        // Config-suggested max output: CAP at the scale maximum (the MODEL's ceiling, never the
-        // global fallback) but keep smaller values as-is.
-        if (typeof entry.maxTokens === "number")
-          overrides.maxTokens = Math.min(
-            this.ceilingsFor(providerName, rt.model).out,
-            Math.max(1, Math.round(entry.maxTokens)),
-          );
-        // Declared extra headers + the per-conversation session header name.
-        if (entry.extraHeaders) overrides.extraHeaders = entry.extraHeaders;
-        overrides.sessionHeader = entry.sessionHeader;
-        const ids = entry.models.map((m) => m.id);
-        if (ids.length > 0) overrides.availableModels = ids;
-        const modalities: Record<string, string[]> = {};
-        for (const m of entry.models) if (m.input && m.input.length > 0) modalities[m.id] = m.input;
-        if (Object.keys(modalities).length > 0) overrides.modelModalities = modalities;
-      }
-      // The per-session thinking level wins over the provider's declared default.
-      // A NON-reasoning provider must NOT receive a stale thinking level (it
-      // would be sent as an unsupported param), so it is cleared here.
-      const thinkMode = entry?.thinkingMode;
-      const reasoningProvider =
-        thinkMode === "bool" || thinkMode === "effort" || thinkMode === "type" || thinkMode === "reasoning";
-      overrides.thinkingLevel = reasoningProvider ? (rt.thinkingLevel ?? entry?.thinkingLevel) : undefined;
-    } else if (rt.thinkingLevel) {
-      overrides.thinkingLevel = rt.thinkingLevel;
-    }
-    // The per-session output-token budget wins over the provider's default.
-    // Capped at the scale MAXIMUM (never sent as-is) but NOT raised to the MIN:
-    // a provider entry's small maxTokens (e.g. 123) must be honoured.
-    if (typeof rt.outputTokens === "number") overrides.maxTokens = clampAdoptedOutputTokens(rt.outputTokens);
-    if (typeof rt.presencePenalty === "number") overrides.presencePenalty = rt.presencePenalty;
-    if (typeof rt.frequencyPenalty === "number") overrides.frequencyPenalty = rt.frequencyPenalty;
-    // Sampler pick: ONLY the ACTIVE sampler keeps a value; the other is
-    // explicitly cleared (undefined) so the request never carries both.
-    const sampler = rt.sampler ?? "temperature";
-    overrides.temperature =
-      sampler === "temperature" && typeof rt.temperature === "number" ? rt.temperature : undefined;
-    overrides.topP = sampler === "topP" && typeof rt.topP === "number" ? rt.topP : undefined;
-    // The window travels WITH the turn's config: the agent records it in the
-    // message meta (so every turn stays self-describing) and the request clamp
-    // below needs it.
-    overrides.contextWindow = this.budgetWindow(rt);
-    // LAST: the request must fit `input + max_tokens ≤ window`. Computed HERE, on every
-    // read — i.e. at every turn, with the context as it is NOW. There is no turn-boundary
-    // step and nothing to remember to re-run (the old `applySessionBudget` wrote this into
-    // a stored layer; a stale copy of a clamp is how a request goes out too big).
-    overrides.maxTokens = this.outputBudgetFor(rt, overrides.maxTokens);
-    return overrides;
-  }
-
   /**
    * Rename a session in place (lightweight DOM update posted to the view, NO
    * full HTML rebuild, so streaming UI is preserved). Also carries the new
@@ -3476,252 +2518,6 @@ export class ChatViewProvider implements WebviewViewProvider {
   }
 
   /**
-   * Runs one compaction over this session's history.
-   *
-   * Returns TRUE when the session was actually rewritten (something was
-   * summarized). The overflow recovery uses that answer: retrying a request the
-   * provider just rejected only makes sense if the history really shrank.
-   */
-  private async performCompaction(rt: SessionRuntime, signal?: AbortSignal): Promise<boolean> {
-    const compactor = this.options.compactor;
-    if (!compactor) return false;
-    // The context BEGINS at the newest checkpoint: what precedes it is the
-    // session's readable past — it is simply no longer in the window (see checkpointStart).
-    // A compaction therefore rewrites only the ACTIVE span.
-    //
-    // The ONE exception is a checkpoint that PRUNED the past above it (see ChatMessage.pruned):
-    // what sits there is the leftover a summary request was too small to READ, text no state
-    // document covers, and it rejoins the span to get the second chance a summary promised it.
-    const all = rt.history.all();
-    const activeStart = checkpointStart(all);
-    const spanStart = all[activeStart]?.pruned === true ? 0 : activeStart;
-    const messages = all.slice(spanStart);
-    const usable = usableContext(this.budgetWindow(rt), this.budgetReserve(rt));
-    // Where the rebuilt window must LAND (session policy, see compactionSettings). This
-    // replaces the old fixed recent budget: the verbatim tail is whatever the summary
-    // does not take, so no 20k/8k constant decides how much of the task survives.
-    const targetTokens = targetTokensFor(usable, this.targetPercentFor(rt));
-    // The summarizer runs on the SESSION's model, so a span larger than that model's
-    // window cannot be READ by it. That is no longer a reason to give up: the summary takes
-    // the most RECENT part that fits and the rest stays in the transcript above the new
-    // checkpoint (see compactHistory) — preserved, not summarized, not lost. Only a window
-    // that can read NOTHING at all falls back to the trim, which calls no model and
-    // therefore cannot fail.
-    const span = this.summarySpan(messages, targetTokens, rt);
-    if (span.ceilingTokens <= 0) return this.trimWindow(rt, targetTokens, span);
-    // THE compaction strategy lives in core/sessions and is shared with the sub-agents
-    // (which compact their own ephemeral history the same way). What stays HERE is what
-    // only the session has: persistence, the context counter and the UI.
-    //
-    // The summary is the GOOD path; the trim is the one that CANNOT fail. So a summary
-    // that could not be made has to LAND on the trim instead of surfacing as an error:
-    // the window still has to move, and a session that dies because the summarizer's own
-    // request was too long is exactly what the trim exists to prevent. The ceiling above
-    // is our PREDICTION of that request's size — a prediction, so it can be wrong, and
-    // when it is wrong the answer must still not be an exception.
-    // The one exception is a Stop: the user cancelled, so degrading would be doing work
-    // they asked to cancel.
-    let result: CompactedHistory | null = null;
-    try {
-      result = await compactHistory(messages, {
-        compactor,
-        targetTokens,
-        maxOutputTokens: this.configuredOutputTokens(rt),
-        maxInputTokens: span.ceilingTokens,
-        // A summary is a request made FOR this session: its model, its routing identity.
-        config: this.sessionConfig(rt),
-        // Say WHY it failed: an empty stream and a reply that is not the document are
-        // different problems (the second is what a guard or confused model does), and both
-        // used to read as a single "no summary written".
-        onUnusableReply: (reply) =>
-          infoLog(
-            reply.trim()
-              ? `the summarizer replied with something that is not the document (${reply.length} chars): ${JSON.stringify(reply.slice(0, 200))}`
-              : `the summarizer replied with NOTHING (empty stream, ${span.ceilingTokens} tokens of room)`,
-          ),
-        signal,
-      });
-    } catch (err) {
-      if (signal?.aborted) throw err;
-      infoLog(
-        `compaction failed (${err instanceof Error ? err.message : String(err)}) — ` +
-          `falling back to a trim, so the window still moves and nothing is lost`,
-      );
-    }
-    if (!result) {
-      // `compactHistory` returns null for two reasons: there was nothing worth summarizing,
-      // or the model's reply was not the document (a safety classification, a refusal).
-      // Either way the window still has to move, and the trim is the path that cannot fail.
-      // The tally line the trim logs is the record that NO summary was written.
-      infoLog("no summary written (nothing to summarize, or the reply was not a summary) — trimming instead");
-      return this.trimWindow(rt, targetTokens, span);
-    }
-    // A deferral must never be silent: the caller has to be able to see that the state
-    // document covers the RECENT work and that older messages are still waiting.
-    if (result.deferred.length > 0) {
-      infoLog(
-        `summary read the most recent ${result.summarized.length} message(s); ` +
-          `${result.deferred.length} older one(s) stay in the transcript, unsummarized — a later compaction can pick them up`,
-      );
-    }
-    // …and neither must a card that lands INSIDE a turn. It happens only when the window is a
-    // single turn bigger than the keep budget: there is no boundary above it to use, and the
-    // alternative was never compacting at all. It lands at a step boundary (after the results
-    // of a completed step, before the next one), never between a call and its results.
-    if (result.splitTurn) {
-      infoLog(
-        "the window is ONE turn bigger than the target: the card lands inside it, right after a completed step — " +
-          "no turn boundary above it to use (the kept tail continues that same turn)",
-      );
-    }
-    infoLog(
-      this.tally.recordCompaction({
-        spanTokens: estimateTokens(serializeConversation(result.summarized)),
-        usableTokens: usable,
-        ceilingTokens: maxSummaryInputTokens(this.budgetWindow(rt), this.configuredOutputTokens(rt)),
-        keepBudgetTokens: result.keepBudgetTokens,
-        keptTokens: estimateTokens(serializeConversation(result.kept)),
-        summaryBudgetTokens: result.summaryBudgetTokens,
-        summaryTokens: result.summaryTokens,
-        summarizedCount: result.summarized.length,
-        keptCount: result.kept.length,
-      }),
-    );
-    // The previous checkpoint pair is absorbed into the new summary (carriedState
-    // UPDATES it) and therefore does not appear twice: it is the tail of
-    // `result.history`, together with the kept window.
-    //
-    // WHAT SURVIVES ABOVE the pair is the session's choice (`keepTranscript`):
-    //  • AT MOST the window (the DEFAULT): a compaction is the point where a session's stored
-    //    size stops growing with its AGE. Nothing above the checkpoint is ever sent to the model
-    //    again, and only `deferred` is not already described by the state document — so the past
-    //    and the span that was just summarized both go, and `deferred` stays (the pair then says
-    //    so: `pruned`, which is what lets the next compaction pick it up instead of deleting it).
-    //  • EVERYTHING (keepTranscript): the old behaviour, and it stays in the order it was written
-    //    — [past][deferred][summarized][checkpoint][kept]. `deferred` is the OLDER part of the span
-    //    and `summarized` the NEWER one (the most recent chunk that fit the summary request), so
-    //    `summarized` must NOT come first: that would hoist a boundary chosen by a TOKEN budget —
-    //    possibly mid-turn, in the middle of a thinking block — above the session's own beginning,
-    //    and every later compaction copies the head verbatim, forever.
-    // The summary is computed from a snapshot that is now as old as the summarizer call
-    // (seconds). `send` parks a message behind the compaction (`SessionEngine.working`), so
-    // the snapshot normally still IS the history — but the guarantee cannot live in the
-    // caller: if anything reached the history meanwhile, its messages are APPENDED to the
-    // rebuilt window instead of vanishing with the snapshot they were not part of.
-    const grown = appendedSince(rt.history.all(), all);
-    if (!grown) {
-      infoLog("compaction abandoned: the transcript was rewritten while the summary ran");
-      return false;
-    }
-    const keepsHistory = rt.keepTranscript === true;
-    const checkpoint = result.history.slice(result.deferred.length);
-    const newHistory = [
-      ...(keepsHistory ? all.slice(0, spanStart) : []),
-      ...result.deferred,
-      ...(keepsHistory ? result.summarized : []),
-      ...checkpoint,
-    ];
-    // The checkpoint pair keeps its offset INSIDE the rebuilt window; whatever arrived during
-    // the summary follows it, in the order the user wrote it. Counted from the TAIL (what follows
-    // the pair is exactly the kept window), because in prune mode nothing but `deferred` precedes
-    // it and the old `newHistory.length - result.history.length` would point at `deferred`.
-    const pairStart = newHistory.length - checkpoint.length;
-    // Said on the pair itself, so the next compaction knows what is above it is UNSUMMARIZED
-    // leftover and not a span it may delete.
-    if (!keepsHistory) newHistory[pairStart] = { ...newHistory[pairStart], pruned: true };
-    if (grown.length > 0) {
-      infoLog(`${grown.length} message(s) arrived during the summary: kept, appended after the rebuilt window`);
-      newHistory.push(...grown);
-    }
-    rt.history.rebuild(newHistory);
-    // Prefer REAL data for the KEPT window (the cumulative `meta.inputTokens`
-    // delta across it): the summary rewrote the prefix, so re-estimating the
-    // whole history would no longer match the provider's numbers.
-    const keptFrom = result.kept.length > 0 ? messages.indexOf(result.kept[0]) : -1;
-    const keptTokens =
-      keptFrom >= 0 ? (realWindowTokens(messages, keptFrom) ?? estimateTokens(serializeConversation(result.kept))) : 0;
-    // The checkpoint is the TAIL of the rebuilt history: the preserved past sits
-    // before it, so the pair is no longer at index 0.
-    const next =
-      estimateTokens(String(newHistory[pairStart]?.content ?? "")) +
-      estimateTokens(String(newHistory[pairStart + 1]?.content ?? "")) +
-      keptTokens;
-    rt.contextTokens = next;
-    this.sessions.saveSettings(rt.sessionId, { contextTokens: next });
-    // The context was rebuilt: any previously reported cache hit is meaningless
-    // for the new layout. Reset so the cache indicator hides until the next
-    // real chat turn reports fresh usage (avoids stale ratios > 100%).
-    rt.cachedTokens = 0;
-    rt.cachedWriteTokens = 0;
-    return true;
-  }
-
-  /**
-   * Move the context window forward WITHOUT summarizing (see trimHistory).
-   *
-   * The fallback for the one case a compaction cannot serve: the span is larger
-   * than the model that would have to read it. Deterministic and free — no model
-   * call — so it works exactly where the compaction cannot, and the session keeps
-   * working with a narrower window instead of dying. The state document is carried
-   * verbatim, and everything that leaves the window stays in the session.
-   */
-  private trimWindow(
-    rt: SessionRuntime,
-    targetTokens: number,
-    oversized: { spanTokens: number; ceilingTokens: number },
-  ): boolean {
-    const trim = this.trimInto(rt.history.all(), targetTokens);
-    if (!trim) return false;
-    rt.history.rebuild(trim.history);
-    infoLog(this.tally.recordTrim({ ...oversized, moved: trim.moved, budgetTokens: targetTokens }));
-    rt.contextTokens = estimateContextTokens(trim.history.slice(trim.windowStart));
-    this.sessions.saveSettings(rt.sessionId, { contextTokens: rt.contextTokens });
-    // The prefix was rewritten: any reported cache hit is meaningless now.
-    rt.cachedTokens = 0;
-    rt.cachedWriteTokens = 0;
-    return true;
-  }
-
-  /**
-   * The trimmed history for this conversation, or null when there is nothing to
-   * move (it already fits).
-   *
-   * Pure on purpose: what happens to the result belongs to the CALLER. The session
-   * persists it; a sub-agent's history is ephemeral and is only swapped in memory.
-   */
-  private trimInto(all: ChatMessage[], targetTokens: number): TrimResult | null {
-    const carried = carriedState(all);
-    return trimHistory(all, {
-      budgetTokens: targetTokens,
-      ...(carried ? { summary: carried } : {}),
-    });
-  }
-
-  /** What summarization would have to read, and the ceiling it must fit under.
-   *
-   * It returns the NUMBERS, always — the caller needs them to decide (`span > ceiling`)
-   * AND to explain the trim it falls back to: `span 41.2k > ceiling 8.9k` is the only
-   * reason a reader needs to know why a model call was skipped. */
-  private summarySpan(
-    messages: ChatMessage[],
-    targetTokens: number,
-    rt: SessionRuntime,
-  ): { spanTokens: number; ceilingTokens: number } {
-    const spanTokens = compactionSpanTokens(messages, targetTokens, this.configuredOutputTokens(rt));
-    return {
-      spanTokens,
-      // The request spends the measured prompt, the previous state, and — as a SHARE of
-      // what it reads — the summary it will write. No circularity: see
-      // maxSummaryInputTokens.
-      ceilingTokens: maxSummaryInputTokens(
-        this.budgetWindow(rt),
-        this.configuredOutputTokens(rt),
-        estimateTokens(carriedState(messages) ?? ""),
-      ),
-    };
-  }
-
-  /**
    * The numbers the settings modal shows BEFORE anything is saved: the SAME planner a
    * compaction will run (`planForTarget`) against the live history, so the preview cannot
    * disagree with what actually happens. Model-free: no provider call answers this.
@@ -3784,44 +2580,7 @@ export class ChatViewProvider implements WebviewViewProvider {
     signal?: AbortSignal,
     evidence?: ContextOverflowEvidence,
   ): Promise<boolean> {
-    const rt = this.registry.get(sessionId);
-    if (!rt || this.isCompacting(rt.sessionId)) return false;
-    // FIRST, before the budget math below reads the window: adopt the limit the
-    // provider itself stated. An unknown local model otherwise keeps a guessed
-    // (optimistic) 128k for the whole session, so the threshold never fires and
-    // every request risks the same rejection.
-    if (evidence?.limitTokens) this.adoptContextWindow(rt, evidence.limitTokens);
-    rt.engine.beginCompaction();
-    try {
-      const compacted = await this.performCompaction(rt, signal);
-      infoLog(`context overflow: compaction ${compacted ? "rewrote the session" : "had nothing to summarize"}`);
-      if (compacted && this.activeId === rt.sessionId) {
-        this.refreshTranscript(rt);
-        void this.pushConfig();
-      }
-      return compacted;
-    } catch (e: any) {
-      infoLog("overflow compaction failed:", e?.message || String(e));
-      return false;
-    } finally {
-      rt.engine.endCompaction();
-    }
-  }
-
-  /**
-   * Adopt a context window the PROVIDER stated (see ContextOverflowEvidence).
-   * Persisted, because it is a property of the model, not of this run: the next
-   * session with the same model starts from the truth instead of from the fallback.
-   */
-  private adoptContextWindow(rt: SessionRuntime, limitTokens: number): void {
-    const adopted = clampAdoptedContextWindow(limitTokens);
-    if (adopted === rt.contextWindow) return;
-    infoLog(
-      `context window adopted from the provider: ${rt.contextWindow} -> ${adopted} tokens (session ${rt.sessionId})`,
-    );
-    rt.contextWindow = adopted;
-    this.sessions.saveSettings(rt.sessionId, { contextWindow: adopted });
-    if (this.activeId === rt.sessionId) this.pushConfigSoon();
+    return this.compactionService.compactForOverflow(sessionId, signal, evidence);
   }
 
   /**
@@ -3832,26 +2591,7 @@ export class ChatViewProvider implements WebviewViewProvider {
    * has no "compacting" indicator for work that belongs to one sub-task.
    */
   async maybeCompactSubAgentHistory(history: ChatHistory, sessionId: string, signal?: AbortSignal): Promise<boolean> {
-    const rt = this.registry.get(sessionId);
-    if (!rt) return false;
-    if (!this.needsCompact(rt, history.conversation())) return false;
-    return this.compactSubAgentHistory(history, sessionId, signal);
-  }
-
-  /**
-   * The trim for a sub-agent's EPHEMERAL history: same rule as the session, different
-   * storage — nothing is persisted, only the in-memory history is swapped.
-   */
-  private trimSubAgent(
-    history: ChatHistory,
-    targetTokens: number,
-    span: { spanTokens: number; ceilingTokens: number },
-  ): boolean {
-    const trim = this.trimInto(history.conversation(), targetTokens);
-    if (!trim) return false;
-    history.replace(trim.history);
-    infoLog(this.tally.recordTrim({ ...span, moved: trim.moved, budgetTokens: targetTokens, subAgent: true }));
-    return true;
+    return this.compactionService.maybeCompactSubAgentHistory(history, sessionId, signal);
   }
 
   /**
@@ -3866,83 +2606,14 @@ export class ChatViewProvider implements WebviewViewProvider {
     signal?: AbortSignal,
     evidence?: ContextOverflowEvidence,
   ): Promise<boolean> {
-    const rt = this.registry.get(sessionId);
-    const compactor = this.options.compactor;
-    if (!rt || !compactor) return false;
-    // Same model as the session: a limit the provider stated applies to it too.
-    if (evidence?.limitTokens) this.adoptContextWindow(rt, evidence.limitTokens);
-    const messages = history.conversation();
-    const usable = usableContext(this.budgetWindow(rt), this.budgetReserve(rt));
-    // Same landing point as the session it belongs to: a sub-agent inherits the policy.
-    const targetTokens = targetTokensFor(usable, this.targetPercentFor(rt));
-    // A sub-agent shares the SESSION's model, so an oversized span cannot be read here
-    // either — but that is no longer a reason to give up: the summary takes the most
-    // recent part that fits, and the rest stays in its history above the new checkpoint.
-    const span = this.summarySpan(messages, targetTokens, rt);
-    if (span.ceilingTokens <= 0) return this.trimSubAgent(history, targetTokens, span);
-    let result: CompactedHistory | null = null;
-    try {
-      result = await compactHistory(messages, {
-        compactor,
-        targetTokens,
-        maxOutputTokens: this.configuredOutputTokens(rt),
-        maxInputTokens: span.ceilingTokens,
-        // A sub-agent shares the session's model, so it shares its config too.
-        config: this.sessionConfig(rt),
-        onUnusableReply: (reply) =>
-          infoLog(
-            reply.trim()
-              ? `sub-agent summarizer replied with something that is not the document (${reply.length} chars): ${JSON.stringify(reply.slice(0, 200))}`
-              : "sub-agent summarizer replied with NOTHING (empty stream)",
-          ),
-        signal,
-      });
-    } catch (err) {
-      if (signal?.aborted) throw err;
-      infoLog(
-        `sub-agent compaction failed (${err instanceof Error ? err.message : String(err)}) — ` +
-          `falling back to a trim, so its window still moves`,
-      );
-    }
-    // Same rule as the session: a summary that could not be made lands on the trim
-    // (which calls no model), never on an exception that stops the sub-agent.
-    if (!result) return this.trimSubAgent(history, targetTokens, span);
-    history.replace(result.history);
-    if (result.deferred.length > 0) {
-      infoLog(
-        `sub-agent summary read the most recent ${result.summarized.length} message(s); ` +
-          `${result.deferred.length} older one(s) stay in its history, unsummarized`,
-      );
-    }
-    if (result.splitTurn) {
-      infoLog(
-        "the sub-agent window is ONE turn bigger than the target: the card lands inside it, after a completed step",
-      );
-    }
-    infoLog(
-      this.tally.recordCompaction({
-        subAgent: true,
-        spanTokens: estimateTokens(serializeConversation(result.summarized)),
-        usableTokens: usable,
-        ceilingTokens: maxSummaryInputTokens(this.budgetWindow(rt), this.configuredOutputTokens(rt)),
-        keepBudgetTokens: result.keepBudgetTokens,
-        keptTokens: estimateTokens(serializeConversation(result.kept)),
-        summaryBudgetTokens: result.summaryBudgetTokens,
-        summaryTokens: result.summaryTokens,
-        summarizedCount: result.summarized.length,
-        keptCount: result.kept.length,
-      }),
-    );
-    return true;
+    return this.compactionService.compactSubAgentHistory(history, sessionId, signal, evidence);
   }
 
   /** The USABLE context of a session (window − output reserve): the number every
    * budget decision is measured against, exposed so the agent can size its own
    * (masking, overflow detection) without knowing about the session model. */
   usableBudgetFor(sessionId: string): number {
-    const rt = this.registry.get(sessionId);
-    if (!rt) return 0;
-    return usableContext(this.budgetWindow(rt), this.budgetReserve(rt));
+    return this.sessionConfigService.usableBudgetFor(sessionId);
   }
 
   /**
@@ -4723,21 +3394,4 @@ export class ChatViewProvider implements WebviewViewProvider {
       },
     });
   }
-}
-
-/**
- * What `history` ADDED to `snapshot`, `[]` when it did not move, `undefined` when it is no
- * longer the snapshot's extension (a rewind, a cut or another rebuild landed under the
- * caller).
- *
- * Identity, not equality: `ChatHistory.all()` hands out the very objects it stores, so this
- * asks "is the prefix THE SAME messages" — a question a deep compare cannot answer (two
- * identical turns are still two turns) and would pay O(n·chars) for. A compaction that
- * cannot prove where its snapshot ends must rewrite nothing: losing a summary is cheap, and
- * it retries on the next threshold; losing a turn is not.
- */
-function appendedSince(history: ChatMessage[], snapshot: ChatMessage[]): ChatMessage[] | undefined {
-  if (history.length < snapshot.length) return undefined;
-  for (let i = 0; i < snapshot.length; i++) if (history[i] !== snapshot[i]) return undefined;
-  return history.slice(snapshot.length);
 }

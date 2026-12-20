@@ -47,7 +47,7 @@ describe("package.json manifest", () => {
     // bar with nothing to hover, nothing to click, and no hint. The declared level is `limited`
     // on purpose: `true` would keep the panel AND let it write and run commands in a folder the
     // user has not vetted, which is what Workspace Trust is for. `limited` + the read-only gate
-    // (see core/agent/workspace-trust.ts) is the pair that makes it honest.
+    // (see chat/workspace-trust.ts) is the pair that makes it honest.
     const support = manifest.capabilities?.untrustedWorkspaces;
     expect(support).toBeTruthy();
     expect(["limited", true]).toContain(support.supported);

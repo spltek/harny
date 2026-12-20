@@ -30,6 +30,8 @@ const MODULES = [
   "mcp-card.ts",
   "mcp-tools-popover.ts",
   "mcp-editor.ts",
+  "model-controller.ts",
+  "providers-controller.ts",
   "fold.ts",
   "switch.ts",
   "tips.ts",

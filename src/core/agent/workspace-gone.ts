@@ -15,14 +15,13 @@
  * Written FOR THE MODEL first, for the user second — a model that understands "do not
  * scaffold" is worth more than a message that only reads well.
  *
- * ONE branch, three voices: the CAUSE is written once (`cause`) and each audience gets the
- * sentence it needs. The cause also covers the neighbouring state — a window with no single
- * workspace folder at all — because reporting "the folder no longer exists" when there never
- * was one is the kind of detail that makes a clear message read like a bug.
+ * The model-facing refusal lives here with the agent. The host's transcript and toast notes live
+ * in `chat/workspace-gone-notes.ts`; both audiences share {@link workspaceGoneCause}, so a missing
+ * folder and a window without one folder can never be described as the same condition.
  */
 
 /** Why work is impossible here: the folder that WAS there is gone, or there is none. */
-function cause(root: string | undefined): string {
+export function workspaceGoneCause(root: string | undefined): string {
   return root
     ? `the workspace folder ${root} no longer exists (it was removed while the session was open, ` +
         "and Harny never recreates one)"
@@ -32,27 +31,10 @@ function cause(root: string | undefined): string {
 /** What the model is told when a tool call cannot run. */
 export function workspaceGoneToolRefusal(root: string, tool: string): string {
   return (
-    `Tool ${tool} was NOT run: ${cause(root)}.\n` +
+    `Tool ${tool} was NOT run: ${workspaceGoneCause(root)}.\n` +
     "This is NOT an empty project — nothing was deleted from your work by you, and Harny never " +
     "recreates a workspace folder.\n" +
     "Do not scaffold, do not write, do not retry: nothing can be read or written here. Tell the user the " +
     "folder is gone and that this session has to be re-pointed (Change folder…), then stop."
-  );
-}
-
-/** The persistent note that closes a run the HOST stopped, so the transcript says why. */
-export function workspaceGoneRunNote(root: string): string {
-  return (
-    `Stopped: ${cause(root)}. ` +
-    "No tool was run against it (and nothing was recreated). Re-point this session's folder " +
-    "(Change folder…) and ask again."
-  );
-}
-
-/** Why a message could not be sent at all (the run never started). */
-export function workspaceGoneSendNote(root: string): string {
-  return (
-    `Harny cannot work here: ${cause(root)}. ` +
-    "Pick a folder for this session (Change folder…) before sending another message."
   );
 }

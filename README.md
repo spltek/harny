@@ -505,15 +505,17 @@ SOLID-first design with dependency injection throughout. The composition root is
 harny/
 ├── src/
 │   ├── extension.ts              # Composition root: wires every dependency
+│   ├── adapters/vscode/          # Editor configuration + diagnostics adapters
 │   ├── core/                     # VS Code-free domain layer (fully tested)
-│   │   ├── config/               # ConfigProvider <- VscodeConfigProvider
+│   │   ├── config/               # ConfigProvider, per-session ceilings + context-window policy
 │   │   ├── events/               # EventBus <- InMemoryEventBus
 │   │   ├── history/              # ChatHistory <- PersistentChatHistory (bound to a session)
 │   │   │                         #   conversation-validity (the wire rules), observation-masking
 │   │   ├── llm/                  # LLMProvider <- OpenAIChatProvider
 │   │   │                         #   HttpClient, SSE parser, factory, model-list fetcher,
 │   │   │                         #   context-overflow (rejection wordings + the stated limit)
-│   │   ├── agent/                # Agent orchestrator (DI), LoopGuard, ToolCallAccumulator,
+│   │   ├── agent/                # Agent orchestrator (DI), streaming turn + LLM projection,
+│   │   │                         #   preview run state, LoopGuard, ToolCallAccumulator,
 │   │   │                         #   ThinkingTagParser, SystemPrompt, orchestration + sub-agents
 │   │   ├── sessions/             # SessionStore <- SqliteSessionStore (node:sqlite + FTS5), SessionManager, Compactor
 │   │   │                         #   (keep budget, summary budget, carried state) + one runtime per open session
@@ -525,13 +527,17 @@ harny/
 │   │                             #   CommandRunner / HttpClient abstractions, output-budget
 │   │                             #   (how much a tool result may carry)
 │   ├── chat/
-│   │   ├── chat-view.ts          # Host WebviewViewProvider (single right-side view)
+│   │   ├── chat-view.ts          # Host facade (single right-side view)
+│   │   ├── message-handlers/     # Configuration, settings, run, navigation, workspace + lifecycle
+│   │   ├── compaction-service.ts # One compaction coordinator shared by host and run loop
 │   │   ├── session-registry.ts   # Per-session agents (one agent = one session)
 │   │   ├── stream-tee.ts         # Per-session event router + live buffers
 │   │   ├── attachment-service.ts # Attach files/images as context
 │   │   ├── view-html.ts          # Pure HTML generator (sessions + tabs + chat)
 │   │   └── webview/              # Webview client (TS), one concern per module:
-│   │       #                       view.ts (the panel), find.ts (⌘F engine),
+│   │       #                       bootstrap.ts (the only VS Code API bridge), state.ts,
+│   │       #                       model/providers controllers, pure model/compaction state,
+│   │       #                       view.ts (panel composition + transcript), find.ts (⌘F engine),
 │   │       #                       mcp-card.ts, mcp-tools-popover.ts, mcp-editor.ts
 │   │       #                       (the three MCP surfaces), fold.ts (chevrons),
 │   │       #                       mcp-tool-flags.ts, pending-section.ts (queue/steer),

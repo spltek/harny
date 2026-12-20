@@ -5,9 +5,6 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { Agent } from "./core/agent/agent";
 import { imageFileFacts, imageFilePixels } from "./core/agent/tool-images";
-import { resolveLoopGuardOptions } from "./core/agent/loop-guard";
-import type { LoopGuardOptions } from "./core/agent/loop-guard";
-import type { ContextOverflowEvidence } from "./core/agent/agent";
 import { SubAgentRunner } from "./core/agent/subagent";
 import { DefaultSystemPromptBuilder } from "./core/agent/system-prompt";
 import type { ChatController } from "./core/agent/chat-controller";
@@ -16,7 +13,8 @@ import type { AgentEvent } from "./core/agent/types";
 import { CompositeConfigProvider } from "./core/config/composite-config-provider";
 import type { ConfigProvider } from "./core/config/types";
 import { HarnyFileConfigProvider } from "./core/config/harny-file-config-provider";
-import { VscodeConfigProvider } from "./core/config/vscode-config-provider";
+import { VscodeConfigProvider } from "./adapters/vscode/config-provider";
+import { VscodeDiagnosticsProvider } from "./adapters/vscode/diagnostics-provider";
 import { InMemoryEventBus } from "./core/events/in-memory-event-bus";
 import { SqliteSessionStore } from "./core/sessions/sqlite-session-store";
 import { SessionManager } from "./core/sessions/session-manager";
@@ -26,13 +24,7 @@ import { DEFAULT_MAX_CONCURRENT_LLM_REQUESTS, Semaphore, limitLlmFactory } from 
 import { nodeHttpClient } from "./core/llm/http-client";
 import { HttpModelListProvider } from "./core/llm/model-list";
 import { ModelsDevCatalog } from "./core/llm/models-dev";
-import {
-  createDefaultTools,
-  NodeCommandRunner,
-  nodeFileSystem,
-  ToolRegistry,
-  VscodeDiagnosticsProvider,
-} from "./core/tools";
+import { createDefaultTools, NodeCommandRunner, nodeFileSystem, ToolRegistry } from "./core/tools";
 import { toolDefinitionsForMode } from "./core/tools/mode-policy";
 import { mcpPrefix, type ToolScope } from "./core/tools/tool-scope";
 import { SkillRegistry, defaultSkillRoots } from "./core/skills";
@@ -41,9 +33,12 @@ import type { InstructionRoot } from "./core/instructions";
 import { McpManager } from "./core/mcp";
 import { ChatViewProvider } from "./chat/chat-view";
 import { SessionRegistry } from "./chat/session-registry";
+import { ModelLimitStore } from "./chat/model-limit-store";
+import { SessionConfigService } from "./chat/session-config-service";
+import { CompactionService } from "./chat/compaction-service";
 import { MementoPendingOpenStore, PendingOpens } from "./chat/pending-open";
 import { WorkspaceRootWatch } from "./chat/workspace-watch";
-import { workspaceGoneSendNote } from "./core/agent/workspace-gone";
+import { workspaceGoneSendNote } from "./chat/workspace-gone-notes";
 import { routeNotice } from "./chat/notice-policy";
 import { AttachmentService } from "./chat/attachment-service";
 import { resolveHome } from "./core/storage/home";
@@ -276,31 +271,6 @@ export async function activate(context: ExtensionContext) {
     return uris?.map((u) => u.fsPath);
   });
 
-  // Mid-run auto-compaction hook, wired once the view provider exists (below):
-  // the agent awaits it at every turn boundary so a long run compacts then
-  // continues.
-  let midRunCompact: ((sessionId: string, signal?: AbortSignal) => Promise<void>) | undefined;
-  // Context-overflow recovery (agent -> host) and the session's usable budget
-  // (host -> agent). Same single assignment point, once the view provider exists.
-  let overflowCompact:
-    ((sessionId: string, signal?: AbortSignal, evidence?: ContextOverflowEvidence) => Promise<boolean>) | undefined;
-  let sessionBudget: ((sessionId: string) => number) | undefined;
-  // Overflow recovery for a SUB-AGENT: same routine as the session, applied to the
-  // sub-agent's ephemeral history (see ChatViewProvider.compactSubAgentHistory).
-  let subAgentOverflow:
-    | ((
-        history: ChatHistory,
-        sessionId: string,
-        signal?: AbortSignal,
-        evidence?: ContextOverflowEvidence,
-      ) => Promise<boolean>)
-    | undefined;
-  // The session's resolved Loop Guard, for the sub-agents (same source as the agent's).
-  let subAgentGuard: ((sessionId: string) => LoopGuardOptions) | undefined;
-  // Proactive compaction of a sub-agent's own history at a turn boundary.
-  let subAgentTurnBoundary:
-    ((history: ChatHistory, sessionId: string, signal?: AbortSignal) => Promise<boolean>) | undefined;
-
   /**
    * What ONE session may use, read LIVE at every turn (see AgentDeps.toolScope).
    *
@@ -366,7 +336,7 @@ export async function activate(context: ExtensionContext) {
       log: (m) => infoLog(`[agent] ${m}`),
       // Sub-agents run on THIS session's model, so they size their own masking and
       // tool-output caps on the same window (see SubAgentRunnerDeps.contextBudget).
-      contextBudget: () => sessionBudget?.(sessionId) ?? 0,
+      contextBudget: () => sessionConfigService.usableBudgetFor(sessionId),
       // …and on THIS session's folder: a sub-agent's WebFetch lands under the session's cache, so
       // the bytes it fetched are removed with the session that owns them.
       sessionId,
@@ -375,13 +345,13 @@ export async function activate(context: ExtensionContext) {
       toolImages: { facts: imageFileFacts, pixels: imageFilePixels },
       // …and this session's Loop Guard, resolved in ONE place for the agent and the
       // sub-agents alike (a guard tuned for a flaky model must protect both).
-      loopGuard: () => subAgentGuard?.(sessionId) ?? resolveLoopGuardOptions(undefined, undefined),
+      loopGuard: () => sessionConfigService.loopGuardOptionsFor(sessionId),
       // …and an overflow inside a sub-agent is recovered the SAME way: the host
       // compacts the sub-agent's own history with the session's strategy.
       onContextOverflow: (history, signal, evidence) =>
-        subAgentOverflow?.(history, sessionId, signal, evidence) ?? Promise.resolve(false),
+        compactionService.compactSubAgentHistory(history, sessionId, signal, evidence),
       // Free room at every turn boundary, like the session does (see deps.onTurnBoundary).
-      onTurnBoundary: (history, signal) => subAgentTurnBoundary?.(history, sessionId, signal),
+      onTurnBoundary: (history, signal) => compactionService.maybeCompactSubAgentHistory(history, sessionId, signal),
     });
     return new Agent({
       config: sessionConfig,
@@ -396,12 +366,12 @@ export async function activate(context: ExtensionContext) {
       onAbort: () => subAgents.abortAll(),
       abortSubAgent: (toolCallId) => subAgents.abort(toolCallId),
       log: (m) => infoLog(`[agent] ${m}`),
-      onTurnBoundary: (signal) => midRunCompact?.(sessionId, signal),
+      onTurnBoundary: (signal) => compactionService.maybeCompactDuringRun(sessionId, signal),
       // The provider rejected a request as too big: compact and let the turn retry.
-      onContextOverflow: (signal, evidence) => overflowCompact?.(sessionId, signal, evidence) ?? false,
+      onContextOverflow: (signal, evidence) => compactionService.compactForOverflow(sessionId, signal, evidence),
       // The USABLE context of this session: the agent sizes its masking and its
       // own overflow check against it, without knowing which model it serves.
-      contextBudget: () => sessionBudget?.(sessionId) ?? 0,
+      contextBudget: () => sessionConfigService.usableBudgetFor(sessionId),
       // WHOSE run this is: tools that persist an artefact scope it to this session (see
       // ToolContext.sessionId), which is what makes the file removable with its owner.
       sessionId,
@@ -421,13 +391,26 @@ export async function activate(context: ExtensionContext) {
     });
   };
 
-  // The registry asks the VIEW for each session's config, lazily: the view owns the
-  // derivation (runtime + provider entry), the registry only wires it into the agent.
+  // Session services own configuration and compaction; the provider only renders their events.
   const registry: SessionRegistry = new SessionRegistry({
     sessions,
     store,
     createAgent,
-    configFor: (id) => viewProvider.sessionConfigFor(id),
+    configFor: (id) => sessionConfigService.forSession(id),
+  });
+  const modelLimits = new ModelLimitStore();
+  const sessionConfigService = new SessionConfigService({
+    config,
+    registry,
+    providers: fileConfig,
+    modelLimits,
+  });
+  const compactionService = new CompactionService({
+    registry,
+    sessions,
+    sessionConfig: sessionConfigService,
+    compactor,
+    compaction: DEFAULT_COMPACTION,
   });
 
   // A gesture that a folder change interrupts ("open THAT session", "start a new one")
@@ -441,8 +424,9 @@ export async function activate(context: ExtensionContext) {
     sessions,
     registry,
     {
-      compactor,
-      compaction: DEFAULT_COMPACTION,
+      modelLimits,
+      sessionConfig: sessionConfigService,
+      compactionService,
       // A folder that no longer exists on disk is NOT a workspace: the panel would look
       // healthy while every tool fails with ENOENT. Losing it turns this into "no usable
       // folder", i.e. the home screen — which already speaks the language of picking one
@@ -465,13 +449,6 @@ export async function activate(context: ExtensionContext) {
     },
   );
   viewProvider.setContext(context);
-  midRunCompact = (id) => viewProvider.maybeCompactDuringRun(id);
-  overflowCompact = (id, signal, evidence) => viewProvider.compactForOverflow(id, signal, evidence);
-  sessionBudget = (id) => viewProvider.usableBudgetFor(id);
-  subAgentOverflow = (history, id, signal, evidence) =>
-    viewProvider.compactSubAgentHistory(history, id, signal, evidence);
-  subAgentGuard = (id) => viewProvider.loopGuardOptionsFor(id);
-  subAgentTurnBoundary = (history, id, signal) => viewProvider.maybeCompactSubAgentHistory(history, id, signal);
 
   // The sessions live in the CENTRAL home bucket keyed by the root: when the
   // open folder set changes, re-derive the single root and rebuild the view

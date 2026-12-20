@@ -41,7 +41,7 @@ import type { LLMProviderFactory } from "../llm/types";
 import type { HarnyConfig } from "../config/types";
 import type { ChatMessage } from "../history/types";
 import { conversationFaults, turnStart } from "../history/conversation-validity";
-import { DEFAULT_CONTEXT_WINDOW, DEFAULT_OUTPUT_TOKENS, usableContext } from "../../chat/context-window";
+import { DEFAULT_CONTEXT_WINDOW, DEFAULT_OUTPUT_TOKENS, usableContext } from "../config/context-window";
 
 const CONFIG: HarnyConfig = {
   provider: "openai",

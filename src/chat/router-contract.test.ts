@@ -1,14 +1,14 @@
 import { describe, it, expect } from "vitest";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 
 /**
  * The webview→host MESSAGE CONTRACT, checked against the SOURCE.
  *
  * The boundary is untyped in both directions: the webview writes `postMessage({ type: "x" })`
- * and the provider answers with `switch (msg.type) { case "x": … }`. Nothing in the compiler
- * connects the two strings, so a typo or a forgotten route fails SILENTLY — the click simply
- * does nothing, no error anywhere. This is the cheapest possible guard, and it also keeps the
- * router's inventory honest as it grows (55 cases today).
+ * and the provider's feature handlers answer with `switch (msg.type) { case "x": … }`. Nothing in
+ * the compiler connects the two strings, so a typo or a forgotten route fails SILENTLY — the click
+ * simply does nothing, no error anywhere. This is the cheapest possible guard, and it also keeps
+ * every handler's inventory honest as it grows.
  *
  * Two directions, because they catch different mistakes:
  *  · every type the webview POSTS must have a route → a new button that goes nowhere;
@@ -22,11 +22,15 @@ import { readFileSync } from "node:fs";
  * stricter rule there would report false positives.
  */
 
-const source = (path: string): string => readFileSync(new URL(path, import.meta.url), "utf8");
+const HERE = new URL(".", import.meta.url);
+const source = (path: string): string => readFileSync(new URL(path, HERE), "utf8");
 
 const VIEW = "./webview/view.ts";
 const PENDING = "./webview/pending-section.ts";
-const ROUTER = "./chat-view.ts";
+const ROUTER_MODULES = readdirSync(new URL("./message-handlers/", HERE))
+  .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"))
+  .map((file) => `./message-handlers/${file}`)
+  .filter((module) => source(module).includes("switch (msg.type)"));
 /**
  * The webview is more than one module now: find and the MCP card were extracted, and THEY post
  * messages too. Scanning only `view.ts` made this test fail the moment a route moved — which is
@@ -39,6 +43,8 @@ const WEBVIEW_MODULES = [
   "./webview/mcp-tools-popover.ts",
   "./webview/mcp-editor.ts",
   "./webview/find.ts",
+  "./webview/model-controller.ts",
+  "./webview/providers-controller.ts",
 ];
 
 /** Every `type: "X"` inside an object passed to a posting call (`postMessage(...)`/`post(...)`). */
@@ -64,7 +70,7 @@ function postedTypes(src: string): Set<string> {
   return out;
 }
 
-/** The `case "X":` labels of the provider's `switch (msg.type)`, which is THE router. */
+/** The `case "X":` labels of one handler's message switch. */
 function handledTypes(src: string): Set<string> {
   const at = src.indexOf("switch (msg.type)");
   expect(at, "the router's `switch (msg.type)` must exist").toBeGreaterThan(-1);
@@ -85,7 +91,7 @@ function handledTypes(src: string): Set<string> {
 }
 
 const senders = WEBVIEW_MODULES.flatMap((m) => [...postedTypes(source(m))]);
-const handled = handledTypes(source(ROUTER));
+const handled = new Set(ROUTER_MODULES.flatMap((module) => [...handledTypes(source(module))]));
 /** Where a dynamically built type can still appear as a plain literal. */
 const webviewSource = WEBVIEW_MODULES.map(source).join("\n");
 

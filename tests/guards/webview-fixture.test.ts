@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 /**
@@ -11,7 +11,7 @@ import { join } from "node:path";
  * that element, pointing at a line with no obvious relation to the missing markup. `#attach-notice`
  * was exactly that. This guard closes the gap by reading both files instead of trusting them:
  *
- *  - the ids `view.ts` resolves by NAME (the ones that can silently be null), and
+ *  - the ids every production webview module resolves by NAME (the ones that can silently be null), and
  *  - the ids the fixture actually contains.
  *
  * It lives here and not next to the fixture for a real reason: the webview project
@@ -20,7 +20,7 @@ import { join } from "node:path";
  */
 
 const ROOT = join(__dirname, "..", "..");
-const VIEW = join(ROOT, "src/chat/webview/view.ts");
+const WEBVIEW = join(ROOT, "src/chat/webview");
 const TEST = join(ROOT, "src/chat/webview/view.test.ts");
 
 /** Ids a string yields after a `needle` that opens the quote, e.g. `getElementById("x")`. */
@@ -45,8 +45,13 @@ function fixtureMarkup(): string {
 }
 
 describe("the hand-written DOM fixture", () => {
-  it("contains every id view.ts resolves by name", () => {
-    const resolved = new Set(idsAfter(readFileSync(VIEW, "utf-8"), 'getElementById("'));
+  it("contains every id the production webview modules resolve by name", () => {
+    const modules = readdirSync(WEBVIEW).filter(
+      (file) => file.endsWith(".ts") && !file.endsWith(".test.ts") && !file.endsWith(".d.ts"),
+    );
+    const resolved = new Set(
+      modules.flatMap((file) => idsAfter(readFileSync(join(WEBVIEW, file), "utf-8"), 'getElementById("')),
+    );
     const markup = fixtureMarkup();
     // A guard that reads nothing proves nothing: the scan has to FIND the markup and the ids.
     expect(markup.length).toBeGreaterThan(2000);
@@ -55,6 +60,6 @@ describe("the hand-written DOM fixture", () => {
 
     const present = new Set(idsAfter(markup, 'id="'));
     const missing = [...resolved].filter((id) => !present.has(id)).sort();
-    expect(missing, "resolved by view.ts but absent from the fixture in view.test.ts").toEqual([]);
+    expect(missing, "resolved by a webview module but absent from the fixture in view.test.ts").toEqual([]);
   });
 });

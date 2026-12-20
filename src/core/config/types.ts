@@ -107,7 +107,7 @@ export const DEFAULT_CONFIG: HarnyConfig = {
   apiKey: "",
   baseUrl: "https://api.openai.com",
   model: "gpt-4o",
-  // Same value as `DEFAULT_OUTPUT_TOKENS` (chat/context-window): this one is what
+  // Same value as `DEFAULT_OUTPUT_TOKENS` (core/config/context-window): this one is what
   // `configuredOutputTokens` answers for a session with no override, so a smaller
   // number here would quietly undo the default the panel draws.
   maxTokens: 16384,

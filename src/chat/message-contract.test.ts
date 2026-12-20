@@ -6,8 +6,8 @@ import { describe, expect, it } from "vitest";
 /**
  * THE MESSAGE CONTRACT between the panel and the host.
  *
- * `onMessage` dispatches a string `type` through a `switch` with no `default`: an unhandled type is
- * DROPPED IN SILENCE. Nothing links the two sides at compile time — a `type` is just a string on a
+ * `onMessage` routes a string `type` to feature handlers, whose switches have no `default`: an
+ * unhandled type is DROPPED IN SILENCE. Nothing links the two sides at compile time — a `type` is just a string on a
  * structural `any` — so a test can send a misspelled one and still pass, because "no tab was opened"
  * is trivially true when no handler ran. That is not hypothetical: the new-session test sent
  * `{ type: "createNew" }`, no case matched, and it stayed green while asserting nothing.
@@ -19,25 +19,19 @@ import { describe, expect, it } from "vitest";
  */
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
-const read = (path: string): string => readFileSync(join(root, path), "utf8");
 
 /**
- * The `type` labels of the host's dispatcher. Anchored on the indentation prettier gives a `case`
- * directly inside the method's `switch` (6 spaces) and stopped at the switch's closing brace, so the
- * set stays EXACT: over-collecting labels from anywhere else in the file would let a bogus type
- * through, which is the one thing this test exists to prevent.
+ * The `type` labels owned by every production message handler. Scanning the handler directory rather
+ * than one facade method keeps the inventory exact after an extraction and makes a new, unscanned
+ * handler impossible to sneak in.
  */
 function handledTypes(): string[] {
-  const lines = read("src/chat/chat-view.ts").split("\n");
-  const start = lines.findIndex((line) => line.includes("switch (msg.type)"));
-  if (start < 0) throw new Error("no `switch (msg.type)` in chat-view.ts: the dispatcher moved");
-  const types: string[] = [];
-  for (let i = start + 1; i < lines.length; i++) {
-    if (/^ {4}\}$/.test(lines[i])) break; // the switch closes at the method's indent
-    const label = /^ {6}case "([^"]+)":/.exec(lines[i]);
-    if (label) types.push(label[1]);
-  }
-  return types;
+  const directory = join(root, "src/chat/message-handlers");
+  const files = readdirSync(directory).filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"));
+  if (files.length === 0) throw new Error("no production message handlers found");
+  return files.flatMap((file) =>
+    [...readFileSync(join(directory, file), "utf8").matchAll(/\bcase "([^"]+)":/g)].map((match) => match[1]),
+  );
 }
 
 /** Every test file in the tree. */

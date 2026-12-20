@@ -1,5 +1,5 @@
 import { languages } from "vscode";
-import type { DiagnosticFile, DiagnosticsProvider } from "./diagnostics-provider";
+import type { DiagnosticFile, DiagnosticsProvider } from "../../core/tools/diagnostics-provider";
 
 /**
  * Adapts VS Code's languages.getDiagnostics() to the core DiagnosticsProvider.

@@ -5,8 +5,6 @@ import { workspaceGoneToolRefusal } from "./workspace-gone";
 import type { EventBus } from "../events/event-bus";
 import type { ChatHistory } from "../history/chat-history";
 import type { ChatMessage, MessageMeta } from "../history/types";
-import { conversationFaults, describeFaults } from "../history/conversation-validity";
-import { maskKeepTokens, maskOldToolResults } from "../history/observation-masking";
 import {
   isContextOverflowError,
   isRequestRejection,
@@ -14,21 +12,12 @@ import {
   overflowLimitFromError,
 } from "../llm/context-overflow";
 import { estimateTokens } from "../sessions/compactor";
-import { visionCapability, withImageEligibility } from "./image-eligibility";
-import { IMAGE_TOKENS, withToolImagePixels, type ImageFacts } from "./tool-images";
-import { resolvePath } from "../tools/path-utils";
-import { materializePasted } from "../tools/scratch";
-import type { LLMProviderFactory, LLMMessage, Usage } from "../llm/types";
+import { IMAGE_TOKENS, type ImageFacts } from "./tool-images";
+import type { LLMProviderFactory, Usage } from "../llm/types";
 import type { Tool, ToolCall, ToolRegistry, ToolResult } from "../tools";
 import { DEFAULT_ANALYZE_POLICY, type AnalyzePolicy } from "../tools/tool";
 import { unknownToolMessage } from "../tools/unknown-tool";
-import {
-  DEFAULT_CHAT_MODE,
-  analyzeRefusalMessage,
-  isAnalyzeMode,
-  toolDefinitionsForMode,
-  type ChatMode,
-} from "../tools/mode-policy";
+import { DEFAULT_CHAT_MODE, analyzeRefusalMessage, isAnalyzeMode, type ChatMode } from "../tools/mode-policy";
 import type { ToolDefinition } from "../tools/tool";
 import { declaresReadOnlyInAnalyze, type ToolScope } from "../tools/tool-scope";
 import type { ChatController, SendOptions } from "./chat-controller";
@@ -43,89 +32,18 @@ import {
   type DelegateSpec,
   type PlannedCall,
 } from "./orchestration";
-import { BUILD_SWITCH_HINT, type SystemPromptBuilder } from "./system-prompt";
-import type { AttachmentPart } from "../../chat/attachment-types";
+import type { SystemPromptBuilder } from "./system-prompt";
+import type { AttachmentPart } from "./attachments";
 import { LoopGuard, DEFAULT_LOOP_GUARD_OPTIONS, type LoopDecision, type LoopGuardOptions } from "./loop-guard";
-import { ToolCallAccumulator } from "./tool-call-accumulator";
-import { argumentIntegrityRefusal, markTruncatedCalls } from "./tool-call-integrity";
-import { ThinkingTagParser } from "./thinking-parser";
+import { argumentIntegrityRefusal } from "./tool-call-integrity";
 import type { AgentEvent } from "./types";
-
-/**
- * The host writes a synthetic label as the assistant content of a turn that
- * only called tools (no model text). It exists for the transcript/logs, but it
- * must NEVER reach the model: models IMITATE it and emit it back as visible
- * text with no tool call, which then looks like an empty final answer and ends
- * the run. It is stripped from the LLM conversation and treated as empty when
- * the model echoes it.
- */
-const TOOL_SUMMARY_RE = /^🔧 (?:Tool|Tools):/;
-
-/** Marker of the host-added "nothing applied" footer (used to trigger the
- * highlighted "Switch to Build" call to action in the UI). */
-const PREVIEW_FOOTER_MARKER = "Nothing has been applied";
+import { PreviewRunState } from "./preview-run-state";
+import { projectLlmConversation } from "./llm-conversation";
+import { isSyntheticToolSummary, runStreamingLlmTurn, type LlmTurnOutcome } from "./llm-turn";
 
 /** Default cap on concurrently-running sub-agents when neither the session nor
  * the config sets one (the "Parallel sub-agents" control defaults to ON/4). */
 export const DEFAULT_MAX_PARALLEL_SUB_AGENTS = 4;
-
-/** If NO chunk arrives for this long, the provider stream is considered dead
- * (accepted-but-silent connection, crashed server, stuck model load) and the
- * turn is aborted with an explicit error instead of hanging the run forever.
- * Deliberately generous so a slow local model warming up is not killed. */
-const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 5 * 60_000;
-
-function streamIdleError(ms: number): Error {
-  const e = new Error(
-    `The provider stream stalled: no data for ${Math.round(ms / 1000)}s. ` +
-      "Check that the server/model is up (it may have crashed or be stuck loading), then retry.",
-  );
-  e.name = "StreamIdleTimeout";
-  return e;
-}
-
-function isSyntheticToolSummary(content: string): boolean {
-  return TOOL_SUMMARY_RE.test(content);
-}
-
-/**
- * ONE turn's outcome, as `runLlmTurn` reports it. Named rather than inline because the two
- * policy stops commit a final message out of it and must commit it the SAME way
- * (`commitFinalNote`): the shape being written twice is how the two stops would drift into
- * looking like different failures.
- */
-interface LlmTurnOutcome {
-  content: string;
-  toolCalls: ToolCall[];
-  thinking: string;
-  reasoningDetails?: unknown[];
-  /** Provider finish reason for this turn ("length" = output-token limit). */
-  finishReason?: string;
-  /** The model/provider/budget this turn ACTUALLY ran with (read from the
-   * config at request time, so it follows a mid-session model switch). */
-  model: string;
-  modelProvider?: string;
-  contextWindow?: number;
-  maxTokens?: number;
-  /** The mode this TURN ran under (see turnMode): the caller stores it in the turn's meta,
-   * which is what the badge under the answer shows. Per turn, not per run, because a run
-   * that does not orchestrate adopts a switch at a turn boundary. */
-  mode: ChatMode;
-  /** True when the loop guard cut this turn short because the reasoning
-   * repeated itself; the caller must nudge instead of executing tools. */
-  reasoningLoop?: boolean;
-  /** True when the opt-in RESPONSE guard cut the visible answer short because
-   * it repeated itself; the caller must nudge instead of executing tools. */
-  answerLoop?: boolean;
-  /** Provider-reported token usage for this turn (undefined = not reported). */
-  usage?: Usage;
-  /** Wall-clock start of the LLM request (ms epoch). */
-  startedAt: number;
-  /** Wall-clock epoch of the first streamed token (undefined = none). */
-  firstTokenAt?: number;
-  /** Wall-clock end of the turn (ms epoch). */
-  endedAt: number;
-}
 
 export interface AgentDeps {
   config: ConfigProvider;
@@ -302,26 +220,10 @@ export class Agent implements ChatController {
   /** Per-session concurrent sub-agent cap: undefined = fall back to the config
    * default (then DEFAULT_MAX_PARALLEL_SUB_AGENTS); 0 = explicitly no cap. */
   private parallelCap: number | undefined;
-  /** Analyze mode: changes PREPARED as dry-run previews, keyed by path (so the
-   * "switch to Build" notice can say exactly WHAT still needs Build). */
-  private readonly preparedChanges = new Map<string, string>();
-  /** Tools this run's MODE refused (not their arguments): Analyze cannot do this work at all,
-   * as opposed to preparing it. Remembered so the end of the turn can offer the switch — the
-   * same call to action a preview raises — even when nothing was prepared because nothing
-   * COULD be. */
-  private readonly modeBlocked = new Set<string>();
-  /** Parallel ON + Analyze: changes a SUB-AGENT prepared as a preview, keyed by
-   * path (its own Agent tracks them; they bubble up so the orchestrator can
-   * show the CTA AND list exactly WHAT still needs Build). */
-  private readonly subAgentChanges = new Map<string, string>();
+  /** Preview/refusal evidence and the one-shot next-step prompts for this run. */
+  private readonly previews = new PreviewRunState();
   /** Per-attachment parts of the CURRENT user message, forwarded to sub-agents. */
   private currentAttachmentParts: AttachmentPart[] = [];
-  /** Which of the two "switch to Build" calls to action this run has already raised. The run
-   * asks again at its END (see raiseCta): the turn that prepares a preview and the turn that ends
-   * the run are usually the same, but a run can also end without one — max turns, a model that
-   * goes quiet, a loop the guard broke — and that is precisely the end where the reader is left
-   * with no next step. The latch is what lets both call sites exist without asking twice. */
-  private ctaRaised: { preview: boolean; blocked: boolean } = { preview: false, blocked: false };
   /** Delegate tool-call ids the user aborted from the UI. A running one is
    * aborted through `abortSubAgent`; a QUEUED one is recorded here so it is
    * skipped when its turn comes and reported to the orchestrator as
@@ -535,10 +437,7 @@ export class Agent implements ChatController {
     this.runDelegation = this.delegationEnabled;
     this.emitRunPolicy();
     this.guard.reset();
-    this.preparedChanges.clear();
-    this.modeBlocked.clear();
-    this.ctaRaised = { preview: false, blocked: false };
-    this.subAgentChanges.clear();
+    this.previews.reset();
     this.forcedFinalReport = false;
     this._stoppedOnPreviews = false;
     this.abortedDelegates.clear();
@@ -695,16 +594,19 @@ export class Agent implements ChatController {
       : storedContent;
     // The Analyze preview footer belongs to the FINAL answer only: appending it
     // to an intermediate tool turn (the run continues) would be premature.
-    const finalContent = toolCalls.length === 0 ? this.withPreviewFooter(withTruncation) : withTruncation;
+    const finalContent =
+      toolCalls.length === 0
+        ? this.previews.withPreviewFooter(withTruncation, this.turnMode, this.mayDelegate)
+        : withTruncation;
     const meta = this.turnMeta(turnResult);
     // Analyze prepared previews that are not applied: flag the FINAL answer so
     // the UI shows the highlighted "Switch to Build" CTA. Driven by the REAL
     // condition (a preview is still unapplied), not by a marker in the text — the
     // model's own "switch to Build" line is not a reliable signal.
-    const previewPrepared = toolCalls.length === 0 && this.showsSwitchToBuild();
+    const previewPrepared = toolCalls.length === 0 && this.previews.showsSwitchToBuild(this.turnMode, this.mayDelegate);
     // Nothing could be prepared because the MODE refused the work: the reader still has to know
     // that the next step is the switch, and it is the same one-shot prompt a preview raises.
-    const buildRequired = toolCalls.length === 0 && this.showsBuildRequired();
+    const buildRequired = toolCalls.length === 0 && this.previews.showsBuildRequired(this.turnMode, this.mayDelegate);
     const turnMessage: ChatMessage = {
       role: "assistant",
       content: finalContent,
@@ -1028,82 +930,17 @@ export class Agent implements ChatController {
    * never disagree about what is being sent.
    */
   private llmConversation(): ChatMessage[] {
-    const all = this.deps.history.conversation();
-    const kept = this.runDelegation
-      ? all
-      : (() => {
-          const droppedIds = new Set<string>();
-          const out: ChatMessage[] = [];
-          for (const m of all) {
-            if (m.role === "assistant" && m.toolCalls?.some((tc) => tc.name === DELEGATE_TOOL_NAME)) {
-              for (const tc of m.toolCalls) droppedIds.add(tc.id);
-              continue; // drop the whole Delegate turn
-            }
-            if (m.role === "tool" && m.toolCallId && droppedIds.has(m.toolCallId)) continue;
-            out.push(m);
-          }
-          return out;
-        })();
-    // Pixels are the CURRENT TURN's, not the session's, and a model DECLARED text-only gets
-    // none of them (see image-eligibility.ts): the filter is applied per REQUEST, so switching
-    // model degrades this turn only, and nothing is written back — the transcript keeps every
-    // image and its bubble.
-    const cfg = this.deps.config.get();
-    const eligible = withImageEligibility(kept, {
-      capability: visionCapability(cfg.modelModalities, cfg.model),
-      model: cfg.model,
-      // A PASTE has no path, so a withheld one would leave behind nothing but "ask the user again".
-      // It is materialised HERE — the moment its pixels leave the turn — under a name derived from
-      // its bytes, which is why nothing has to be stored: the note below prints an address that any
-      // later request recomputes, and that comes back if the OS deleted the copy.
-      materialize: materializePasted,
-    });
-    const { earlierTurn, textOnly } = eligible.withheld;
-    if (earlierTurn + textOnly > 0) {
-      this.log(
-        `images withheld (earlier turn: ${earlierTurn}, text-only model: ${textOnly})` +
-          " — the reason travels in the message itself",
-      );
-    }
-    // Old tool results become one-line stubs IN THIS VIEW (see
-    // observation-masking.ts): the newest output stays verbatim, the rest stops
-    // consuming the window without touching the stored history. It changes
-    // `content` only, so it cannot affect the wire rules checked just below.
-    const usable = this.deps.contextBudget?.() ?? 0;
-    let view = eligible.messages;
-    if (usable > 0) {
-      const { messages, masked, savedTokens } = maskOldToolResults(
-        eligible.messages,
-        maskKeepTokens(usable),
-        estimateTokens,
-      );
-      if (masked > 0) this.log(`masked ${masked} old tool result(s), ~${savedTokens} tokens saved`);
-      view = messages;
-    }
-    // …and LAST, the pixels a CURRENT-turn `Read` brought in (see tool-images.ts): the tool result
-    // carries only the address, and a model that can see needs the picture itself. Injecting on the
-    // finished view keeps the synthetic message out of everything above — masking, eligibility and
-    // the wire checks never see it as stored history.
-    const pixels = this.deps.toolImages
-      ? withToolImagePixels(view, {
-          capability: visionCapability(cfg.modelModalities, cfg.model),
-          model: cfg.model,
-          resolve: (p) => (this.deps.cwd ? resolvePath(p, this.deps.cwd()) : p),
-          facts: this.deps.toolImages.facts,
-          pixels: this.deps.toolImages.pixels,
-          // How many pictures THIS request can afford: a flat cap is timid on a 200k window and
-          // fatal on an 8k one (see imagesAllowed).
-          budget: this.deps.contextBudget?.() ?? 0,
-        })
-      : { messages: view, injected: 0, withheld: 0 };
-    if (pixels.injected > 0) this.log(`sent ${pixels.injected} image(s) read by the Read tool`);
-    if (pixels.withheld > 0) {
-      this.log(
-        `${pixels.withheld} image(s) read by the Read tool NOT sent — the result says which reason ` +
-          `(text-only model, window, request size) instead of leaving the model guessing`,
-      );
-    }
-    return pixels.messages;
+    return projectLlmConversation(
+      {
+        config: this.deps.config,
+        history: this.deps.history,
+        contextBudget: this.deps.contextBudget,
+        cwd: this.deps.cwd,
+        toolImages: this.deps.toolImages,
+        log: (message) => this.log(message),
+      },
+      this.runDelegation,
+    );
   }
 
   /**
@@ -1249,258 +1086,29 @@ export class Agent implements ChatController {
   }
 
   private async runLlmTurn(toolDefinitionsOverride?: ToolDefinition[]): Promise<LlmTurnOutcome> {
-    const config = this.deps.config.get();
-    const provider = this.deps.llmFactory.create(config);
-    // Mode-filtered tool set: in Analyze the file-mutating tools stay LISTED but carry
-    // the PREVIEW note (so the model knows a write prepares a diff), and the execution
-    // side below runs them dry — the tool list is the first layer, never the only one.
-    // `exclude` is how Parallel OFF keeps Delegate out of the model's sight entirely.
-    // An explicit [] (forced final report) makes the turn tool-less.
-    const modeDefs = toolDefinitionsForMode(this.deps.tools.getAll(), this.turnMode, {
-      exclude: this.runDelegation ? [] : [DELEGATE_TOOL_NAME],
-      // Read at EVERY turn: switching a server (or a built-in) off takes effect on the next one,
-      // with nothing to reconnect and nothing to invalidate.
-      scope: this.deps.toolScope?.(),
-    });
-    const toolDefinitions: ToolDefinition[] = toolDefinitionsOverride ?? modeDefs;
-    // Remembered for the `Unknown tool` reply: the model may only be told about what it
-    // was actually offered (a forced tool-less turn offers nothing, and says so).
-    this.offeredToolNames = toolDefinitions.map((d) => d.name);
-
-    const messages: LLMMessage[] = [
+    return runStreamingLlmTurn(
       {
-        role: "system",
-        content: `${this.stateLine()}\n\n${this.deps.systemPrompt.build(this.turnMode, toolDefinitions)}`,
+        config: this.deps.config,
+        llmFactory: this.deps.llmFactory,
+        tools: this.deps.tools,
+        turnMode: this.turnMode,
+        runDelegation: this.runDelegation,
+        toolScope: this.deps.toolScope,
+        systemPrompt: this.deps.systemPrompt,
+        stateLine: () => this.stateLine(),
+        conversation: () => this.llmConversation(),
+        setOfferedToolNames: (names) => {
+          this.offeredToolNames = names;
+        },
+        guard: this.guard,
+        abortSignal: () => this.abortController!.signal,
+        events: this.deps.events,
+        log: (message) => this.log(message),
+        heartbeat: this.deps.log !== undefined,
+        streamIdleTimeoutMs: this.deps.streamIdleTimeoutMs,
       },
-      ...this.llmConversation()
-        // AN EMPTY assistant turn carries NO information, so it is DROPPED here instead of being
-        // refused: a model that answers with reasoning only leaves `content: ""` and no tool call,
-        // and refusing the send bricked the session for good (every later request too). Dropping is
-        // lossless — nothing to say, nothing lost — and it is the one rule that can be repaired
-        // safely. The others (a tool call without its results, an orphan result) are NOT repaired:
-        // there the missing half is real data, and the fault is the only signal that a writer
-        // produced it.
-        .filter((m) => !(m.role === "assistant" && !(m.content ?? "").trim() && !(m.toolCalls?.length ?? 0)))
-        .map((m) => ({
-          role: m.role,
-          // Never send the synthetic tool label to the model (it gets imitated).
-          content: m.role === "assistant" && isSyntheticToolSummary(m.content) ? "" : m.content,
-          toolCalls: m.toolCalls,
-          toolCallId: m.toolCallId,
-          images: m.images,
-          thinking: m.thinking,
-          reasoningDetails: m.reasoningDetails,
-        })),
-    ];
-
-    // The pairing invariant, at the LAST point before the wire. A violation is
-    // rejected by the provider on THIS and on every later request, with a message
-    // ("insufficient tool messages following tool_calls") that says nothing about
-    // where the damage is, so it is named here instead. Deliberately NOT repaired:
-    // a silent fix would hide whichever writer produced it, and this check exists
-    // precisely to keep that producer visible.
-    const pairing = conversationFaults(messages);
-    if (pairing.length > 0) {
-      const detail = describeFaults(pairing);
-      this.log(`tool-call pairing violation -> request refused: ${detail}`);
-      throw new Error(
-        `Harny internal error: this conversation is not replayable (${detail}). ` +
-          "The request was NOT sent: the provider would reject it, and every request after it. " +
-          "This is a bug in Harny, not in the provider — the session cannot continue, but the cause is " +
-          "now named here and in Output \u203a Harny.",
-      );
-    }
-
-    const accumulator = new ToolCallAccumulator();
-    let content = "";
-    let thinking = "";
-    let reasoningDetails: unknown[] | undefined;
-    let finishReason: string | undefined;
-    let reasoningLoop = false;
-    let answerLoop = false;
-    const toolCalls: ToolCall[] = [];
-    let usage: Usage | undefined;
-    let firstTokenAt: number | undefined;
-
-    // Thinking tag parser: some models (Qwen, local LLMs) emit reasoning
-    // inside <think>...</think> or <reason>...</reason> embedded in text.
-    // We parse these out and emit them as thinking events instead. The parser
-    // is stateful across chunks (a block may span several chunks).
-    const thinkingParser = new ThinkingTagParser();
-
-    // Per-turn abort: lets the LOOP GUARD cut a runaway reasoning stream
-    // WITHOUT cancelling the whole run. A user Stop still aborts through the
-    // main signal, which is linked here.
-    const turnAbort = new AbortController();
-    const linkMainAbort = (): void => turnAbort.abort();
-    if (this.abortController!.signal.aborted) turnAbort.abort();
-    this.abortController!.signal.addEventListener("abort", linkMainAbort);
-
-    // Stream watchdog: log the start plus a periodic heartbeat, so a STALLED
-    // provider stream is visible after the fact (Output > Harny; persisted to a
-    // file when HARNY_DEBUG=1). If a sub-agent "hangs", the last heartbeat shows
-    // whether the model stopped emitting, a tool never returned, etc.
-    const streamStart = Date.now();
-    let chunkCount = 0;
-    let lastChunkAt = streamStart;
-    this.log(`stream: start model=${config.model} msgs=${messages.length} tools=${toolDefinitions.length}`);
-    const heartbeat = this.deps.log
-      ? setInterval(() => {
-          const elapsed = Math.round((Date.now() - streamStart) / 1000);
-          const since = Math.round((Date.now() - lastChunkAt) / 1000);
-          this.log(
-            `stream: waiting ${elapsed}s (${since}s since last chunk) chunks=${chunkCount} ` +
-              `content=${content.length}c thinking=${thinking.length}c tools=${toolCalls.length}`,
-          );
-        }, 15000)
-      : undefined;
-
-    // Idle watchdog: abort the turn if the provider sends NOTHING for too long
-    // (dead connection / stuck server). Reset on every chunk; armed BEFORE the
-    // first chunk so a hung CONNECT (no response headers) is covered too.
-    const idleTimeoutMs = this.deps.streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS;
-    let idleTimedOut = false;
-    let idleTimer: NodeJS.Timeout | undefined;
-    const armIdle = (): void => {
-      if (idleTimer) clearTimeout(idleTimer);
-      idleTimer = setTimeout(() => {
-        idleTimedOut = true;
-        this.log(`stream: idle for ${idleTimeoutMs}ms — aborting the turn`);
-        turnAbort.abort();
-      }, idleTimeoutMs);
-    };
-    armIdle();
-
-    try {
-      for await (const chunk of provider.stream(messages, turnAbort.signal, toolDefinitions)) {
-        chunkCount++;
-        lastChunkAt = Date.now();
-        armIdle();
-        if (chunk.type === "text") {
-          // Time to first token: the first CONTENT chunk, not any chunk.
-          if (firstTokenAt === undefined) firstTokenAt = Date.now();
-          // Emit raw chunk for stream log
-          this.deps.events.emit({ type: "raw_chunk", chunk: chunk.content, kind: "text" });
-
-          // Stream the text, splitting <think>/<reason> blocks into thinking
-          // deltas and the rest into visible text deltas, in order.
-          for (const ev of thinkingParser.feed(chunk.content)) {
-            if (ev.kind === "thinking") {
-              thinking += ev.content;
-              this.deps.events.emit({ type: "thinking_delta", content: ev.content });
-            } else {
-              content += ev.content;
-              this.deps.events.emit({ type: "text_delta", content: ev.content });
-            }
-          }
-        } else if (chunk.type === "thinking") {
-          if (firstTokenAt === undefined) firstTokenAt = Date.now();
-          // Emit raw chunk for stream log
-          this.deps.events.emit({ type: "raw_chunk", chunk: chunk.content, kind: "thinking" });
-          // Forward reasoning content separately and keep it in the message
-          thinking += chunk.content;
-          this.deps.events.emit({ type: "thinking_delta", content: chunk.content });
-        } else if (chunk.type === "thinking_details") {
-          // Structured reasoning blocks (OpenRouter): kept BESIDE the plaintext
-          // thinking so they can be passed back verbatim (encrypted reasoning).
-          reasoningDetails = chunk.details;
-        } else if (chunk.type === "usage") {
-          usage = chunk.usage;
-          this.deps.events.emit({ type: "usage", usage: chunk.usage });
-        } else if (chunk.type === "finish") {
-          finishReason = chunk.reason;
-        } else {
-          // Emit raw chunk for tool events
-          if (chunk.type === "tool_call_start") {
-            this.deps.events.emit({
-              type: "raw_chunk",
-              chunk: JSON.stringify({ id: chunk.id, name: chunk.name }),
-              kind: "tool_start",
-            });
-          } else if (chunk.type === "tool_call_delta") {
-            // Show exactly what the model emitted for the arguments — critical
-            // when tool calls come back empty.
-            this.deps.events.emit({ type: "raw_chunk", chunk: chunk.delta, kind: "tool_args" });
-          } else if (chunk.type === "tool_call_end") {
-            this.deps.events.emit({
-              type: "raw_chunk",
-              chunk: JSON.stringify({ index: chunk.index }),
-              kind: "tool_end",
-            });
-          }
-          const completed = accumulator.handle(chunk);
-          if (completed) {
-            toolCalls.push(completed);
-            this.deps.events.emit({ type: "tool_call", toolCall: completed });
-          }
-        }
-
-        // Within-turn reasoning loop: cut the stream and let the caller nudge.
-        if (!reasoningLoop && this.guard.observeThinking(thinking)) {
-          reasoningLoop = true;
-          turnAbort.abort();
-          break;
-        }
-
-        // Within-turn RESPONSE loop (opt-in): cut the visible answer and nudge.
-        if (!answerLoop && this.guard.observeAnswer(content)) {
-          answerLoop = true;
-          turnAbort.abort();
-          break;
-        }
-      }
-    } catch (err) {
-      // A real user Stop must propagate; an idle-timeout must be reported as an
-      // error; a guard-initiated cut must not.
-      if (this.abortController!.signal.aborted) throw err;
-      if (idleTimedOut) throw streamIdleError(idleTimeoutMs);
-      if (!reasoningLoop && !answerLoop) throw err;
-    } finally {
-      if (heartbeat) clearInterval(heartbeat);
-      if (idleTimer) clearTimeout(idleTimer);
-      this.abortController!.signal.removeEventListener("abort", linkMainAbort);
-    }
-
-    // A user Stop must end the run even when the provider resolved the stream
-    // cleanly instead of throwing (some providers/mocks do).
-    if (this.abortController!.signal.aborted) {
-      const abortErr = new Error("Aborted");
-      abortErr.name = "AbortError";
-      throw abortErr;
-    }
-    // Same for an idle timeout that a mock provider may not have surfaced.
-    if (idleTimedOut) throw streamIdleError(idleTimeoutMs);
-
-    this.log(
-      `stream: end after ${Math.round((Date.now() - streamStart) / 1000)}s chunks=${chunkCount} ` +
-        `content=${content.length}c thinking=${thinking.length}c tools=${toolCalls.length} finish=${finishReason ?? "-"}`,
+      toolDefinitionsOverride,
     );
-    return {
-      content,
-      // A turn stopped by the output budget leaves HALF an argument on the wire: the fact is
-      // stamped on each call here, where `finishReason` is known, so the executor can refuse it
-      // without the agent carrying any state (see tool-call-integrity.ts).
-      toolCalls: markTruncatedCalls(toolCalls, finishReason),
-      thinking,
-      reasoningDetails,
-      finishReason,
-      reasoningLoop,
-      answerLoop,
-      usage,
-      // Identity of the turn: the model may differ from the previous one (the
-      // user switches mid-session), and so may the budget it runs with…
-      model: config.model,
-      modelProvider: config.activeProvider,
-      contextWindow: config.contextWindow,
-      maxTokens: config.maxTokens,
-      // …and so may the MODE: a run that does not orchestrate adopts a switch at a turn
-      // boundary, so one run can hold Analyze and Build turns side by side, and this is what
-      // tells them apart.
-      mode: this.turnMode,
-      startedAt: streamStart,
-      firstTokenAt,
-      endedAt: Date.now(),
-    };
   }
 
   /** The Analyze policy of a tool, by name. Unknown ⇒ `refuse` (see AnalyzePolicy). */
@@ -1547,7 +1155,7 @@ export class Agent implements ChatController {
     let dryRun = false;
     if (isAnalyzeMode(this.turnMode)) {
       if (policy === "refuse") {
-        this.modeBlocked.add(tc.name);
+        this.previews.blocked(tc.name);
         return { content: analyzeRefusalMessage(tool), isError: true };
       }
       dryRun = policy === "preview";
@@ -1586,7 +1194,7 @@ export class Agent implements ChatController {
       // unambiguous (the model may still claim it "applied" the change).
       if (dryRun && !result.isError) {
         const path = String(tc.arguments.path ?? "").trim() || "(unknown)";
-        if (!this.preparedChanges.has(path)) this.preparedChanges.set(path, tc.name);
+        this.previews.prepared(path, tc.name);
         // Tell the parent (when this agent is a sub-agent) that a preview was
         // prepared, so the orchestrator surfaces the "Switch to Build" CTA.
         this.deps.onPreviewPrepared?.({ path, tool: tc.name });
@@ -1599,8 +1207,7 @@ export class Agent implements ChatController {
       if (!dryRun && !result.isError && this.analyzePolicyFor(tc.name) === "preview") {
         const changed = String(tc.arguments.path ?? "").trim();
         if (changed) {
-          this.preparedChanges.delete(changed);
-          this.subAgentChanges.delete(changed);
+          this.previews.applied(changed);
           this.deps.onFileChanged?.({ path: changed, tool: tc.name });
         }
       }
@@ -1608,21 +1215,6 @@ export class Agent implements ChatController {
     } catch (err: any) {
       return { content: `Tool error (${tc.name}): ${err.message || String(err)}`, isError: true };
     }
-  }
-
-  /** Analyze prepared changes (by this agent OR one of its sub-agents) that are still NOT on
-   * disk, keyed by path (first writer wins, so the list has no duplicates and a path written
-   * later keeps the name it was prepared under).
-   *
-   * Deliberately MODE-FREE, and that is the whole correction: a run that is NOT orchestrating
-   * adopts the switch at a turn boundary, so it can finish in Build holding previews an earlier
-   * Analyze turn prepared. Asking `turnMode` here dropped the notice on exactly the files still
-   * untouched — the one promise the notice exists to keep. What the mode decides is only how it
-   * is WORDED (see withPreviewFooter) and whether the UI offers the switch at all. */
-  private unappliedPreviews(): Map<string, string> {
-    const merged = new Map<string, string>(this.preparedChanges);
-    for (const [path, name] of this.subAgentChanges) if (!merged.has(path)) merged.set(path, name);
-    return merged;
   }
 
   /**
@@ -1644,7 +1236,7 @@ export class Agent implements ChatController {
     // simply never triggers the stop: the run ends the way it always did, and the NEXT run
     // applies what is on disk. Both directions end at "applied in Build".)
     if (this._mode !== this.turnMode) return false;
-    return this.showsSwitchToBuild();
+    return this.previews.shouldStop(this._mode, this.turnMode, this.mayDelegate);
   }
 
   /**
@@ -1700,7 +1292,7 @@ export class Agent implements ChatController {
   ): void {
     // Never let the synthetic tool label leak into a stored report either.
     const text = isSyntheticToolSummary(final.content) ? "" : final.content.trim();
-    const content = opts?.footer ? this.withPreviewFooter(text) : text;
+    const content = opts?.footer ? this.previews.withPreviewFooter(text, this.turnMode, this.mayDelegate) : text;
     const meta = this.turnMeta(final);
     this.deps.history.add({
       role: "assistant",
@@ -1710,7 +1302,9 @@ export class Agent implements ChatController {
       ...(final.reasoningDetails && final.reasoningDetails.length > 0
         ? { reasoningDetails: final.reasoningDetails }
         : {}),
-      ...(opts?.previewCta && this.showsSwitchToBuild() ? { previewPrepared: true } : {}),
+      ...(opts?.previewCta && this.previews.showsSwitchToBuild(this.turnMode, this.mayDelegate)
+        ? { previewPrepared: true }
+        : {}),
       meta,
     });
     // Publish the metrics too: the turn just ended, and the badge should not wait for a refresh.
@@ -1725,83 +1319,17 @@ export class Agent implements ChatController {
    * run that has already said its last word. Raised on a turn boundary (as it used to be, right
    * after the turn's message was committed) it arrived MID-RUN: the turn that prepares a preview is
    * a TOOL turn, and the note that explains the stop comes one turn later, so the modal went up
-   * over a sentence the model was still writing. The latch in `ctaRaised` still keeps the two kinds
+   * over a sentence the model was still writing. The latch in `PreviewRunState` still keeps the two kinds
    * (a prepared change, a refusal) from becoming two prompts.
    *
    * A run that ends without a final answer — max turns, a quiet model, a loop the guard broke —
    * still gets it, because the tail is reached either way.
    *
    * The PREVIEW prompt wins when both apply — a prepared change is something to apply, while the
-   * refusal only says the wall exists — and `showsBuildRequired` enforces that in one place.
+   * refusal only says the wall exists — and `PreviewRunState.showsBuildRequired` enforces that in one place.
    */
   private raiseCta(): void {
-    if (!this.ctaRaised.preview && this.showsSwitchToBuild()) {
-      this.ctaRaised.preview = true;
-      this.deps.events.emit({ type: "preview_ready" });
-    }
-    if (!this.ctaRaised.blocked && this.showsBuildRequired()) {
-      this.ctaRaised.blocked = true;
-      this.deps.events.emit({ type: "build_required" });
-    }
-  }
-
-  /** Does the final answer get the "Switch to Build" call to action? It is a call to ACTION, so
-   * it needs a run that Analyze is still governing: a run that already flipped to Build is there,
-   * and offering the switch would be the panel sending the reader where they already are. The
-   * FILES still pending are reported either way, in prose (see withPreviewFooter). */
-  private showsSwitchToBuild(): boolean {
-    return this.mayDelegate && isAnalyzeMode(this.turnMode) && this.unappliedPreviews().size > 0;
-  }
-
-  /** Does this run end pointing at a step ONLY Build can take, with nothing to apply? It is the
-   * case a preview cannot cover: the mode refused the work itself (Shell in Analyze, a tool that
-   * cannot be previewed), so there is no artefact to show and no file to write — only a wall.
-   *
-   * The evidence is a refusal, which is a FACT about the run, not a guess about intent: a request
-   * that needed Build got one. If the model then found another route and said so, the prompt is
-   * still only a QUESTION — declining costs a click and leaves no state behind. */
-  private showsBuildRequired(): boolean {
-    if (!this.mayDelegate || !isAnalyzeMode(this.turnMode)) return false;
-    // Previews are the stronger signal and carry their own CTA: they exist, and applying them is
-    // what the reader has to do. Offering a second prompt would ask the same question twice.
-    if (this.unappliedPreviews().size > 0) return false;
-    return this.modeBlocked.size > 0;
-  }
-
-  /**
-   * If changes were prepared as previews and are still NOT on disk, GUARANTEE that the final
-   * message says so — independently of whether the model did (it regularly replies "fixed it"
-   * anyway). The wording follows the mode the run finished in: in Analyze the next step is the
-   * switch, in Build it is re-issuing a write this run can already apply.
-   */
-  private withPreviewFooter(content: string): string {
-    // Only the TOP-LEVEL orchestrator (which the user reads) gets the footer:
-    // a sub-agent's report is consumed by the orchestrator, so the notice there
-    // is noise.
-    if (!this.mayDelegate) return content;
-    const analyze = isAnalyzeMode(this.turnMode);
-    const hasSwitchLine = /switch to\s*\**build\**/i.test(content);
-    const stripSwitch = (text: string): string =>
-      text
-        .split("\n")
-        .filter((line) => !/switch to\s*\**build\**/i.test(line))
-        .join("\n")
-        .replace(/\n+(?:-{3,}\s*)$/, "")
-        .trimEnd();
-    const pending = this.unappliedPreviews();
-    // Nothing is left unapplied: a "switch to Build / apply" note is superfluous — the model
-    // often adds it on its own. DROP it so a pure question does not end with a bogus call to
-    // action. In Build the same line is worse than superfluous: it is stale.
-    if (pending.size === 0) return hasSwitchLine ? stripSwitch(content) : content;
-    // The model already said it, in the one mode where saying it is the point.
-    if (analyze && hasSwitchLine) return content;
-    const body = analyze || !hasSwitchLine ? content : stripSwitch(content);
-    const list = [...pending].map(([path, name]) => `- ${name} \`${path}\``).join("\n");
-    const detail = analyze
-      ? `these changes were prepared as **previews** and are NOT on disk:\n${list}`
-      : "these files were prepared as **previews** by an earlier Analyze turn and are still NOT on " +
-        `disk:\n${list}\nRe-issue the write to apply them — this run is in Build.`;
-    return `${body}\n\n---\n⚠️ ${PREVIEW_FOOTER_MARKER}: ${detail}${analyze ? `\n${BUILD_SWITCH_HINT}` : ""}`;
+    this.previews.raiseCta(this.turnMode, this.mayDelegate, (event) => this.deps.events.emit(event));
   }
 
   /**
@@ -1851,7 +1379,7 @@ export class Agent implements ChatController {
       const onEvent = (event: import("./types").SubAgentEvent) =>
         this.deps.events.emit({ type: "subagent_event", toolCallId: tc.id, event });
       return await this.deps.spawnSubAgent(resolvedSpec, onEvent, this.abortController?.signal, tc.id, (change) => {
-        if (!this.subAgentChanges.has(change.path)) this.subAgentChanges.set(change.path, change.tool);
+        this.previews.delegated(change);
       });
     } catch (err: any) {
       return { content: formatSubAgentError(resolvedSpec, err?.message || String(err)), isError: true };

@@ -14,7 +14,7 @@ import {
   MIN_CONTEXT_WINDOW,
   MIN_OUTPUT_TOKENS,
   OUTPUT_SLIDER_STEP,
-} from "./context-window";
+} from "../core/config/context-window";
 import type { SessionLiveProjection } from "./session-live-state";
 // Icon artwork is FILES under media/icons/ (see media/icons/README.md and
 // src/chat/icons.ts): the panel markup only names an icon and its size.

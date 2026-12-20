@@ -5,7 +5,7 @@ vi.mock("vscode", () => ({
   languages: diagnosticsMock,
 }));
 
-const { VscodeDiagnosticsProvider } = await import("./vscode-diagnostics-provider");
+const { VscodeDiagnosticsProvider } = await import("./diagnostics-provider");
 
 describe("VscodeDiagnosticsProvider", () => {
   beforeEach(() => {

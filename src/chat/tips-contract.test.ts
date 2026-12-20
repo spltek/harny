@@ -3,7 +3,7 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, sep } from "node:path";
 import bundle from "../i18n/en.help.json";
 import { tip } from "../i18n";
-import { untrustedModeHint } from "../core/agent/workspace-trust";
+import { untrustedModeHint } from "./workspace-trust";
 import { ARGS_ATTR, KEY_ATTR, TIP_ID } from "./webview/tips";
 
 /**

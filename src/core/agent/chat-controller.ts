@@ -1,5 +1,5 @@
 import type { ChatMessage, MessageAttachment } from "../history/types";
-import type { AttachmentPart } from "../../chat/attachment-types";
+import type { AttachmentPart } from "./attachments";
 import type { AgentEvent } from "./types";
 import type { ChatMode } from "../tools/mode-policy";
 import type { LoopGuardOptions } from "./loop-guard";

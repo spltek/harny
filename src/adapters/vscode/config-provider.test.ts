@@ -9,7 +9,7 @@ const workspaceMock = {
 
 vi.mock("vscode", () => ({ workspace: workspaceMock }));
 
-const { VscodeConfigProvider } = await import("./vscode-config-provider");
+const { VscodeConfigProvider } = await import("./config-provider");
 
 describe("VscodeConfigProvider", () => {
   const originalKey = process.env.OPENAI_API_KEY;

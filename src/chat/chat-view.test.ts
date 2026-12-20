@@ -22,7 +22,7 @@ import { Compactor, DEFAULT_COMPACTION, TRIM_LABEL, estimateContextTokens } from
 import type { LLMProviderFactory } from "../core/llm/types";
 import { conversationFaults } from "../core/history/conversation-validity";
 import { infoLog } from "../logger";
-import { DEFAULT_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS, MIN_OUTPUT_TOKENS } from "./context-window";
+import { DEFAULT_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS, MIN_OUTPUT_TOKENS } from "../core/config/context-window";
 
 const state = vi.hoisted(() => ({
   showInputBox: vi.fn(),

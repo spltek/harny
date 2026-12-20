@@ -1,3 +1,15 @@
+import { vscode } from "./bootstrap";
+import type { ChatMsg, ConfigState, InitState, SessionInfo, ViewAttachment } from "./state";
+import { formatContext } from "./model-state";
+import {
+  autoTargetFor,
+  clampAutoTarget,
+  clampCompactionTarget,
+  clampCompactionThreshold,
+  compactionPolicyFromConfig,
+} from "./compaction-state";
+import { createModelController } from "./model-controller";
+import { createProvidersController } from "./providers-controller";
 import { MAX_ATTACHMENT_CHARS, MAX_IMAGE_BYTES } from "../attachment-limits";
 import { renderMarkdown } from "./markdown";
 import { createPendingSection } from "./pending-section";
@@ -18,7 +30,7 @@ import {
   MIN_OUTPUT_TOKENS,
   OUTPUT_SLIDER_STEP,
   reachableStep,
-} from "../context-window";
+} from "../../core/config/context-window";
 import { clampTemperature, clampTopP, TEMPERATURE_MAX, TEMPERATURE_MIN, TEMPERATURE_STEP } from "../temperature";
 // Icon/glyph artwork is FILES under media/icons/, never markup in here (see
 // src/chat/icons.ts): this module only names the icon and its size.
@@ -52,209 +64,7 @@ import type { SessionLiveProjection } from "../session-live-state";
 // re-declared — `core/history/types.ts` has no runtime imports (its only dependency is a
 // `type`), so the bundle gains no host code, and a field added or renamed there is now a
 // compile error HERE instead of a key this side silently ignores.
-import type { MessageAttachment, MessageMeta } from "../../core/history/types";
-
-declare function acquireVsCodeApi(): {
-  postMessage(message: unknown): void;
-  getState(): unknown;
-  setState(state: unknown): void;
-};
-
-const vscode = acquireVsCodeApi();
-
-interface ToolCallView {
-  id?: string;
-  name: string;
-  arguments: unknown;
-}
-/** An attachment as THIS side receives it: the host's persisted metadata, minus `path` (the
- * bubble shows the file's NAME, never where it lives), plus the data URI the picker hands
- * over for an image before the transcript is reloaded from disk. Written as a DERIVATION of
- * `MessageAttachment` and not as a fresh shape, so a field added to the persisted one
- * arrives here instead of being dropped — which is exactly how the two copies drifted
- * apart before (this side had gained `dataUri` and lost `path`). */
-type ViewAttachment = Omit<MessageAttachment, "path"> & { path?: string; dataUri?: string };
-interface ChatMsg {
-  role: string;
-  content: string;
-  thinking?: string;
-  toolCalls?: ToolCallView[];
-  toolCallId?: string;
-  /** Files attached to a user message (shown as chips / large images). */
-  attachments?: ViewAttachment[];
-  /** Inline data URIs of the attached images (persisted; re-rendered on load). */
-  images?: string[];
-  /** UI text when it differs from the LLM `content` (file contents inlined). */
-  displayText?: string;
-  /** Harness-injected prompt (loop guard / delegation): render with the robot. */
-  harness?: boolean;
-  /** A mid-run soft-steer user message: mark it so it is recognizable. */
-  steer?: boolean;
-  /** Synthetic compacted prompt/response pair: no ✂ cut / ⎇ branch key. */
-  synthetic?: boolean;
-  /** Analyze prepared previews that are NOT applied: show the "Switch to Build"
-   * CTA after this message. */
-  previewPrepared?: boolean;
-  /** Analyze was BLOCKED by the mode (nothing could be prepared): same CTA, different words —
-   * the step itself needs Build. */
-  buildRequired?: boolean;
-  /** REAL per-turn usage + timings (assistant messages): shown as a badge. */
-  meta?: MessageMeta;
-}
-interface SessionInfo {
-  id: string;
-  name: string;
-  createdAt: number;
-  updatedAt: number;
-  messageCount: number;
-  /** Absolute path of the folder (workspace) this session points to. */
-  folder?: string;
-  /** Whether that folder is not available (missing path -> red row). */
-  folderMissing?: boolean;
-  /** Open, but belonging to ANOTHER folder: listed so the tab is never orphaned
-   * (see ChatViewProvider.sessionsForView). The folder stays authoritative for name
-   * uniqueness, so this is about NAVIGATION, not about where the session lives. */
-  foreign?: boolean;
-}
-interface ConfigState {
-  provider: string;
-  activeProvider?: string;
-  model: string;
-  hasKey: boolean;
-  models?: string[];
-  providerModels?: { provider: string; model: string; contextLength?: number; maxOutputTokens?: number }[];
-  modelMissing?: boolean;
-  hostModelErrors?: { provider: string; error: string }[];
-  noModels?: boolean;
-  configHome?: string;
-  workspaceReady?: boolean;
-  /** Interactive help (the `?` on the Sessions line): held in the HOST's memory, absent = off. */
-  interactiveHelp?: boolean;
-  /** Folders open in the window (0 = none, >1 = multi-root: both unusable). */
-  workspaceFolderCount?: number;
-  /** Is this folder TRUSTED (VS Code Workspace Trust)? False = Restricted Mode: the session runs
-   *  as Analyze only, so Build is disabled here and the reason is in its title. */
-  workspaceTrusted?: boolean;
-  /** The window's root path, EVEN when it no longer exists (the UI must name it). */
-  workspaceFolder?: string;
-  thinkingMode?: string;
-  thinkingLevel?: string;
-  /** Per-session chat mode (host truth): analyze (default) or agent. */
-  mode?: "analyze" | "agent";
-  /** Per-session "Parallel" switch: orchestration/sub-agents enabled. */
-  parallel?: boolean;
-  /** Which MCP servers and tools THIS session may use (the host is the truth). */
-  toolScope?: { mcp: string[]; off: string[] };
-  /** True when the models.dev fallback is unreachable and a limit is missing. */
-  modelsDevError?: boolean;
-  contextWindow?: number;
-  /** Slider MAXIMUM for the context window (the model's detected value). */
-  maxContextWindow?: number;
-  /** Part of the window the INPUT may use (`window − reserve`): the bar's base. */
-  contextUsable?: number;
-  compactionThresholdPercent?: number;
-  /** Landing fill the compaction aims at (explicit session value, else AUTO). */
-  compactionTargetPercent?: number;
-  /** True when the landing fill is AUTO (an eighth of the trigger). */
-  compactionTargetAuto?: boolean;
-  /** Whether this session keeps the transcript above a compaction's summary (absent = prune). */
-  keepTranscript?: boolean;
-  outputTokens?: number;
-  /** Slider MAXIMUM for the output tokens (the model's detected value). */
-  maxOutputTokens?: number;
-  temperature?: number;
-  presencePenalty?: number;
-  frequencyPenalty?: number;
-  topP?: number;
-  sampler?: "temperature" | "topP";
-  /** Effective concurrent sub-agent cap for the active session (0 = no cap). */
-  maxParallelSubAgents?: number;
-  /** Per-session Loop Guard sensitivity; undefined = the "medium" preset. */
-  loopGuard?: "off" | "low" | "medium" | "high";
-  /** Also guard the visible final answer (opt-in; undefined = off). */
-  loopGuardResponse?: boolean;
-  /** Preset VALUES per sensitivity level (single source: the core). */
-  loopGuardPresets?: Record<string, Record<string, number | boolean>>;
-  /** The SAVED per-session field values (absent keys fall back to the preset). */
-  loopGuardParams?: Record<string, number>;
-  /** Editable RANGES for the Loop Guard fields (single source: the core). */
-  loopGuardRanges?: { key: string; min: number; max: number; step: number; integer: boolean }[];
-  /** Installed Agent Skills (catalog for the Skills card). */
-  skills?: { name: string; description: string }[];
-  /** MCP servers + status (MCP card). */
-  mcp?: {
-    servers: Record<
-      string,
-      {
-        command?: string;
-        args?: string[];
-        env?: Record<string, string>;
-        url?: string;
-        headers?: Record<string, string>;
-        enabled?: boolean;
-        /** The user's Analyze declaration (config-file only, see the README). */
-        analyze?: "trusted" | "read-only";
-        /** Tools the MODEL must not see (default: none). */
-        excludeTools?: string[];
-      }
-    >;
-    statuses: {
-      name: string;
-      ok: boolean;
-      enabled: boolean;
-      error?: string;
-      /** Exposed to the model (what the card shows). */
-      toolCount: number;
-      /** Everything the server advertises, with the exclusions flagged. */
-      tools?: { name: string; description?: string; off?: boolean }[];
-    }[];
-  };
-  contextTokens?: number;
-  cachedTokens?: number;
-  cachedWrite?: number;
-}
-interface InitState {
-  sessions: SessionInfo[];
-  openIds: string[];
-  activeId?: string;
-  messages: ChatMsg[];
-  config: ConfigState;
-  /** Session ids whose agent is streaming (blocks their delete button). */
-  workingIds?: string[];
-  /** Active session mid-stream: restore the live bubble/thinking/answer. */
-  streaming?: boolean;
-  liveThinking?: string;
-  liveAnswer?: string;
-  /** The WHOLE in-flight turn (tool calls + sub-agent bubbles), from the host's
-   * per-session engine: the history does not have them until the tool batch
-   * commits, so a rebuild must restore them from here. */
-  liveTurn?: SessionLiveProjection;
-  /** A compaction is running on the active session: the provisional bubble must
-   * come back after a rebuild instead of vanishing. */
-  compacting?: boolean;
-  /** Queue/steer messages typed while working (host re-pushes on reload). */
-  pending?: PendingViewItem[];
-  /**
-   * This page was drawn before the network answered: put the veil up NOW.
-   *
-   * The host skips the host-model fetches for the first paint after a reload (they are the
-   * slow part: every provider, up to a 5 s abort each) and sends this page immediately, so
-   * the transcript shows at once instead of a blank area, and the veil says what is still
-   * coming. `switchView` — which the `ready` handshake produces — takes it down; the veil's
-   * own safety timeout covers a host that never answers.
-   */
-  veil?: boolean;
-  /** Which session the veil names, when the host already knows it. */
-  veilName?: string;
-  /** Extension version (shown in the empty hero). */
-  version?: string;
-  /** Cache-busted vscode-webview:// URI of media/icons/harny.svg — the brand mark,
-   * on its OWN 15:11 canvas, so a box that names only the height gets the ink
-   * exactly (hero, greeting). */
-  logoUri?: string;
-  /** Publisher credit for the empty hero (name + optional repository URL). */
-  brand?: { name: string; url?: string };
-}
+import type { MessageMeta } from "../../core/history/types";
 
 const sessionsEl = document.getElementById("sessions") as HTMLDivElement;
 const sessionSearchInput = document.getElementById("session-search") as HTMLInputElement;
@@ -329,12 +139,6 @@ const attachBtn = document.getElementById("attach-btn") as HTMLButtonElement;
 const attachmentChips = document.getElementById("attachment-chips") as HTMLDivElement;
 const attachNotice = document.getElementById("attach-notice") as HTMLDivElement;
 const modelBtn = document.getElementById("model-btn") as HTMLButtonElement;
-const modelBtnLabel = document.getElementById("model-btn-label") as HTMLSpanElement;
-const modelWarn = document.getElementById("model-warn") as HTMLSpanElement;
-const modelModal = document.getElementById("model-modal") as HTMLDivElement;
-const modelListEl = document.getElementById("model-list") as HTMLDivElement;
-const mmModelsDevWarn = document.getElementById("mm-modelsdev-warn") as HTMLDivElement;
-const modelSearchInput = document.getElementById("model-search") as HTMLInputElement;
 const thinkingRadios = Array.from(document.querySelectorAll<HTMLInputElement>('input[name="thinking-level"]'));
 const ctxRange = document.getElementById("ctx-range") as HTMLInputElement;
 const ctxValue = document.getElementById("ctx-value") as HTMLInputElement;
@@ -5527,320 +5331,9 @@ function submitName(): void {
 }
 
 // ── Providers & Models editor (gear button) ──
-const providersModal = document.getElementById("providers-modal") as HTMLDivElement;
-const providerSelect = document.getElementById("provider-select") as HTMLSelectElement;
-const peName = document.getElementById("pe-name") as HTMLInputElement;
-const peBaseUrl = document.getElementById("pe-baseurl") as HTMLInputElement;
-const peApiKey = document.getElementById("pe-apikey") as HTMLInputElement;
-const peApiKeyReveal = document.getElementById("pe-apikey-reveal") as HTMLButtonElement;
-
-/** Mask/unmask the API key field. `on` = show the plain key. */
-function setApiKeyVisible(on: boolean): void {
-  peApiKey.type = on ? "text" : "password";
-}
-// The eye reveals the key ONLY while held down (mouse, touch or pen), then
-// re-masks. `preventDefault` keeps the caret in the field and avoids selecting
-// the button's text.
-peApiKeyReveal.addEventListener("mousedown", (e) => {
-  e.preventDefault();
-  setApiKeyVisible(true);
-});
-peApiKeyReveal.addEventListener("mouseup", () => setApiKeyVisible(false));
-peApiKeyReveal.addEventListener("mouseleave", () => setApiKeyVisible(false));
-peApiKeyReveal.addEventListener(
-  "touchstart",
-  (e) => {
-    e.preventDefault();
-    setApiKeyVisible(true);
-  },
-  { passive: false },
-);
-peApiKeyReveal.addEventListener("touchend", () => setApiKeyVisible(false));
-window.addEventListener("blur", () => setApiKeyVisible(false));
-const peThinking = document.getElementById("pe-thinking") as HTMLSelectElement;
-const peSessionHeader = document.getElementById("pe-session-header") as HTMLInputElement;
-const providerTestBtn = document.getElementById("provider-test") as HTMLButtonElement;
-const providerDeleteBtn = document.getElementById("provider-delete") as HTMLButtonElement;
-const providerAddBtn = document.getElementById("provider-add") as HTMLButtonElement;
-const providerTestResult = document.getElementById("provider-test-result") as HTMLDivElement;
-const providersSaveBtn = document.getElementById("providers-save") as HTMLButtonElement;
-const providersCancelBtn = document.getElementById("providers-cancel") as HTMLButtonElement;
-const providersExportBtn = document.getElementById("providers-export") as HTMLButtonElement;
-const providersImportBtn = document.getElementById("providers-import") as HTMLButtonElement;
-// Import/export feedback: a full-width row UNDER the buttons (was a span in the
-// button strip, where a long path squeezed Cancel/Save).
-const providersIoResult = document.getElementById("providers-io-result") as HTMLDivElement;
-const gearBtn = document.getElementById("gear-btn") as HTMLButtonElement;
-
-let providerEditorData: {
-  providers: Record<
-    string,
-    {
-      baseUrl?: string;
-      apiKey?: string;
-      thinking?: string;
-      thinkingLevel?: string;
-      sessionHeader?: string;
-      headers?: Record<string, string>;
-      maxTokens?: number;
-      extra?: Record<string, unknown>;
-    }
-  >;
-} = {
-  providers: {},
-};
-let providerEditorSelected = "";
-/** The provider the config file names as ACTIVE (see `openProvidersEditor`), and whether this
- * draft had to change it — a rename or a delete of that entry. Undefined active = not sent. */
-let providerEditorActive: string | undefined;
-let providerActiveDirty = false;
-let providerDeleteArmed = false;
-let providerDeleteTimer: number | undefined;
-
-/** Normalize a user-typed base URL: protocol + trailing /v1 defaults. */
-function normalizeBaseUrl(raw: string): string {
-  let u = raw.trim();
-  if (!u) return u;
-  if (!/^https?:\/\//i.test(u)) u = "http://" + u;
-  if (!/\/v1\/?$/i.test(u)) u = u.replace(/\/?$/, "/v1");
-  return u;
-}
-
-function refreshProviderList(): void {
-  providerSelect.innerHTML = "";
-  const names = Object.keys(providerEditorData.providers).sort((a, b) => a.localeCompare(b));
-  if (names.length === 0) {
-    const ph = document.createElement("option");
-    ph.value = "";
-    ph.textContent = "— No providers yet —";
-    ph.disabled = true;
-    providerSelect.appendChild(ph);
-  }
-  for (const name of names) {
-    const opt = document.createElement("option");
-    opt.value = name;
-    opt.textContent = name;
-    if (name === providerEditorSelected) opt.selected = true;
-    providerSelect.appendChild(opt);
-  }
-}
-
-function loadProviderIntoForm(name: string): void {
-  const entry = providerEditorData.providers[name];
-  providerEditorSelected = name;
-  peName.value = name;
-  peBaseUrl.value = entry?.baseUrl ?? "";
-  peApiKey.value = entry?.apiKey ?? "";
-  setApiKeyVisible(false); // always reopen masked
-  peThinking.value = entry?.thinking ?? "unspecified";
-  peSessionHeader.value = entry?.sessionHeader ?? "";
-  providerTestResult.classList.add("hidden");
-  providerTestBtn.disabled = false;
-  providerDeleteBtn.disabled = false;
-  providersSaveBtn.disabled = false;
-  refreshProviderList();
-}
-
-function openProvidersEditor(data: {
-  activeProvider?: string;
-  providers: Record<
-    string,
-    { baseUrl?: string; apiKey?: string; thinking?: string; thinkingLevel?: string; extra?: Record<string, unknown> }
-  >;
-}): void {
-  providerEditorData = { providers: JSON.parse(JSON.stringify(data.providers ?? {})) };
-  // Which provider the config file NAMES as active — kept aside, not in the draft: the editor
-  // does not own that choice (picking a model does). It is only sent back when a RENAME or a
-  // DELETE breaks it, because the host writes `provider` from `activeProvider` and a name that
-  // no longer exists in the map is a reference to nothing: the next request then silently dials
-  // whichever provider is FIRST in the file (`ECONNREFUSED 127.0.0.1:8090` was exactly that
-  // after renaming the OpenRouter provider).
-  providerEditorActive = data.activeProvider;
-  providerActiveDirty = false;
-  const names = Object.keys(providerEditorData.providers);
-  providerEditorSelected = names.length > 0 ? names[0] : "";
-  refreshProviderList();
-  if (providerEditorSelected) {
-    loadProviderIntoForm(providerEditorSelected);
-  } else {
-    peName.value = "";
-    peBaseUrl.value = "";
-    peApiKey.value = "";
-    peThinking.value = "effort";
-    peSessionHeader.value = "";
-    providerTestBtn.disabled = true;
-    providerDeleteBtn.disabled = true;
-    providersSaveBtn.disabled = true;
-    // Fresh install hint: the form is unusable until + New creates one.
-    peName.placeholder = "Add one with + New";
-  }
-  providerDeleteArmed = false;
-  providerDeleteBtn.textContent = "Delete";
-  providersModal.classList.remove("hidden");
-}
-
-function closeProvidersEditor(): void {
-  providerEditorData = { providers: {} };
-  providerEditorActive = undefined;
-  providerActiveDirty = false;
-  providerEditorSelected = "";
-  providersModal.classList.add("hidden");
-}
-
-gearBtn.addEventListener("click", () => {
-  if (sessionBusy()) return; // disabled mid-run; see openMcpEditor for why the guard repeats
-  providersIoResult.textContent = "";
-  providersIoResult.className = "providers-io";
-  vscode.postMessage({ type: "getProvidersEditor" });
-});
-
-// Export / import the providers config as a portable JSON file.
-function showProvidersIo(text: string, ok: boolean): void {
-  providersIoResult.textContent = text;
-  providersIoResult.className = "providers-io " + (ok ? "ok" : "err");
-}
-providersExportBtn.addEventListener("click", () => vscode.postMessage({ type: "exportProviders" }));
-providersImportBtn.addEventListener("click", () => vscode.postMessage({ type: "importProviders" }));
-
-providerSelect.addEventListener("change", () => {
-  const name = providerSelect.value;
-  if (!name || !providerEditorData.providers[name]) return;
-  // Commit what is on screen FIRST: moving the selection must never throw away an edit that was
-  // typed but not saved (it stays a draft — Cancel still discards the whole thing).
-  commitProviderForm();
-  loadProviderIntoForm(name);
-});
-
-providerAddBtn.addEventListener("click", () => {
-  // Same rule as a selection change: the form in front of you is kept before a new entry opens.
-  commitProviderForm();
-  const base = "new-provider";
-  let name = base;
-  let i = 1;
-  while (providerEditorData.providers[name]) name = `${base}-${++i}`;
-  providerEditorData.providers[name] = {};
-  loadProviderIntoForm(name);
-  peName.focus();
-  peName.select();
-});
-
-providerTestBtn.addEventListener("click", () => {
-  const name = peName.value.trim();
-  if (!name) return;
-  const baseUrl = normalizeBaseUrl(peBaseUrl.value);
-  if (!baseUrl) {
-    providerTestResult.textContent = "Enter a base URL first (e.g. http://localhost:8090/v1)";
-    providerTestResult.className = "err";
-    return;
-  }
-  providerTestResult.textContent = "Testing…";
-  providerTestResult.className = "";
-  providerTestResult.classList.remove("hidden");
-  vscode.postMessage({ type: "testProvider", data: { baseUrl, apiKey: peApiKey.value.trim() || undefined } });
-});
-
-providerDeleteBtn.addEventListener("click", () => {
-  if (!providerDeleteArmed) {
-    providerDeleteArmed = true;
-    providerDeleteBtn.textContent = "Really delete?";
-    providerDeleteBtn.classList.add("danger");
-    window.clearTimeout(providerDeleteTimer);
-    providerDeleteTimer = window.setTimeout(() => {
-      providerDeleteArmed = false;
-      providerDeleteBtn.textContent = "Delete";
-    }, 3000);
-    return;
-  }
-  providerDeleteArmed = false;
-  providerDeleteBtn.textContent = "Delete";
-  // The form may have RENAMED this provider: commit it so Delete hits the entry you see, not the
-  // name it had before the edit.
-  const name = commitProviderForm() || providerEditorSelected;
-  if (!name || !providerEditorData.providers[name]) return;
-  delete providerEditorData.providers[name];
-  const names = Object.keys(providerEditorData.providers);
-  // Deleting the ACTIVE provider breaks the name the config file points at, exactly as a rename
-  // does: hand the host a surviving name (or "" when none is left, which makes it drop the key)
-  // instead of leaving a reference to nothing.
-  if (providerEditorActive === name) {
-    providerEditorActive = names[0] ?? "";
-    providerActiveDirty = true;
-  }
-  if (names.length === 0) {
-    providerEditorSelected = "";
-    refreshProviderList();
-    peName.value = "";
-    peBaseUrl.value = "";
-    peApiKey.value = "";
-    peThinking.value = "effort";
-    peSessionHeader.value = "";
-    providerTestBtn.disabled = true;
-    providerDeleteBtn.disabled = true;
-  } else {
-    loadProviderIntoForm(names[0]);
-  }
-});
-
-/**
- * Commit the FORM into the local DRAFT: no disk write, no message. Called before the selection
- * moves (another provider, + New, Delete) so a switch never throws away what was just typed — the
- * draft is what Save sends, and Cancel still discards the whole draft. Returns the name the entry
- * has after the commit, because the form can RENAME it.
- */
-function commitProviderForm(): string {
-  const oldName = providerEditorSelected;
-  if (!oldName) return "";
-  const entry = providerEditorData.providers[oldName];
-  if (!entry) return oldName;
-  const given = peName.value.trim() || oldName;
-  if (given !== oldName) {
-    delete providerEditorData.providers[oldName];
-    // A rename must take the ACTIVE name with it: the host writes `provider` from
-    // `activeProvider`, so leaving the old name here is how the next request ended up dialing
-    // the FIRST provider in the file instead of the one just renamed.
-    if (providerEditorActive === oldName) {
-      providerEditorActive = given;
-      providerActiveDirty = true;
-    }
-  }
-  providerEditorData.providers[given] = {
-    // Keys the form does not manage are CARRIED OVER untouched so a commit is
-    // LOSSLESS: `extra` (models, unknown fields), headers, maxTokens and the
-    // provider's default thinkingLevel.
-    ...(entry.extra ? { extra: entry.extra } : {}),
-    ...(entry.headers ? { headers: entry.headers } : {}),
-    ...(typeof entry.maxTokens === "number" ? { maxTokens: entry.maxTokens } : {}),
-    ...(entry.thinkingLevel ? { thinkingLevel: entry.thinkingLevel } : {}),
-    baseUrl: normalizeBaseUrl(peBaseUrl.value) || undefined,
-    apiKey: peApiKey.value.trim() || undefined,
-    thinking: peThinking.value === "unspecified" ? undefined : peThinking.value,
-    ...(peSessionHeader.value.trim() ? { sessionHeader: peSessionHeader.value.trim() } : {}),
-  };
-  providerEditorSelected = given;
-  return given;
-}
-
-/** Save is the ONLY thing that writes: it commits the form, then sends the whole draft.
- * The button must not depend on the host answering (a lost reply used to leave it dead), so a
- * watchdog brings it back by itself. */
-let providersSaveWatchdog = 0;
-providersSaveBtn.addEventListener("click", () => {
-  const name = commitProviderForm();
-  if (!name) return;
-  refreshProviderList(); // the form can rename the provider
-  // The draft may carry an active name only because a rename/delete broke it — that is the ONE
-  // case the editor speaks about the active provider (picking a model owns the choice otherwise).
-  vscode.postMessage({
-    type: "saveProviders",
-    data: providerActiveDirty
-      ? { ...providerEditorData, activeProvider: providerEditorActive }
-      : { ...providerEditorData },
-  });
-  providersSaveBtn.disabled = true;
-  window.clearTimeout(providersSaveWatchdog);
-  providersSaveWatchdog = window.setTimeout(() => {
-    providersSaveBtn.disabled = false;
-  }, 8000);
+const providersController = createProvidersController({
+  post: (message) => vscode.postMessage(message),
+  isBusy: sessionBusy,
 });
 
 // ── Guardrails card: per-session parallel cap + Loop Guard sensitivity ──
@@ -6403,9 +5896,6 @@ parRange.addEventListener("change", sendParallel);
 for (const r of lgRadios) r.addEventListener("change", onLoopGuardLevelChange);
 lgResponse.addEventListener("change", sendLoopGuardResponse);
 
-providersCancelBtn.addEventListener("click", closeProvidersEditor);
-providersModal.querySelector(".providers-backdrop")?.addEventListener("click", closeProvidersEditor);
-
 // ── View lock (per active session) ──
 // While the active session's LLM works (streaming OR compaction) everything
 // below the transcript is disabled except Stop; the sessions list / tabs stay
@@ -6849,242 +6339,10 @@ parallelBtn.addEventListener("click", () => {
 });
 
 // ── Model dropdown (all providers, declared or detected from the host) ──
-/** Compact token count for a model's context window (e.g. 128k, 1M). */
-function formatContext(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n % 1_000_000 === 0 ? 0 : 1)}M`;
-  if (n >= 1000) return `${Math.round(n / 1000)}k`;
-  return String(n);
-}
-
-/** The current model config, kept so the modal can re-render on filter. */
-let modelConfig: ConfigState | null = null;
-let modelFilter = "";
-
-interface ModelEntry {
-  model: string;
-  contextLength?: number;
-  maxOutputTokens?: number;
-}
-interface ModelGroup {
-  provider: string;
-  models: ModelEntry[];
-  error?: string;
-}
-
-/** " · 128k · out 16k" — a limit the host/catalog did not report shows as "-". */
-function modelLimitsLabel(m?: { contextLength?: number; maxOutputTokens?: number }): string {
-  const ctx = m?.contextLength ? formatContext(m.contextLength) : "-";
-  const out = m?.maxOutputTokens ? formatContext(m.maxOutputTokens) : "-";
-  return ` · ${ctx} · out ${out}`;
-}
-
-/**
- * Group the provider/model pairs (or the flat model list) into the TREE the
- * modal shows: a provider header + its models, plus host-unreachable errors.
- */
-function buildModelGroups(c: ConfigState): ModelGroup[] {
-  const providerModels = c.providerModels && c.providerModels.length > 0 ? c.providerModels : null;
-  if (providerModels) {
-    const map = new Map<string, ModelEntry[]>();
-    for (const pm of providerModels) {
-      if (!map.has(pm.provider)) map.set(pm.provider, []);
-      map
-        .get(pm.provider)!
-        .push({ model: pm.model, contextLength: pm.contextLength, maxOutputTokens: pm.maxOutputTokens });
-    }
-    const groups: ModelGroup[] = [...map.entries()].map(([provider, models]) => ({
-      provider,
-      models: [...models].sort((a, b) => a.model.localeCompare(b.model)),
-    }));
-    // Failed host fetches: the provider still APPEARS with the error.
-    for (const err of c.hostModelErrors ?? []) {
-      const message = err.error || "GET /v1/models failed";
-      const g = groups.find((x) => x.provider === err.provider);
-      if (g) g.error = message;
-      else groups.push({ provider: err.provider, models: [], error: message });
-    }
-    return groups.sort((a, b) => a.provider.localeCompare(b.provider));
-  }
-  const models = (c.models && c.models.length > 0 ? [...c.models] : c.model ? [c.model] : []).sort();
-  return models.length > 0 ? [{ provider: "", models: models.map((m) => ({ model: m })) }] : [];
-}
-
-/** Update the selector BUTTON label: the GATEWAY, the model it serves, its limits.
- * A saved model that is NO LONGER served falls back to the placeholder. */
-function updateModelButton(c: ConfigState): void {
-  const providerModels = c.providerModels && c.providerModels.length > 0 ? c.providerModels : null;
-  const known = providerModels ? providerModels.some((p) => p.model === c.model) : new Set(c.models || []).has(c.model);
-  const usable = !!c.model && known;
-  const current =
-    providerModels?.find((p) => p.model === c.model && (p.provider === c.activeProvider || !c.activeProvider)) ??
-    providerModels?.find((p) => p.model === c.model);
-  // The PROVIDER comes first: the same model name answers on several gateways with different
-  // limits, and this button is the only place that says which one will serve the next message.
-  // Two spans on purpose — the CSS upper-cases and dims the gateway, and `flex: none` keeps the
-  // ellipsis on the MODEL: the provider is the word that makes a model unambiguous, so it cannot
-  // be the part that gets cut.
-  modelBtnLabel.textContent = "";
-  if (usable) {
-    if (current?.provider) {
-      const provider = document.createElement("span");
-      provider.className = "mb-provider";
-      provider.textContent = current.provider;
-      modelBtnLabel.appendChild(provider);
-    }
-    const name = document.createElement("span");
-    name.className = "mb-name";
-    name.textContent = (current?.provider ? " · " : "") + c.model + modelLimitsLabel(current);
-    modelBtnLabel.appendChild(name);
-  } else {
-    modelBtnLabel.textContent = "Select a model";
-  }
-  modelBtn.classList.toggle("placeholder", !usable);
-  const served = current?.provider ? `${current.provider} · ${c.model}` : c.model;
-  setTip(modelBtn, usable ? "model.current" : "model.select", { model: served });
-  // A soft ⚠ badge when the models.dev fallback is down (limits may be unknown).
-  modelWarn.classList.toggle("hidden", !c.modelsDevError);
-}
-
-/** Re-render the modal's grouped list, applying the current filter. The TREE
- * is preserved: only matching models remain, empty providers drop out. */
-function renderModelList(): void {
-  modelListEl.innerHTML = "";
-  if (!modelConfig) return;
-  // Soft warning row: the models.dev fallback is unreachable (shown only when a
-  // limit is actually missing — the host decides).
-  mmModelsDevWarn.classList.toggle("hidden", !modelConfig.modelsDevError);
-  const filter = modelFilter.trim().toLowerCase();
-  let shown = 0;
-  for (const g of buildModelGroups(modelConfig)) {
-    const providerMatch = !!filter && g.provider.toLowerCase().includes(filter);
-    const models = filter && !providerMatch ? g.models.filter((m) => m.model.toLowerCase().includes(filter)) : g.models;
-    const showError = !!g.error && (!filter || providerMatch);
-    if (models.length === 0 && !showError) continue;
-    shown++;
-    const head = document.createElement("div");
-    head.className = "mm-provider";
-    head.textContent = g.provider || "Models";
-    if (models.length > 0) {
-      const count = document.createElement("span");
-      count.className = "mm-count";
-      count.textContent = String(models.length);
-      head.appendChild(count);
-    }
-    modelListEl.appendChild(head);
-    for (const m of models) {
-      const isCurrent =
-        m.model === modelConfig.model && (g.provider === modelConfig.activeProvider || !modelConfig.activeProvider);
-      const row = document.createElement("button");
-      row.type = "button";
-      row.className = "mm-model" + (isCurrent ? " is-current" : "");
-      const name = document.createElement("span");
-      name.className = "mm-model-name";
-      name.textContent = m.model;
-      row.appendChild(name);
-      // Two value cells (context | output), each right-aligned in its own SHARED
-      // subgrid column (so they line up across rows), plus a fixed "out" label;
-      // an unknown limit shows "-".
-      const ctxValue = document.createElement("span");
-      ctxValue.className = "mm-ctx mm-ctx-value";
-      ctxValue.textContent = m.contextLength ? formatContext(m.contextLength) : "-";
-      row.appendChild(ctxValue);
-      const outLabel = document.createElement("span");
-      outLabel.className = "mm-ctx mm-out-label";
-      outLabel.textContent = "out";
-      row.appendChild(outLabel);
-      const outValue = document.createElement("span");
-      outValue.className = "mm-ctx mm-out-value";
-      outValue.textContent = m.maxOutputTokens ? formatContext(m.maxOutputTokens) : "-";
-      row.appendChild(outValue);
-      // ALWAYS render the check cell (empty when not current) so the context and
-      // output columns stay aligned across every row.
-      const check = document.createElement("span");
-      check.className = "mm-check";
-      check.textContent = isCurrent ? "✓" : "";
-      row.appendChild(check);
-      row.addEventListener("click", () => selectModel(m.model, g.provider || undefined));
-      modelListEl.appendChild(row);
-    }
-    if (showError) {
-      const err = document.createElement("div");
-      err.className = "mm-error";
-      err.textContent = "⚠️ " + g.error + " — host unreachable";
-      modelListEl.appendChild(err);
-    }
-  }
-  if (shown === 0) {
-    const p = document.createElement("div");
-    p.className = "mm-empty";
-    p.textContent = modelFilter ? "No model matches the search." : "No models available.";
-    modelListEl.appendChild(p);
-  }
-}
-
-/** Selecting a model posts `setModel` and closes the modal. */
-function selectModel(model: string, provider?: string): void {
-  const message: Record<string, unknown> = { type: "setModel", model };
-  if (provider) message.provider = provider;
-  vscode.postMessage(message);
-  closeModelModal();
-  focusPrompt();
-}
-
-function openModelModal(): void {
-  if (modelBtn.disabled) return;
-  modelFilter = "";
-  modelSearchInput.value = "";
-  renderModelList();
-  modelModal.classList.remove("hidden");
-  modelSearchInput.focus();
-  // Refresh the provider list on open (a host started later shows up).
-  vscode.postMessage({ type: "getConfig" });
-}
-
-function closeModelModal(): void {
-  modelModal.classList.add("hidden");
-  modelFilter = "";
-  modelSearchInput.value = "";
-}
-
-/** Config push: update the button label and, if the modal is open, its list. */
-function renderModelSelect(c: ConfigState): void {
-  modelConfig = c;
-  updateModelButton(c);
-  if (!modelModal.classList.contains("hidden")) renderModelList();
-}
-// The model selector BUTTON opens the filterable modal (no native dropdown).
-modelBtn.addEventListener("click", openModelModal);
-document.getElementById("model-close")?.addEventListener("click", closeModelModal);
-modelModal.querySelector(".mm-backdrop")?.addEventListener("click", closeModelModal);
-modelSearchInput.addEventListener("input", () => {
-  modelFilter = modelSearchInput.value;
-  renderModelList();
-});
-// Keyboard: from the filter, ArrowDown jumps into the list; Esc closes.
-modelSearchInput.addEventListener("keydown", (e) => {
-  if (e.key === "ArrowDown") {
-    e.preventDefault();
-    modelListEl.querySelector<HTMLButtonElement>(".mm-model")?.focus();
-  }
-});
-// In the list: ArrowUp/Down move the focus, Enter selects (native button), Esc closes.
-modelListEl.addEventListener("keydown", (e) => {
-  const row = (e.target as HTMLElement)?.closest<HTMLButtonElement>(".mm-model");
-  if (!row) return;
-  const rows = [...modelListEl.querySelectorAll<HTMLButtonElement>(".mm-model")];
-  const i = rows.indexOf(row);
-  if (e.key === "ArrowDown") {
-    e.preventDefault();
-    rows[Math.min(rows.length - 1, i + 1)]?.focus();
-  } else if (e.key === "ArrowUp") {
-    e.preventDefault();
-    if (i <= 0) modelSearchInput.focus();
-    else rows[i - 1]?.focus();
-  } else if (e.key === "Escape") {
-    e.preventDefault();
-    closeModelModal();
-    focusPrompt();
-  }
+const modelController = createModelController({
+  button: modelBtn,
+  post: (message) => vscode.postMessage(message),
+  focusPrompt,
 });
 
 // ── Thinking level (reasoning effort, generalized across providers) ──
@@ -7420,33 +6678,6 @@ function renderCompactionThreshold(): void {
 }
 
 // ── Compaction policy (gear next to Compact): trigger % + landing point ──
-/** Clamp/round a typed threshold % into 1–100 (invalid -> default 80). */
-function clampCompactionThreshold(raw: string): number {
-  const v = Number.parseInt(raw, 10);
-  if (!Number.isFinite(v)) return 80;
-  return Math.min(100, Math.max(1, Math.round(v)));
-}
-/** AUTO: an EIGHTH of the trigger — the same rule the host applies (a share of the window,
- * not a token count). With the default 80% trigger that is 10%. */
-function autoTargetFor(threshold: number): number {
-  return Math.max(1, Math.round(Math.max(1, threshold) / 8));
-}
-/** AUTO clamped under the trigger. The derived FLOOR does not apply to it: Auto is a default,
- * not a choice, and the planner keeps at least one complete turn whatever the number says. */
-function clampAutoTarget(threshold: number): number {
-  return Math.min(autoTargetFor(threshold), Math.max(0, threshold - 1));
-}
-/** Put a slider position into the positions the session can actually use: `0`, or
- * `floor … trigger−1`. 0 is a REAL choice — "only the summary remains" — and 1 … floor−1
- * free nothing more than it, so they collapse to 0. */
-function clampCompactionTarget(raw: number, threshold: number, floor: number): number {
-  const v = Math.round(raw);
-  if (!Number.isFinite(v)) return clampAutoTarget(threshold);
-  const max = Math.max(0, threshold - 1);
-  if (v <= 0 || v < floor || floor > max) return 0;
-  return Math.min(max, v);
-}
-
 /** Ask the host for the plan its OWN functions produce (the preview must not guess). */
 const sendCompactionPreview = rafThrottle(() => {
   const threshold = clampCompactionThreshold(compactThresholdInput.value);
@@ -8457,7 +7688,7 @@ window.addEventListener("message", (e) => {
         if (msg.configSeq < lastConfigSeq) break;
         lastConfigSeq = msg.configSeq;
       }
-      renderModelSelect(msg.config || {});
+      modelController.render(msg.config || {});
       renderThinkingSelect(msg.config || {});
       // Trust BEFORE the mode: applyMode decides what the menu may offer.
       if (msg.config && typeof msg.config.workspaceTrusted === "boolean") {
@@ -8489,52 +7720,32 @@ window.addEventListener("message", (e) => {
       renderControl((msg.config || {}) as ConfigState);
       presenceControl.render(msg.config && msg.config.presencePenalty);
       freqControl.render(msg.config && msg.config.frequencyPenalty);
-      compactionThresholdPct = (msg.config && msg.config.compactionThresholdPercent) ?? 80;
-      compactionTargetIsAuto = (msg.config && msg.config.compactionTargetAuto) !== false;
-      compactionTargetPct = (msg.config && msg.config.compactionTargetPercent) ?? autoTargetFor(compactionThresholdPct);
-      compactionKeepsTranscript = (msg.config && msg.config.keepTranscript) === true;
+      const policy = compactionPolicyFromConfig(msg.config);
+      compactionThresholdPct = policy.threshold;
+      compactionTargetIsAuto = policy.targetAuto;
+      compactionTargetPct = policy.target;
+      compactionKeepsTranscript = policy.keepTranscript;
       renderCompactionThreshold();
       renderCompactionValues();
       renderMetrics(msg.config || {});
       break;
     case "providersEditor":
-      openProvidersEditor((msg.data || {}) as never);
+      providersController.open(msg.data || {});
       break;
     case "providersTested":
-      providerTestResult.classList.remove("hidden");
-      if (msg.ok) {
-        const models = Array.isArray(msg.models) ? (msg.models as string[]) : [];
-        providerTestResult.textContent =
-          models.length > 0
-            ? `✅ Connection OK — ${models.length} model${models.length === 1 ? "" : "s"} found: ${models.slice(0, 6).join(", ")}${models.length > 6 ? "…" : ""}`
-            : "✅ Connection OK — the host returned no models (is the model loaded?)";
-        providerTestResult.className = "ok";
-      } else {
-        providerTestResult.textContent =
-          "❌ Connection failed: " + (typeof msg.error === "string" ? msg.error : "GET /v1/models failed");
-        providerTestResult.className = "err";
-      }
+      providersController.tested(msg);
       break;
     case "providersSaved":
-      // The reply landed: the watchdog is no longer needed.
-      window.clearTimeout(providersSaveWatchdog);
-      providersSaveBtn.disabled = false;
-      if (msg.ok) {
-        closeProvidersEditor();
-      } else {
-        providerTestResult.classList.remove("hidden");
-        providerTestResult.textContent = "❌ Could not write the config file.";
-        providerTestResult.className = "err";
-      }
+      providersController.saved(!!msg.ok);
       break;
     case "providersExported":
-      showProvidersIo(
+      providersController.showIo(
         msg.ok ? "Exported to " + (msg.path || "file") : "Export failed" + (msg.error ? ": " + msg.error : ""),
         !!msg.ok,
       );
       break;
     case "providersImported":
-      showProvidersIo(
+      providersController.showIo(
         msg.ok ? "Imported from " + (msg.path || "file") : "Import failed" + (msg.error ? ": " + msg.error : ""),
         !!msg.ok,
       );
@@ -8629,7 +7840,7 @@ const LOCKS: readonly LockRule[] = [
   // the host refuses the save while ANY session works. The door follows the same axis: the form is
   // only worth opening when it can be saved.
   {
-    el: gearBtn,
+    el: providersController.button,
     lock: (s) => s.anyBusy,
     tip: (_s, locked) => (locked ? "locked.gear" : "providers.configure"),
   },
@@ -8888,7 +8099,7 @@ function renderViewState(state: {
   workingIds = new Set(state.workingIds || []);
   renderSessions(currentSessions);
   renderTabs(currentSessions);
-  renderModelSelect(state.config || {});
+  modelController.render(state.config || {});
   renderThinkingSelect(state.config || {});
   // Trust BEFORE the mode: applyMode decides what the menu may offer.
   if (state.config && typeof state.config.workspaceTrusted === "boolean") {
@@ -8905,10 +8116,11 @@ function renderViewState(state: {
   renderControl(state.config || {});
   presenceControl.render(state.config && state.config.presencePenalty);
   freqControl.render(state.config && state.config.frequencyPenalty);
-  compactionThresholdPct = (state.config && state.config.compactionThresholdPercent) ?? 80;
-  compactionTargetIsAuto = (state.config && state.config.compactionTargetAuto) !== false;
-  compactionTargetPct = (state.config && state.config.compactionTargetPercent) ?? autoTargetFor(compactionThresholdPct);
-  compactionKeepsTranscript = (state.config && state.config.keepTranscript) === true;
+  const compactionPolicy = compactionPolicyFromConfig(state.config);
+  compactionThresholdPct = compactionPolicy.threshold;
+  compactionTargetIsAuto = compactionPolicy.targetAuto;
+  compactionTargetPct = compactionPolicy.target;
+  compactionKeepsTranscript = compactionPolicy.keepTranscript;
   renderCompactionThreshold();
   renderCompactionValues();
   renderMetrics(state.config || {});
@@ -9163,9 +8375,9 @@ function anyOverlayVisible(): boolean {
     !alertModal.classList.contains("hidden") ||
     !dbVacuumModal.classList.contains("hidden") ||
     !compactSettingsModal.classList.contains("hidden") ||
-    !providersModal.classList.contains("hidden") ||
+    providersController.isOpen() ||
     !mcpModal.classList.contains("hidden") ||
-    !modelModal.classList.contains("hidden") ||
+    modelController.isOpen() ||
     !sessionsModal.classList.contains("hidden") ||
     !modeMenu.classList.contains("hidden") ||
     (lightboxEl !== null && !lightboxEl.classList.contains("hidden"))
@@ -9178,12 +8390,12 @@ const ESC_OVERLAYS: { visible: () => boolean; close: () => void }[] = [
   { visible: () => !nameModal.classList.contains("hidden"), close: () => cancelNameModal() },
   { visible: () => !dbVacuumModal.classList.contains("hidden"), close: () => closeDbVacuumModal() },
   { visible: () => !compactSettingsModal.classList.contains("hidden"), close: () => closeCompactionSettings() },
-  { visible: () => !providersModal.classList.contains("hidden"), close: () => closeProvidersEditor() },
+  { visible: () => providersController.isOpen(), close: () => providersController.close() },
   { visible: () => !mcpModal.classList.contains("hidden"), close: () => mcpEditor.close() },
   {
-    visible: () => !modelModal.classList.contains("hidden"),
+    visible: () => modelController.isOpen(),
     close: () => {
-      closeModelModal();
+      modelController.close();
       focusPrompt();
     },
   },

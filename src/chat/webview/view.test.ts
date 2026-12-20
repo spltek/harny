@@ -347,7 +347,7 @@ function setupFixture(initOverrides: Record<string, unknown> = {}, savedState: R
 async function loadView(): Promise<void> {
   detachGlobalListeners();
   vi.resetModules();
-  // The module calls `acquireVsCodeApi()` at import time: `setupDom` installs it, and this guard
+  // The bootstrap module calls `acquireVsCodeApi()` at import time: `setupDom` installs it, and this guard
   // keeps a direct `loadView()` honest even before the fixture has run.
   if (typeof (globalThis as Record<string, unknown>).acquireVsCodeApi !== "function") {
     const sink = posted;

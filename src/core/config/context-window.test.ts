@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { DEFAULT_CONFIG } from "../core/config/types";
+import { DEFAULT_CONFIG } from "./types";
 import {
   CONTEXT_SLIDER_STEP,
   DEFAULT_CONTEXT_WINDOW,

@@ -112,6 +112,17 @@ const ANCHORS: Record<string, string[]> = {
     'holder.style.cssText = "position:fixed;top:-1000px;left:-1000px;opacity:0";',
     "holder.select();",
   ],
+  "src/chat/message-handlers/run-control-messages.ts": [
+    'case "setPendingMode":',
+    "this.deps.pendingQueue.setMode(rt, msg.id, msg.mode);",
+  ],
+  "src/chat/message-handlers/workspace-messages.ts": [
+    "function resolvePastedPath(input: string, root: string | undefined): string {",
+    "return root ? join(root, local) : local;",
+    'case "attachPath": {',
+    "this.deps.attachments.refusalReason(local)",
+    '...(msg.gesture === "text" ? { gesture: "text", text: raw } : {}),',
+  ],
   "src/chat/chat-view.ts": [
     "private refreshTranscript(rt: SessionRuntime",
     "const live = rt.engine.projection();",
