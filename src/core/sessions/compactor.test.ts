@@ -6,22 +6,22 @@ import {
   DEFAULT_COMPACTION,
   PERCENT_UNIT,
   SUMMARY_QUALITY_FLOOR,
-  TRIM_LABEL,
-  TRIM_NOTE,
   autoTargetPercent,
   buildSummaryMessages,
   carriedState,
   clampTargetPercent,
+  contextOverheadTokens,
   compactHistory,
   compactionSpanTokens,
   estimateContextTokens,
   estimateTokens,
+  fitTargetTokens,
   isUsableSummary,
   maxSummaryInputTokens,
   minExplicitTargetPercent,
   planCompactionToBudget,
   planForTarget,
-  newestWithin,
+  projectReportedTokens,
   realWindowTokens,
   recentStartFor,
   serializeConversation,
@@ -34,7 +34,6 @@ import {
   targetTokensFor,
   summarizerPromptReserve,
   summaryBudgetTokens,
-  trimHistory,
   type CompactedHistory,
 } from "./compactor";
 import type { LLMProviderFactory } from "../llm/types";
@@ -81,26 +80,6 @@ describe("window boundaries never split a tool-call pair", () => {
   }
   const history = [1, 2, 3, 4, 5, 6].flatMap(toolTurn);
 
-  it("TRIM: every budget lands on a whole turn, so the resumed window is sendable", () => {
-    // The trim moves the window WITHOUT a summary (the fail-safe): the boundary it picks is the
-    // very thing that gets re-sent. A cut inside a call/result pair would be a 400 that names the
-    // wrong culprit (`Messages with role 'tool' must be a response to a preceding message with
-    // 'tool_calls'`), so the sweep is exhaustive: every budget, from nothing to everything.
-    let sawAResult = false;
-    for (const budget of [1, 50, 120, 200, 300, 500, 800, 1200, 2000, 5000]) {
-      const trimmed = trimHistory(history, { budgetTokens: budget, summary: "## State" });
-      if (!trimmed) continue;
-      const resumed = trimmed.history.slice(trimmed.windowStart);
-      expect(conversationFaults(resumed)).toEqual([]);
-      expect(resumed[0]?.role).not.toBe("tool");
-      // The checkpoint pair is what the window opens with.
-      expect(resumed[0]?.synthetic).toBe(true);
-      expect(resumed[1]?.role).toBe("assistant");
-      if (resumed.length > 2) sawAResult = true;
-    }
-    expect(sawAResult).toBe(true); // the sweep really did exercise the interesting cases
-  });
-
   it("COMPACTION: every landing point keeps a sendable tail, pair included", () => {
     // Same sweep on the other boundary: the KEPT side is what survives verbatim, and the summary
     // pair is inserted right above it — so a tail starting on a `tool` message would be an orphan
@@ -113,7 +92,7 @@ describe("window boundaries never split a tool-call pair", () => {
       expect(plan.kept[0]?.role).not.toBe("tool");
       // The rebuilt window: the synthetic pair, then the verbatim tail.
       const pair: ChatMessage[] = [
-        { role: "user", content: TRIM_LABEL, timestamp: 1, synthetic: true },
+        { role: "user", content: "Summary of past interactions", timestamp: 1, synthetic: true },
         { role: "assistant", content: "summary", timestamp: 2, synthetic: true },
       ];
       expect(conversationFaults([...pair, ...plan.kept])).toEqual([]);
@@ -1209,11 +1188,6 @@ function bigHistory(turns: number, size = 4000): ChatMessage[] {
   return out;
 }
 
-const PAIR = (content = "## Goal\nstate"): ChatMessage[] => [
-  { role: "user", content: "Summary of past interactions", timestamp: 1, synthetic: true },
-  { role: "assistant", content, timestamp: 2, synthetic: true },
-];
-
 describe("recentStartFor — how much 'the recent part' is", () => {
   it("keeps a suffix that fits the budget, opening on a whole turn", () => {
     const visible = bigHistory(6);
@@ -1324,222 +1298,6 @@ describe("compactHistory — the LANDING POINT is what decides", () => {
   });
 });
 
-describe("trimHistory — move the window WITHOUT a summary (the fail-safe)", () => {
-  it("moves the boundary and loses NOTHING: the whole past stays, in order", () => {
-    const all = bigHistory(10);
-    const trim = trimHistory(all, { budgetTokens: 12_000 });
-    expect(trim).not.toBeNull();
-    const { history, windowStart, moved } = trim!;
-
-    expect(moved).toBeGreaterThan(0);
-    // The window opens on a checkpoint pair carrying the trim label…
-    expect(history[windowStart].synthetic).toBe(true);
-    expect(history[windowStart].content).toBe(TRIM_LABEL);
-    // …the untouched prefix is IDENTICAL to the original…
-    expect(history.slice(0, windowStart)).toEqual(all.slice(0, windowStart));
-    // …and every original message is still in the session (two added: the pair).
-    expect(history.length).toBe(all.length + 2);
-    for (const m of all) expect(history).toContain(m);
-  });
-
-  it("CARRIES the state document verbatim (continuity survives the trim)", () => {
-    const state = "## Goal\nship the parser\n## Facts\nsrc/parser.ts is the entry point";
-    const all: ChatMessage[] = [...PAIR(state), ...bigHistory(10)];
-    const trim = trimHistory(all, { budgetTokens: 12_000, summary: state })!;
-
-    expect(trim).not.toBeNull();
-    expect(trim.history[trim.windowStart].content).toBe(TRIM_LABEL);
-    expect(trim.history[trim.windowStart + 1].content).toBe(state); // handed over, unchanged
-    // The OLD pair left the window but is still in the session.
-    expect(trim.windowStart).toBeGreaterThan(2);
-    expect(trim.history[0].content).toBe("Summary of past interactions");
-    expect(trim.moved).toBe(trim.windowStart - 2);
-  });
-
-  it("with no summary to carry, it leaves a factual note (not a fake state document)", () => {
-    const all = bigHistory(10);
-    const trim = trimHistory(all, { budgetTokens: 12_000 })!;
-    expect(trim.history[trim.windowStart + 1].content).toBe(TRIM_NOTE);
-  });
-
-  it("never lands INSIDE the existing pair (which would halve it)", () => {
-    // A budget big enough to keep everything after the pair would move the
-    // boundary right past it — freeing nothing and re-creating the same pair.
-    const all: ChatMessage[] = [...PAIR(), ...bigHistory(1)];
-    expect(trimHistory(all, { budgetTokens: 1_000_000 })).toBeNull();
-  });
-
-  it("is a no-op when the window would have to start at the very beginning", () => {
-    expect(trimHistory(bigHistory(1), { budgetTokens: 1_000_000 })).toBeNull();
-    expect(trimHistory([u("only")], { budgetTokens: 1 })).toBeNull();
-    expect(trimHistory([], { budgetTokens: 1_000 })).toBeNull();
-  });
-
-  it("is a no-op when the whole view already FITS the budget (the boundary must not drift)", () => {
-    // `recentStartFor` forces progress when everything fits — right for a
-    // compaction, WRONG here: `snapCutToGroup` would move the boundary forward on
-    // a session that needs nothing, and the prefix would change for no gain.
-    const all = bigHistory(2); // ~16k tokens, far under this budget
-    expect(trimHistory(all, { budgetTokens: 1_000_000 })).toBeNull();
-  });
-
-  it("treats a budget the view meets EXACTLY as fitting: one token of slack is not a reason to move", () => {
-    // The comparison is `<=`, and the case where it is exact is the one that decides it: with `<`
-    // the trim would "force progress" on a window that already fits, drifting the prefix (and the
-    // prompt cache) for nothing.
-    const all = [u("a".repeat(400)), u("b".repeat(400))];
-    const exact = estimateTokens(serializeConversation(all));
-    expect(trimHistory(all, { budgetTokens: exact })).toBeNull();
-    // …and one token less is genuinely too tight, so the case is not "always null".
-    expect(trimHistory(all, { budgetTokens: exact - 1 })).not.toBeNull();
-  });
-
-  it("refuses a boundary that lands right AFTER the pair, even when the budget says so", () => {
-    // The pair rule is `at <= activeStart + 2`: landing two past it would re-create the same pair
-    // and free nothing. The unit is the rare case that isolates the rule.
-    const all: ChatMessage[] = [...PAIR(), u("a".repeat(400)), u("b".repeat(400))];
-    const budget = estimateTokens(serializeConversation(all.slice(2)));
-    // Precondition: the "recent" suffix opens exactly two past the pair.
-    expect(recentStartFor(all, budget)).toBe(2);
-    expect(trimHistory(all, { budgetTokens: budget })).toBeNull();
-  });
-
-  it("cannot fix a SINGLE message bigger than the whole window (an honest limit)", () => {
-    // Nothing can be moved out: the one message that does not fit is the newest,
-    // and it is the content the model is working on.
-    const all: ChatMessage[] = [...PAIR(), u("x".repeat(400_000))];
-    expect(trimHistory(all, { budgetTokens: 1_000 })).toBeNull();
-  });
-
-  it("counts only what a trim COULD MOVE, so a system note never makes a single message look movable", () => {
-    // `visible` is the conversation a trim can move; a `system` note is not part of it. Counting
-    // the note would turn "one message, nothing behind it" into a trim — and the boundary would
-    // land on the note itself, freeing nothing.
-    const sys: ChatMessage = { role: "system", content: "context note", timestamp: 0 };
-    const huge = "x".repeat(400_000);
-    expect(trimHistory([sys, u(huge)], { budgetTokens: 1_000 })).toBeNull();
-    expect(trimHistory([u(huge), sys], { budgetTokens: 1_000 })).toBeNull();
-  });
-
-  it("is STICKY in effect: the trimmed window no longer needs anything moved", () => {
-    const all = bigHistory(20);
-    const first = trimHistory(all, { budgetTokens: 12_000 })!;
-    // What the model would now receive is well under the budget…
-    const window = first.history.slice(first.windowStart);
-    expect(estimateTokens(serializeConversation(window))).toBeLessThan(20_000);
-    // …so a second pass has nothing to move (the boundary does not drift).
-    expect(trimHistory(first.history, { budgetTokens: 60_000 })).toBeNull();
-  });
-
-  it("is NOT a dead end: the next compaction carries what the trim left", () => {
-    // `carriedState` reads the newest synthetic assistant, and a trim leaves one
-    // — so the NEXT summary UPDATES that text instead of starting from nothing.
-    // Without this the trim would silently reset the session's state document.
-    const all = bigHistory(10);
-    const trim = trimHistory(all, { budgetTokens: 12_000 })!;
-    expect(carriedState(trim.history)).toBe(TRIM_NOTE);
-  });
-
-  it("…and when a summary was carried, the next compaction updates THAT", () => {
-    const state = "## Goal\nship the parser\n## Facts\nsrc/parser.ts";
-    const all: ChatMessage[] = [...PAIR(state), ...bigHistory(10)];
-    const trim = trimHistory(all, { budgetTokens: 12_000, summary: state })!;
-    expect(carriedState(trim.history)).toBe(state);
-  });
-});
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Complete turns after a compaction. A compaction is itself a turn (a synthetic
-// question + the state document that answers it), so BOTH things it touches must
-// consist of whole turns: the span the summarizer reads (what is left above the
-// pair becomes `deferred`, a permanent part of the transcript) and the tail kept
-// below it. Half a turn on either side is a card that answers a call nobody can
-// see, or a model resuming mid-thought after the summary.
-// ─────────────────────────────────────────────────────────────────────────────
-describe("newestWithin — the span the summarizer READS is whole turns", () => {
-  /** One complete turn: input → a step calling two tools → both results → the reply. */
-  function toolTurn(n: number, pad = 40): ChatMessage[] {
-    return [
-      u(`turn ${n} ` + "q".repeat(pad)),
-      {
-        role: "assistant",
-        content: "",
-        timestamp: 2,
-        toolCalls: [
-          { id: `c${n}a`, name: "Read", arguments: { path: "a.ts" } },
-          { id: `c${n}b`, name: "Read", arguments: { path: "b.ts" } },
-        ],
-      },
-      { role: "tool", content: "a".repeat(pad), toolCallId: `c${n}a`, timestamp: 3 },
-      { role: "tool", content: "b".repeat(pad), toolCallId: `c${n}b`, timestamp: 4 },
-      a(`done ${n} ` + "r".repeat(pad)),
-    ];
-  }
-  const history = [1, 2, 3, 4, 5, 6].flatMap((n) => toolTurn(n));
-
-  it("returns the WHOLE span when it fits (no cut, no copy)", () => {
-    expect(newestWithin(history, 10_000_000)).toEqual(history);
-  });
-
-  it("a cut lands on an INPUT, and leaves both sides readable on their own", () => {
-    // Exhaustive over the interesting budgets: a span that opens mid-turn would hand the
-    // summarizer a `tool` payload answering a call it cannot see, and leave a call with no
-    // result in `deferred`.
-    let cuts = 0;
-    for (const budget of [1, 20, 60, 100, 160, 240, 400, 700, 1_000, 1_600, 3_000]) {
-      const span = newestWithin(history, budget);
-      const cut = history.length - span.length;
-      expect(span, `budget ${budget}`).toEqual(history.slice(cut)); // a contiguous suffix
-      expect(history[cut].role, `budget ${budget}: the span must OPEN a turn`).toBe("user");
-      expect(conversationFaults(span), `budget ${budget}: the span reads as a whole`).toEqual([]);
-      // `deferred` = everything above the cut: it stays in the transcript, so it must hold no
-      // call whose result went into the summary.
-      expect(conversationFaults(history.slice(0, cut)), `budget ${budget}: deferred is whole`).toEqual([]);
-      cuts++;
-    }
-    expect(cuts).toBeGreaterThan(0);
-  });
-
-  it("keeps at least the NEWEST turn even over budget — never half of it", () => {
-    // A budget that fits nothing still returns a readable unit: the last turn, entire. A
-    // single oversized turn then fails as one request (the caller falls back to the trim),
-    // which is the caller's problem — splitting it is not an option, it is the artifact.
-    const last = newestWithin(history, 0);
-    expect(last).toEqual(history.slice(history.length - 5));
-    expect(last[0].role).toBe("user");
-    expect(last.at(-1)?.role).toBe("assistant");
-  });
-
-  it("does not drift when a turn is a single message", () => {
-    // Nothing to align: with one input per exchange the old per-message walk is the answer.
-    const flat = [u("1"), a("2"), u("3"), a("4"), u("5"), a("6")];
-    expect(newestWithin(flat, 10_000_000)).toEqual(flat);
-    const lastTurn = newestWithin(flat, 1);
-    expect(lastTurn).toEqual([u("5"), a("6")]);
-    expect(conversationFaults(lastTurn)).toEqual([]);
-  });
-
-  it("handles the degenerate sizes", () => {
-    expect(newestWithin([], 1_000)).toEqual([]);
-    expect(newestWithin([u("only")], 1)).toEqual([u("only")]);
-    expect(newestWithin([a("orphan reply")], 1)).toEqual([a("orphan reply")]);
-  });
-
-  it("respects a budget that lands exactly on a boundary (no off-by-one)", () => {
-    // Greedy from the newest: whole turns are added while they fit, so a budget equal to the
-    // last k turns must return exactly those k.
-    const turns = [1, 2, 3, 4, 5, 6].map((n) => toolTurn(n));
-    const cost = (n: number): number => turns[n - 1].reduce((sum, m) => sum + estimateTokens(m.content), 0);
-    for (const k of [1, 2, 3, 6]) {
-      let budget = 0;
-      for (let n = 7 - k; n <= 6; n++) budget += cost(n);
-      const span = newestWithin(history, budget);
-      expect(span.length, `k=${k}`).toBe(k * 5);
-      expect(span[0].role).toBe("user");
-    }
-  });
-});
-
 describe("planCompactionToBudget — the KEPT tail opens a turn (the pair is a turn too)", () => {
   function toolTurn(n: number, pad = 40): ChatMessage[] {
     return [
@@ -1607,33 +1365,6 @@ describe("planCompactionToBudget — the KEPT tail opens a turn (the pair is a t
         expect(conversationFaults(plan.toSummarize), `trial ${trial} budget ${budget}`).toEqual([]);
       }
     }
-  });
-
-  it("property: at EVERY read ceiling, the span and what is deferred are whole turns", () => {
-    // The two boundaries are chosen by two different numbers (the keep TARGET and the read
-    // CEILING); only their combination is what a real run meets. Same generator, both swept.
-    let seed = 11;
-    const next = (): number => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
-    let checks = 0;
-    for (let trial = 0; trial < 120; trial++) {
-      const turns = 2 + Math.floor(next() * 6);
-      const messages = Array.from({ length: turns }, (_, i) => toolTurn(i + 1, 10 + Math.floor(next() * 300))).flat();
-      for (const budget of [1, 200, 800, 3_000, 12_000]) {
-        const plan = planCompactionToBudget(messages, budget);
-        for (const ceiling of [1, 40, 200, 1_000, 4_000, 20_000]) {
-          const span = newestWithin(plan.toSummarize, ceiling);
-          if (span.length === 0) continue;
-          const cut = plan.toSummarize.length - span.length;
-          const where = `trial ${trial} budget ${budget} ceiling ${ceiling}`;
-          expect(span[0].role, `${where}: the span opens a turn`).toBe("user");
-          expect(conversationFaults(span), `${where}: the span reads as a whole`).toEqual([]);
-          expect(conversationFaults(plan.toSummarize.slice(0, cut)), `${where}: deferred is whole`).toEqual([]);
-          expect(span, `${where}: a contiguous suffix`).toEqual(plan.toSummarize.slice(cut));
-          checks++;
-        }
-      }
-    }
-    expect(checks).toBeGreaterThan(1_000); // the sweep is not vacuous
   });
 
   it("a window that IS one turn compacts anyway, and keeps no orphan result", () => {
@@ -1756,67 +1487,6 @@ describe("real usage — the edges of the cumulative counter", () => {
   it("only an ASSISTANT turn carries a cumulative count (a user row's meta is not usage)", () => {
     const onUser: ChatMessage[] = [{ role: "user", content: "hi", timestamp: 1, meta: { inputTokens: 5_000 } }];
     expect(realWindowTokens(onUser)).toBeUndefined();
-  });
-});
-
-describe("trimHistory — what the trimmed transcript SAYS", () => {
-  it("leaves the label and the note in their LITERAL words", () => {
-    const r = trimHistory(turnsOf(6), { budgetTokens: 2_000 })!;
-    const [question, answer] = r.history.slice(r.windowStart, r.windowStart + 2);
-    expect(question.role).toBe("user");
-    expect(question.synthetic).toBe(true);
-    // Compared to the LITERAL text: the label is what the transcript shows and what the logs
-    // match on — a test written against the constant would not notice it becoming empty.
-    expect(question.content).toBe("Earlier interactions moved out of the context window");
-    expect(answer.role).toBe("assistant");
-    expect(answer.content).toContain("no longer in the model's context window");
-    expect(answer.content).toContain("it can be searched");
-    // The note is NOT a state document: the next compaction must not mistake it for one.
-    expect(answer.content).not.toContain("## Goal");
-  });
-
-  it("stamps the answer ONE millisecond after its question", () => {
-    const r = trimHistory(turnsOf(6), { budgetTokens: 2_000 })!;
-    const [question, answer] = r.history.slice(r.windowStart, r.windowStart + 2);
-    expect(answer.timestamp).toBe(question.timestamp + 1);
-  });
-
-  it("carries the previous state document as the answer, trimmed — and the note when it says nothing", () => {
-    const carried = trimHistory(turnsOf(6), { budgetTokens: 2_000, summary: "  ## Goal\nwork  " })!;
-    expect(carried.history[carried.windowStart + 1].content).toBe("## Goal\nwork");
-    // A blank summary is not a state document: falling back to it would leave an empty bubble.
-    const blank = trimHistory(turnsOf(6), { budgetTokens: 2_000, summary: "   \n " })!;
-    expect(blank.history[blank.windowStart + 1].content).toContain("no longer in the model's context window");
-  });
-
-  it("counts only the messages it actually moved (the checkpoint pair is not 'moved')", () => {
-    const pair: ChatMessage[] = [
-      { role: "user", content: "Earlier interactions moved out of the context window", timestamp: 1, synthetic: true },
-      { role: "assistant", content: "## Goal\nold state", timestamp: 2, synthetic: true },
-    ];
-    const history = [...pair, ...turnsOf(6)];
-    const r = trimHistory(history, { budgetTokens: 2_000 })!;
-    expect(r.windowStart).toBeGreaterThan(2);
-    // Two messages above the boundary are the pair that was ALREADY there: they did not move.
-    expect(r.moved).toBe(r.windowStart - 2);
-    expect(r.history.length).toBe(history.length + 2);
-  });
-
-  it("never treats a system message or a uiOnly card as part of the window", () => {
-    const card: ChatMessage = { role: "assistant", content: "s".repeat(50_000), timestamp: 99, uiOnly: true };
-    const history: ChatMessage[] = [...turnsOf(6), card];
-    const r = trimHistory(history, { budgetTokens: 2_000 })!;
-    // The boundary is decided on what the MODEL sees: a card the UI shows and the context
-    // does not is not "kept context", so the trim must land in the same place with or
-    // without it (counting it would move the window for a message that is never sent).
-    const without = trimHistory(turnsOf(6), { budgetTokens: 2_000 })!;
-    expect(r.windowStart).toBe(without.windowStart);
-    expect(r.moved).toBe(without.moved);
-  });
-
-  it("is a no-op when the view sits EXACTLY at the budget (nothing was freed)", () => {
-    const fits = [u("a".repeat(400)), a("b".repeat(400))];
-    expect(trimHistory(fits, { budgetTokens: estimateTokens(serializeConversation(fits)) })).toBeNull();
   });
 });
 
@@ -2029,6 +1699,25 @@ describe("compactHistory — the contract with the summarizer", () => {
     expect(calls[0][0]).toEqual(plan.toSummarize);
   });
 
+  it("REFUSES a span bigger than the ceiling: nothing leaves the window, no model call", async () => {
+    // A bigger span cannot be compacted AT ALL: the whole span must be covered by the state
+    // document, so a ceiling below the span is a refusal — not a partial summary.
+    const { compactor, calls } = stubCompactor(["## Goal\nok"]);
+    const msgs = turnsOf(20);
+    const span = estimateTokens(serializeConversation(planForTarget(msgs, 4_000, 8_192).plan.toSummarize));
+    expect(span).toBeGreaterThan(0);
+    expect(await compactHistory(msgs, { ...base(compactor), maxInputTokens: span - 1 })).toBeNull();
+    expect(calls).toHaveLength(0);
+  });
+
+  it("a span EXACTLY at the ceiling is compacted: the ceiling is inclusive", async () => {
+    const { compactor, calls } = stubCompactor(["## Goal\nok"]);
+    const msgs = turnsOf(20);
+    const span = estimateTokens(serializeConversation(planForTarget(msgs, 4_000, 8_192).plan.toSummarize));
+    expect(await compactHistory(msgs, { ...base(compactor), maxInputTokens: span })).not.toBeNull();
+    expect(calls.length).toBeGreaterThan(0);
+  });
+
   it("previews the first kept message that SAYS something", async () => {
     const { compactor, calls } = stubCompactor(["## Goal\nok"]);
     // The kept tail OPENS on a row with no content (the guards are `?? ""` for it) followed
@@ -2107,6 +1796,17 @@ describe("planCompactionToBudget — the cut itself", () => {
     expect(plan.kept).toHaveLength(2);
     expect(plan.splitTurn).toBe(false);
   });
+
+  it("leaves an all-assistant window untouched when the whole budget fits", () => {
+    // No input opens a turn, so snapping the raw cut to index 0 leaves only synthetic
+    // messages above the boundary — nothing worth a model call. The safe budget walk
+    // reaches 0 as well: the plan is empty instead of inventing a split inside the window.
+    const noInputs = [a("x".repeat(4_000)), a("y".repeat(4_000)), a("z".repeat(4_000))];
+    const plan = planCompactionToBudget(noInputs, 1_000_000);
+    expect(plan.toSummarize).toEqual([]);
+    expect(plan.kept).toEqual(noInputs);
+    expect(plan.splitTurn).toBe(false);
+  });
 });
 
 describe("planForTarget — the SECOND pass is the one that lands", () => {
@@ -2118,33 +1818,6 @@ describe("planForTarget — the SECOND pass is the one that lands", () => {
     // …and the two passes DO differ: the naive one keeps the room the summary occupies, so the
     // rebuilt window lands above the target and compacts again on the very next turn.
     expect(plan.kept.length).toBeLessThan(planCompactionToBudget(msgs, target).kept.length);
-  });
-});
-
-describe("trimHistory — above an EXISTING checkpoint", () => {
-  const pair: ChatMessage[] = [
-    { role: "user", content: "Earlier interactions moved out of the context window", timestamp: 1, synthetic: true },
-    { role: "assistant", content: "## Goal\nold state", timestamp: 2, synthetic: true },
-  ];
-
-  it("counts from the ACTIVE checkpoint, and the span above it is not 'moved' again", () => {
-    const atStart = trimHistory([...pair, ...turnsOf(6)], { budgetTokens: 2_000 })!;
-    const withOld = trimHistory([u("very old"), a("very old"), ...pair, ...turnsOf(6)], { budgetTokens: 2_000 })!;
-    // The window opens in the same PLACE (the two old messages shift the index by two)…
-    expect(withOld.windowStart).toBe(atStart.windowStart + 2);
-    // …and they are not counted as moved: they were already outside the window.
-    expect(withOld.moved).toBe(atStart.moved);
-  });
-
-  it("is a no-op when the view FITS the budget and a pair is already there", () => {
-    // `recentStartFor` forces progress when everything fits (it jumps to the middle), and on a
-    // trim that would move the boundary — invalidating the prompt cache — for no gain.
-    expect(trimHistory([...pair, ...turnsOf(2)], { budgetTokens: 50_000 })).toBeNull();
-  });
-
-  it("refuses a boundary landing right after the pair (it would free nothing)", () => {
-    const justAfter: ChatMessage[] = [...pair, u("x".repeat(4_000)), a("y".repeat(4_000))];
-    expect(trimHistory(justAfter, { budgetTokens: 100 })).toBeNull();
   });
 });
 
@@ -2289,5 +1962,70 @@ describe("the quality floor — a span of EXACTLY 512 tokens is worth a model ca
     const plan = planCompactionToBudget(oneTurn, 100);
     expect(plan.toSummarize).toEqual([head]);
     expect(plan.splitTurn).toBe(true);
+  });
+});
+
+describe("provider-reported fill: overhead, projection and the landing target", () => {
+  it("contextOverheadTokens counts only a positive report above a finite estimate", () => {
+    expect(contextOverheadTokens(400_000, 100_000)).toBe(300_000);
+    expect(contextOverheadTokens(100_000, 100_000)).toBe(0);
+    expect(contextOverheadTokens(90_000, 100_000)).toBe(0);
+    expect(contextOverheadTokens(0, 100_000)).toBe(0);
+    expect(contextOverheadTokens(-1, 100_000)).toBe(0);
+    expect(contextOverheadTokens(Number.NaN, 100_000)).toBe(0);
+    expect(contextOverheadTokens(Number.POSITIVE_INFINITY, 100_000)).toBe(0);
+    expect(contextOverheadTokens(120_000, Number.NaN)).toBe(120_000);
+    expect(contextOverheadTokens(120_000, -50)).toBe(120_000);
+  });
+
+  it("projectReportedTokens takes the LOWER of fixed-gap and proportional projections", () => {
+    // Proportional projection wins when a huge span is replaced by a small one: the
+    // overhead shrinks with it (images/tokenizer) instead of becoming permanent.
+    expect(projectReportedTokens(25, 400, 100)).toBe(100);
+    // Fixed-gap projection wins when the candidate is large relative to the baseline:
+    // the overhead then adds less than a proportional multiplier would.
+    expect(projectReportedTokens(200, 120, 100)).toBe(220);
+    // Ceiling, not floor: 1 × 10 / 3 = 3.33 must project to 4.
+    expect(projectReportedTokens(1, 10, 3)).toBe(4);
+    expect(projectReportedTokens(10, 100, 50)).toBe(20);
+  });
+
+  it("projectReportedTokens handles absent and invalid evidence without inventing overhead", () => {
+    expect(projectReportedTokens(42, 0, 100)).toBe(42);
+    expect(projectReportedTokens(42, -5, 100)).toBe(42);
+    expect(projectReportedTokens(42, Number.NaN, 100)).toBe(42);
+    expect(projectReportedTokens(42, Number.POSITIVE_INFINITY, 100)).toBe(42);
+    // No baseline to apportion the report against: the report is all fixed.
+    expect(projectReportedTokens(40, 100, 0)).toBe(140);
+    expect(projectReportedTokens(40, 100, -1)).toBe(140);
+    expect(projectReportedTokens(40, 100, Number.NaN)).toBe(140);
+    // Even an EMPTY candidate keeps the whole report: 0/0 must not become NaN.
+    expect(projectReportedTokens(0, 100, 0)).toBe(100);
+    expect(projectReportedTokens(0, 0, 0)).toBe(0);
+    // Invalid candidates collapse to zero before any projection.
+    expect(projectReportedTokens(Number.NaN, 100, 50)).toBe(0);
+    expect(projectReportedTokens(Number.POSITIVE_INFINITY, 100, 50)).toBe(0);
+    expect(projectReportedTokens(-3, 100, 50)).toBe(0);
+  });
+
+  it("fitTargetTokens only tightens by the overhead room and never raises a target", () => {
+    // 400k reported on a 90k estimate = 310k overhead: no room remains.
+    expect(fitTargetTokens(12_800, 128_000, 400_000, 90_000)).toBe(0);
+    // 50k overhead on 128k usable leaves 78k: a 100k target is tightened to 78k.
+    expect(fitTargetTokens(100_000, 128_000, 150_000, 100_000)).toBe(78_000);
+    // A target already below the room is left untouched (never raised to the room).
+    expect(fitTargetTokens(12_800, 128_000, 150_000, 100_000)).toBe(12_800);
+    // 0 is the structural minimum and stays 0.
+    expect(fitTargetTokens(0, 128_000, 100_000, 10_000)).toBe(0);
+  });
+
+  it("fitTargetTokens clamps invalid values instead of propagating them", () => {
+    expect(fitTargetTokens(Number.NaN, 100, 0, 0)).toBe(0);
+    expect(fitTargetTokens(-10, 100, 0, 0)).toBe(0);
+    // An unknown usable window has no room at all — never the target.
+    expect(fitTargetTokens(50, Number.NaN, 0, 0)).toBe(0);
+    expect(fitTargetTokens(50, -1, 0, 0)).toBe(0);
+    expect(fitTargetTokens(80, 100, 30, Number.NaN)).toBe(70);
+    expect(fitTargetTokens(200, 100, 0, 0)).toBe(100);
   });
 });

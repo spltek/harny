@@ -376,7 +376,7 @@ export class SessionSettingsMessageHandler {
             "Run context compaction now?\n" +
             "The older messages leave the context window and a summary takes their place.\n" +
             (r.keepTranscript
-              ? "This session keeps them in the transcript, readable and searchable."
+              ? "This session keeps them in the transcript, readable and searchable — not sent to the model: the request starts at the summary."
               : "This session does NOT keep them: its stored transcript stops above the summary " +
                 "(turn on “Keep the whole transcript” to preserve it)."),
           confirmText: "Compact",

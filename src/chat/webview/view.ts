@@ -3677,6 +3677,14 @@ function send(): void {
     vscode.postMessage({ type: "openSessionFolder", id: activeId });
     return;
   }
+  // A session bigger than its context can read has no room for another message, and the host
+  // refuses it anyway (see the context guard). Nothing is painted and nothing is lost: the
+  // gesture becomes the QUESTION — the host answers with the dialog that names the numbers and
+  // the one order that gets out of it. The footer carries the same fact as a card.
+  if (overContext()) {
+    vscode.postMessage({ type: "contextBlocked" });
+    return;
+  }
   const text = inputEl.value.trim();
   const attachments = attachedFiles.slice();
   // A file whose payload could not survive a reload must NOT be sent as an empty
@@ -6599,6 +6607,16 @@ function fmtTokens(n: number): string {
   return String(n);
 }
 
+/** What the session holds against what its context can read: the context guard's two numbers,
+ * written by every metrics paint (the one place the config hands them over). */
+let contextFill = { used: 0, usable: 0 };
+
+/** True while the session on screen holds more than its context can read. Nothing fits any more,
+ * so the play key stops being a send and becomes the question "why not?" (see `send`). */
+function overContext(): boolean {
+  return contextFill.usable > 0 && contextFill.used > contextFill.usable;
+}
+
 function renderMetrics(c: ConfigState): void {
   // The window the sliders are HOLDING, clamped with the ceiling the host published for them —
   // never with the global fallback. A 4.2M model's track ran to 4.2M while this line capped the
@@ -6616,6 +6634,7 @@ function renderMetrics(c: ConfigState): void {
   const ctx = c.contextUsable && c.contextUsable > 0 ? c.contextUsable : window;
   const reserve = Math.max(0, window - ctx);
   const used = c.contextTokens ?? 0;
+  contextFill = { used, usable: ctx };
   metCtx.textContent = fmtTokens(ctx);
   metTokens.textContent = fmtTokens(used);
   // Exact counts stay reachable through the card (the visible number is rounded).
@@ -6639,6 +6658,10 @@ function renderMetrics(c: ConfigState): void {
   const pct = ctx > 0 ? Math.max(0, Math.min(100, Math.round((used / ctx) * 100))) : 0;
   metPct.textContent = "(" + pct + "%)";
   metPct.classList.toggle("warn", pct >= 90);
+  // A session that cannot send any more says so where its numbers are. The dialog has already
+  // spoken once (the host announces the rise); this is the card that stays reachable.
+  if (overContext()) setTip(metPct, "metrics.over", { used: fmtTokens(used), usable: fmtTokens(ctx) });
+  else clearTip(metPct);
   ctxBar.style.width = pct + "%";
   ctxBar.classList.toggle("warn", pct >= 90);
   // Prompt-cache badge: always occupies its slot so the layout is stable and
@@ -6704,7 +6727,7 @@ function renderCompactionPreview(p: {
   keepCount?: number;
   keepTokens?: number;
   summaryBudgetTokens?: number;
-  deferredCount?: number;
+  unreadableCount?: number;
 }): void {
   // The DERIVED floor travels with every answer: it is what the form must mark as the
   // smallest explicit value, and it moves with the session's own work.
@@ -6740,10 +6763,10 @@ function renderCompactionPreview(p: {
     (p.keepCount ?? 0) + " kept verbatim (~" + fmt(p.keepTokens) + ")",
     "Lands at ~" + fmt(p.targetTokens) + " (" + (p.targetPercent ?? 0) + "% of the usable context)",
   ];
-  if ((p.deferredCount ?? 0) > 0) {
+  if ((p.unreadableCount ?? 0) > 0) {
     lines.push(
-      (p.deferredCount ?? 0) +
-        " older message(s) cannot be read in one request: they stay in the transcript, unsummarized",
+      (p.unreadableCount ?? 0) +
+        " message(s) exceed what this model can read in one request: the compaction will be REFUSED — use a bigger model or context, compact, then reduce",
     );
   }
   lines.push(

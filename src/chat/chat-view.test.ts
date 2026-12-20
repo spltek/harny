@@ -18,7 +18,7 @@ import type { ChatHistory } from "../core/history/chat-history";
 import type { ChatMessage } from "../core/history/types";
 import { InMemoryChatHistory } from "../core/history/in-memory-chat-history";
 import { ChatViewProvider, SESSION_META_CEILING_MS } from "./chat-view";
-import { Compactor, DEFAULT_COMPACTION, TRIM_LABEL, estimateContextTokens } from "../core/sessions/compactor";
+import { Compactor, DEFAULT_COMPACTION, estimateContextTokens } from "../core/sessions/compactor";
 import type { LLMProviderFactory } from "../core/llm/types";
 import { conversationFaults } from "../core/history/conversation-validity";
 import { infoLog } from "../logger";
@@ -4362,6 +4362,14 @@ describe("ChatViewProvider per-session model", () => {
 });
 
 describe("ChatViewProvider context window", () => {
+  /** The host's "no room for another message" dialogs, in the order they were posted. */
+  function contextAlerts(view: any): { type?: string; title?: string; message?: string }[] {
+    const calls = view.webview.postMessage.mock.calls as unknown[][];
+    return calls
+      .map((c) => c[0] as { type?: string; title?: string; message?: string })
+      .filter((m) => m?.type === "modal" && m.title === "No room for another message");
+  }
+
   it("setContextWindow persists on the session and clamps", async () => {
     const { store, registry, provider } = buildHarness();
     const { handler } = resolveWith(provider);
@@ -4369,6 +4377,74 @@ describe("ChatViewProvider context window", () => {
     await handler({ type: "setContextWindow", value: 200000 });
     expect(registry.get("s1")!.contextWindow).toBe(200000);
     expect(store.saveSettings).toHaveBeenCalledWith("s1", { contextWindow: 200000 });
+  });
+
+  it("announces a session that a SMALLER window just left with no room to send", async () => {
+    // The state does not come from a gesture on the prompt: the user shrank the window (or picked
+    // a model with less context) and the session that fitted a moment ago now overflows. Nobody
+    // said so, so the host does — the play key would otherwise look ready and refuse on click.
+    const { registry, provider } = buildHarness();
+    const { handler, view } = resolveWith(provider);
+    await provider.createNew(); // s1
+    const rt = registry.get("s1")!;
+    rt.contextTokens = 120_000;
+    const alerts = () => contextAlerts(view);
+
+    // 200k of window (100 reserved for the reply) still reads the 120k: nothing to say.
+    await handler({ type: "setContextWindow", value: 200_000 });
+    await vi.waitFor(() => expect(registry.get("s1")!.contextWindow).toBe(200_000));
+    expect(alerts()).toEqual([]);
+
+    // 64k window − 100 reserved = 63 900 usable against 120k held: no room for another message.
+    await handler({ type: "setContextWindow", value: 64_000 });
+    await vi.waitFor(() => expect(alerts()).toHaveLength(1));
+  });
+
+  it("announces the rise ONCE per episode, and again after the session fits", async () => {
+    const { registry, provider } = buildHarness();
+    const { handler, view } = resolveWith(provider);
+    await provider.createNew(); // s1
+    const rt = registry.get("s1")!;
+    rt.contextTokens = 120_000;
+    const alerts = () => contextAlerts(view);
+    const pushConfig = (provider as unknown as { pushConfig: () => Promise<void> }).pushConfig.bind(provider);
+
+    await handler({ type: "setContextWindow", value: 64_000 });
+    await vi.waitFor(() => expect(alerts()).toHaveLength(1));
+
+    // A usage landing, another config push: the state is the SAME episode, so it keeps quiet.
+    rt.contextTokens = 130_000;
+    await pushConfig();
+    await pushConfig();
+    expect(alerts()).toHaveLength(1);
+
+    // The session fits again → the memory is dropped, so a RELAPSE speaks up once more.
+    await handler({ type: "setContextWindow", value: 200_000 });
+    await vi.waitFor(() => expect(registry.get("s1")!.contextWindow).toBe(200_000));
+    await pushConfig();
+    await handler({ type: "setContextWindow", value: 64_000 });
+    await vi.waitFor(() => expect(alerts()).toHaveLength(2));
+  });
+
+  it("answers the panel's contextBlocked click with the dialog (and only when it still holds)", async () => {
+    // The play key asks WHY it cannot send; the host re-checks before it speaks, because the
+    // panel can be a paint behind.
+    const { registry, provider } = buildHarness();
+    const { handler, view } = resolveWith(provider);
+    await provider.createNew(); // s1
+    const rt = registry.get("s1")!;
+    const alerts = () => contextAlerts(view);
+
+    rt.contextTokens = 120_000;
+    rt.contextWindow = 64_000;
+    await handler({ type: "contextBlocked" });
+    await vi.waitFor(() => expect(alerts()).toHaveLength(1));
+    expect(alerts()[0].message).toContain("120k");
+    expect(alerts()[0].message).toContain("63.9k");
+
+    rt.contextTokens = 1_000; // the panel's guard was stale: the session fits after all
+    await handler({ type: "contextBlocked" });
+    expect(alerts()).toHaveLength(1);
   });
 });
 
@@ -5281,22 +5357,23 @@ describe("ChatViewProvider compaction", () => {
     resolveWith(provider);
     await provider.createNew(); // s1
     const rt = registry.get("s1")!;
-    rt.contextWindow = 8_192; // tiny: a few messages are already past the threshold
+    rt.contextWindow = 32_000; // small: the history is already past the threshold
     // The REAL history implementation, not a stub: the contract being checked is
     // that the WINDOW starts at the new checkpoint, which only `conversation()`
     // knows — a stub returning every message could not test it.
     const sub = new InMemoryChatHistory();
     // Decisively over any threshold: the point is the DECISION, not the arithmetic.
     for (let i = 0; i < 40; i++) {
-      sub.add({ role: i % 2 === 0 ? "user" : "assistant", content: "x".repeat(4_000), timestamp: i + 1 });
+      sub.add({ role: i % 2 === 0 ? "user" : "assistant", content: "x".repeat(2_600), timestamp: i + 1 });
     }
 
     expect(await provider.maybeCompactSubAgentHistory(sub, "s1")).toBe(true);
-    // A small window and a ~40k-token history: the span is far past what the
-    // summarizer could READ, so the window moves WITHOUT one — and the history it
-    // moved past is still there (a sub-agent's is ephemeral, but the rule is one).
+    // A REAL summary: the span fits what the session's model can read, so the window moves
+    // behind a state document — and the sub-agent, whose history is ephemeral, keeps nothing
+    // above the checkpoint (nothing leaves the window uncovered).
+    expect(summarize).toHaveBeenCalled();
     expect(sub.conversation()[0].synthetic).toBe(true);
-    expect(sub.all().length).toBeGreaterThan(sub.conversation().length);
+    expect(sub.all().length).toBe(sub.conversation().length);
 
     // And the SAME history that fits is left alone (no compaction for nothing).
     rt.contextWindow = 1_000_000;
@@ -5387,9 +5464,9 @@ describe("ChatViewProvider compaction", () => {
     // The window BEGINS at the checkpoint…
     expect(conv[0].synthetic).toBe(true);
     expect(conv[1].synthetic).toBe(true);
-    // …the pair says the past above it was PRUNED, which is what tells the next compaction that
-    // what still sits there (the leftover nothing summarized) is not a span it may delete…
-    expect(all[0].pruned).toBe(true);
+    // …and nothing sits above the pair: the state document covers everything that left…
+    expect(all[0].synthetic).toBe(true);
+    expect(all[1].synthetic).toBe(true);
     // …and what gets PERSISTED is exactly what the window holds.
     const saved = (store.saveMessages as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[1] as ChatMessage[];
     expect(saved).toHaveLength(all.length);
@@ -5419,8 +5496,6 @@ describe("ChatViewProvider compaction", () => {
     expect(conv[0].synthetic).toBe(true);
     expect(conv[1].synthetic).toBe(true);
     expect(conv.some((m) => m.content === "first question")).toBe(false);
-    // …the pair does NOT claim a prune (nothing was pruned)…
-    expect(all[0].pruned).toBeUndefined();
     // …and what gets PERSISTED is the whole thing, past included.
     const saved = (store.saveMessages as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[1] as ChatMessage[];
     expect(saved).toHaveLength(all.length);
@@ -5580,11 +5655,11 @@ describe("ChatViewProvider compaction", () => {
     await provider.createNew(); // s1
     const rt1 = registry.get("s1")!;
     await handler({ type: "setModel", model: "deepseek-v4-pro", provider: "opencode-go" });
-    const big = 60;
+    const big = 20;
     const history: ChatMessage[] = [];
     for (let i = 0; i < big; i++) {
-      history.push({ role: "user", content: `question ${i} ${"x".repeat(8000)}`, timestamp: i * 2 + 1 });
-      history.push({ role: "assistant", content: `answer ${i} ${"y".repeat(8000)}`, timestamp: i * 2 + 2 });
+      history.push({ role: "user", content: `question ${i} ${"x".repeat(1300)}`, timestamp: i * 2 + 1 });
+      history.push({ role: "assistant", content: `answer ${i} ${"y".repeat(1300)}`, timestamp: i * 2 + 2 });
     }
     rt1.contextWindow = 32_000;
     rt1.history.replace(history);
@@ -5604,7 +5679,7 @@ describe("ChatViewProvider compaction", () => {
     expect(configs.every((c) => c.sessionId === "s1")).toBe(true);
   });
 
-  it("a window that SHRINKS under a full session still summarizes what it can READ (nothing is lost)", async () => {
+  it("a window that SHRINKS under a full session is REFUSED: nothing leaves uncovered", async () => {
     const summarize = vi.fn(async () => "Summary of past interactions\n---\n## Goal\ncarried");
     const options = { compactor: { summarize } as unknown as Compactor, compaction: DEFAULT_COMPACTION };
     const { store, registry, provider } = buildHarness(options);
@@ -5628,31 +5703,18 @@ describe("ChatViewProvider compaction", () => {
     rt.contextTokens = 240_000; // what the provider counted on the last turn
     await provider.maybeCompactDuringRun("s1");
 
-    // The summarizer WAS asked: a span bigger than it can read no longer means giving up
-    // on the whole span — it reads the most RECENT part that fits.
-    expect(summarize).toHaveBeenCalled();
-    // The window moved — it now opens on the summary…
-    const conv = rt.history.conversation();
-    expect(conv[0].synthetic).toBe(true);
-    expect(conv[0].content).not.toBe(TRIM_LABEL);
-    // …it fits the small model now…
-    expect(estimateContextTokens(conv)).toBeLessThan(32_000);
-    // …NOTHING was lost: the very first message is still in the session…
+    // The summarizer is NOT asked: it could not read the span, and nothing leaves the window
+    // unless a state document covers it.
+    expect(summarize).not.toHaveBeenCalled();
+    // NOTHING moved — no partial rewrite, no message taken out, nothing thrown away…
+    expect(rt.history.all()).toHaveLength(120);
+    expect(rt.history.all().some((m) => m.synthetic === true)).toBe(false);
     expect(rt.history.all().some((m) => m.content.startsWith("question 0"))).toBe(true);
-    // …and it was persisted whole.
-    const saved = (store.saveMessages as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[1] as ChatMessage[];
-    expect(saved.some((m) => m.content.startsWith("question 0"))).toBe(true);
-
-    // A SECOND check does NOT move the boundary again: the window is under the
-    // threshold now, so the prefix stays put (the cache is not invalidated twice).
-    const before = rt.history.all().length;
-    const calls = summarize.mock.calls.length;
-    await provider.maybeCompactDuringRun("s1");
-    expect(rt.history.all().length).toBe(before);
-    expect(summarize.mock.calls.length).toBe(calls);
+    // …and the store was not rewritten with a window that changed.
+    expect(store.saveMessages).not.toHaveBeenCalled();
   });
 
-  it("a SUB-AGENT's oversized span DEFERS instead of failing: same model, ephemeral history", async () => {
+  it("a SUB-AGENT's oversized span is REFUSED: same model, ephemeral history, no partial rewrite", async () => {
     const summarize = vi.fn(async () => "Summary of past interactions\n---\n## Goal\ncarried");
     const options = { compactor: { summarize } as unknown as Compactor, compaction: DEFAULT_COMPACTION };
     const { registry, provider } = buildHarness(options);
@@ -5671,14 +5733,13 @@ describe("ChatViewProvider compaction", () => {
 
     const ok = await provider.compactSubAgentHistory(sub, "s1");
 
-    expect(ok).toBe(true);
-    // Same rule as the session: it reads the newest part it can and defers the rest.
-    expect(summarize).toHaveBeenCalled();
-    // The sub-agent's window moved, and its own history keeps everything (it is
-    // ephemeral, but the same rule applies: nothing is thrown away mid-run).
-    expect(sub.conversation()[0].synthetic).toBe(true);
-    expect(sub.conversation()[0].content).not.toBe(TRIM_LABEL);
-    expect(sub.all().some((m) => m.content.startsWith("task 0"))).toBe(true);
+    // Same rule as the session: the span is bigger than the model that would summarize it can
+    // READ, and nothing leaves the window unless a state document covers it — so this is a
+    // refusal, not a partial summary of the newest part.
+    expect(ok).toBe(false);
+    expect(summarize).not.toHaveBeenCalled();
+    expect(sub.all()).toHaveLength(120);
+    expect(sub.all().some((m) => m.synthetic === true)).toBe(false);
   });
 
   it("a NORMAL compaction still runs when the span FITS the model (the trim is not the default)", async () => {
@@ -5705,7 +5766,6 @@ describe("ChatViewProvider compaction", () => {
     expect(summarize).toHaveBeenCalledTimes(1);
     const conv = rt.history.conversation();
     expect(conv[0].synthetic).toBe(true);
-    expect(conv[0].content).not.toBe(TRIM_LABEL);
     // The summarized span is NOT kept (the default), so the session stores exactly its window.
     expect(rt.history.all().length).toBe(conv.length);
   });
@@ -5734,7 +5794,6 @@ describe("ChatViewProvider compaction", () => {
     // ~10.2k could never happen and only the trim kept the session alive. Reserving what
     // the request actually spends gives the small model a real summary again.
     expect(summarize).toHaveBeenCalledTimes(1);
-    expect(rt.history.conversation()[0].content).not.toBe(TRIM_LABEL);
   });
 
   it("asks for a SMALL document but allows the session's declared output to write it", async () => {
@@ -5798,11 +5857,10 @@ describe("ChatViewProvider compaction", () => {
 
     expect(summarize).toHaveBeenCalledTimes(2);
     const conv = rt.history.conversation();
-    expect(conv[0].content).not.toBe(TRIM_LABEL);
     expect(conv[0].content).toContain("Summary of past interactions");
   });
 
-  it("reads the NEWEST part that fits and DEFERS the rest — nothing is thrown away", async () => {
+  it("a span bigger than the model can read is REFUSED — nothing is summarized in part", async () => {
     const summarize = vi.fn(async () => "Summary of past interactions\n---\n## Goal\ncarried");
     const options = { compactor: { summarize } as unknown as Compactor, compaction: DEFAULT_COMPACTION };
     const { registry, provider } = buildHarness(options);
@@ -5822,52 +5880,12 @@ describe("ChatViewProvider compaction", () => {
 
     await provider.maybeCompactDuringRun("s1");
 
-    expect(summarize).toHaveBeenCalledTimes(1);
-    const conv = rt.history.conversation();
-    expect(conv[0].synthetic).toBe(true);
-    expect(conv[0].content).not.toBe(TRIM_LABEL);
-    expect(estimateContextTokens(conv)).toBeLessThan(8_000);
-    // The oldest messages could not be READ: they are DEFERRED — still in the transcript,
-    // ABOVE the new checkpoint, outside the window. Preserved, not summarized, not lost.
-    expect(rt.history.all().some((m) => m.content.startsWith("m0 "))).toBe(true);
-    expect(conv.some((m) => m.content.startsWith("m0 "))).toBe(false);
-  });
-
-  it("the deferred (OLDER) part stays ABOVE the summarized one: the transcript keeps its order", async () => {
-    // The summary request reads the newest chunk that fits, so `summarized` is NEWER than
-    // `deferred` — and the boundary between them is chosen by a TOKEN budget, which can land
-    // anywhere, even in the middle of a turn. Splicing the span back as
-    // [summarized][deferred] hoisted that cut above the session's own beginning: the
-    // transcript then opened on a dangling thinking block, and every later compaction copied
-    // that head verbatim (it is `past`), so it never healed.
-    const summarize = vi.fn(async () => "Summary of past interactions\n---\n## Goal\ncarried");
-    const options = { compactor: { summarize } as unknown as Compactor, compaction: DEFAULT_COMPACTION };
-    const { store, registry, provider } = buildHarness(options);
-    resolveWith(provider);
-    await provider.createNew(); // s1
-    const rt = registry.get("s1")!;
-    rt.contextWindow = 8_000;
-    rt.contextTokens = 7_800;
-    rt.history.replace(
-      Array.from({ length: 12 }, (_, i) => ({
-        role: i % 2 === 0 ? ("user" as const) : ("assistant" as const),
-        content: `m${i} ` + "x".repeat(4_000),
-        timestamp: i + 1,
-      })),
+    // ~12k tokens on an 8k window: more than the summarizer can read in one request, so there
+    // is no compaction at all — the transcript is exactly what it was.
+    expect(summarize).not.toHaveBeenCalled();
+    expect(rt.history.all().map((m) => m.content)).toEqual(
+      Array.from({ length: 12 }, (_, i) => `m${i} ` + "x".repeat(4_000)),
     );
-
-    await provider.maybeCompactDuringRun("s1");
-
-    const all = rt.history.all();
-    const at = (prefix: string): number => all.findIndex((m) => m.content.startsWith(prefix));
-    // The oldest message is the one the summary could NOT read — and it is the FIRST row…
-    expect(at("m0 ")).toBe(0);
-    // …while the chunk that was summarized sits BELOW it, not above.
-    expect(at("m11 ")).toBeGreaterThan(at("m0 "));
-    expect(at("m0 ")).toBeLessThan(all.findIndex((m) => m.synthetic === true));
-    // What is stored is what the UI will read back: same order, nothing dropped.
-    const saved = (store.saveMessages as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[1] as ChatMessage[];
-    expect(saved.map((m) => m.content)).toEqual(all.map((m) => m.content));
   });
 
   it("what a compaction leaves behind is COMPLETE TURNS — the card is itself a turn", async () => {
@@ -5887,12 +5905,12 @@ describe("ChatViewProvider compaction", () => {
     rt.contextWindow = 8_000;
     rt.contextTokens = 7_800;
     // KEEP mode on purpose: the invariants below read the WHOLE stored transcript ("it still
-    // opens on the very first message ever written", "nothing was lost"), which is only
-    // meaningful when nothing was pruned. What a prune leaves above the card has its own test.
+    // opens on the very first message ever written", "nothing was lost"). With the switch OFF the
+    // past above the card is dropped from the stored transcript and there would be nothing to read.
     rt.keepTranscript = true;
     /** One complete turn: request → a step calling TWO tools → both results → the reply. */
     const turn = (n: number): ChatMessage[] => [
-      { role: "user", content: `turn ${n} ask ` + "q".repeat(1_500), timestamp: n * 10 },
+      { role: "user", content: `turn ${n} ask ` + "q".repeat(700), timestamp: n * 10 },
       {
         role: "assistant",
         content: "",
@@ -5902,9 +5920,9 @@ describe("ChatViewProvider compaction", () => {
           { id: `c${n}b`, name: "Read", arguments: { path: "b.ts" } },
         ],
       },
-      { role: "tool", content: `turn ${n} out-a ` + "a".repeat(1_500), toolCallId: `c${n}a`, timestamp: n * 10 + 2 },
-      { role: "tool", content: `turn ${n} out-b ` + "b".repeat(1_500), toolCallId: `c${n}b`, timestamp: n * 10 + 3 },
-      { role: "assistant", content: `turn ${n} reply ` + "r".repeat(1_500), timestamp: n * 10 + 4 },
+      { role: "tool", content: `turn ${n} out-a ` + "a".repeat(700), toolCallId: `c${n}a`, timestamp: n * 10 + 2 },
+      { role: "tool", content: `turn ${n} out-b ` + "b".repeat(700), toolCallId: `c${n}b`, timestamp: n * 10 + 3 },
+      { role: "assistant", content: `turn ${n} reply ` + "r".repeat(700), timestamp: n * 10 + 4 },
     ];
     const original = [1, 2, 3, 4, 5, 6].flatMap(turn);
     rt.history.replace(original);
@@ -5924,7 +5942,8 @@ describe("ChatViewProvider compaction", () => {
       expect(all[card + 1].content).toContain("## Goal");
       // 4. what follows the card OPENS A TURN — never half of one.
       if (card + 2 < all.length) expect(all[card + 2].role, `${label}: after the card`).toBe("user");
-      // 5. and what precedes it is whole too (this is `deferred`, permanent history).
+      // 5. and what precedes it is whole too: with the switch ON the whole transcript stays
+      //    stored verbatim (this is the KEPT past, not a window that moves).
       expect(conversationFaults(all.slice(0, card)), `${label}: above the card`).toEqual([]);
       // 6. nothing was lost on the way.
       const kept = all.filter((m) => m.synthetic !== true).map((m) => m.content);
@@ -5948,57 +5967,6 @@ describe("ChatViewProvider compaction", () => {
     // The new state document is still ONE turn: the previous card sat inside the window, so it
     // was folded into the new state instead of being copied down the transcript.
     expect(rt.history.all().filter((m) => m.synthetic === true)).toHaveLength(2);
-  });
-
-  it("a pruned checkpoint hands the leftover BACK to the next compaction instead of deleting it", async () => {
-    // The one thing a prune must never lose: what the summarizer was too small to READ. It stays
-    // above the checkpoint (`deferred`), and the pair MARKS itself, so the next compaction reads
-    // it again instead of treating it as a span the summary already covers.
-    const summarize = vi.fn(async () => "Summary of past interactions\n---\n## Goal\ncarried");
-    // The span the summarizer was HANDED, recorded instead of guessed from the summary text.
-    const read: ChatMessage[][] = [];
-    const compactor = {
-      summarize: async (span: ChatMessage[]) => {
-        read.push(span);
-        return summarize();
-      },
-    } as unknown as Compactor;
-    const options = { compactor, compaction: DEFAULT_COMPACTION };
-    const { registry, provider } = buildHarness(options);
-    resolveWith(provider);
-    await provider.createNew(); // s1
-    const rt = registry.get("s1")!;
-    rt.contextWindow = 8_000;
-    rt.contextTokens = 7_800;
-    const turn = (n: number): ChatMessage[] => [
-      { role: "user", content: `turn ${n} ask ` + "q".repeat(6_000), timestamp: n * 10 },
-      { role: "assistant", content: `turn ${n} reply ` + "r".repeat(6_000), timestamp: n * 10 + 1 },
-    ];
-    rt.history.replace([1, 2, 3, 4].flatMap(turn));
-
-    await provider.maybeCompactDuringRun("s1");
-
-    const first = rt.history.all();
-    const card = first.findIndex((m) => m.synthetic === true);
-    const leftover = first.slice(0, card);
-    // The span was bigger than the summary request: part of it could not be READ, and it is the
-    // only reason anything sits above the checkpoint at all.
-    expect(leftover.length).toBeGreaterThan(0);
-    expect(first[card].pruned).toBe(true);
-
-    // More work, then a SECOND compaction.
-    rt.history.addGroup(turn(5));
-    rt.contextTokens = 7_800;
-    await provider.maybeCompactDuringRun("s1");
-
-    const readNow = (read.at(-1) ?? []).map((m) => m.content);
-    const kept = rt.history.all().map((m) => m.content);
-    for (const m of leftover) {
-      // Either the summarizer READ it this time…
-      const wasRead = readNow.some((c) => c === m.content);
-      // …or it is still stored. What must never happen is neither.
-      expect(wasRead || kept.includes(m.content), `"${m.content.slice(0, 24)}" survived`).toBe(true);
-    }
   });
 
   it("a card that lands INSIDE a single turn says so instead of being a mystery", async () => {
@@ -6043,11 +6011,9 @@ describe("ChatViewProvider compaction", () => {
     // The card is a turn of its own…
     expect(all[card].role).toBe("user");
     expect(all[card + 1].content).toContain("## Goal");
-    // …whatever sits ABOVE it is the leftover the summarizer could not read — a PREFIX of what
-    // the session actually wrote (a prune never reorders and never invents), kept because no
-    // state document describes it. The card's own row is where the pruned past used to be, so
-    // this head opening MID-turn is expected: the window always starts at the checkpoint.
-    expect(all.slice(0, card)).toEqual(written.slice(0, card));
+    // …and NOTHING sits above it: with the switch OFF the past is dropped, so the card IS the
+    // first message of the session now — the window always starts at the checkpoint.
+    expect(card).toBe(0);
     // Inside the turn: the kept tail CONTINUES it (no new request follows the card)…
     expect(all[card + 2].role).not.toBe("user");
     // …and from the checkpoint down nothing is broken: no orphan result, no call left without
@@ -6090,11 +6056,11 @@ describe("ChatViewProvider compaction", () => {
     expect(rt.history.all().map((m) => m.content)).toEqual(before.map((m) => m.content));
   });
 
-  it("a summary that FAILS lands on a trim instead of surfacing an error", async () => {
-    // The ceiling is our PREDICTION of the summarizer's own request size. A prediction
-    // can be wrong (a previous state document bigger than the reserve allows for, a
-    // provider phrasing things differently, a transient failure) — and when it is wrong
-    // the session must still survive: the trim calls no model, so it cannot fail.
+  it("a summary that FAILS leaves the window where it was — and no error escapes", async () => {
+    // The ceiling is our PREDICTION of the summarizer's own request size, and a prediction can
+    // be wrong (a previous state document bigger than the reserve allows for, a provider
+    // phrasing things differently, a transient failure). When it is wrong the answer is a
+    // FAILED compaction: nothing leaves the window, because nothing would cover it.
     const summarize = vi.fn(async () => {
       throw new Error("400 invalid_request_error: this model's maximum context length is exceeded");
     });
@@ -6118,19 +6084,18 @@ describe("ChatViewProvider compaction", () => {
     await expect(provider.maybeCompactDuringRun("s1")).resolves.toBeUndefined();
     // The summarizer WAS asked (the ceiling said the span would fit)…
     expect(summarize).toHaveBeenCalled();
-    // …and the window moved anyway, through the path that cannot fail.
-    const conv = rt.history.conversation();
-    expect(conv[0].synthetic).toBe(true);
-    expect(conv[0].content).toBe(TRIM_LABEL);
-    expect(conv.length).toBeLessThan(rt.history.all().length);
+    // …and NOTHING moved: no checkpoint, no message dropped, no state document invented.
+    expect(rt.history.all()).toHaveLength(6);
+    expect(rt.history.all().some((m) => m.synthetic === true)).toBe(false);
+    expect(rt.history.conversation()[0].content).toBe("a".repeat(20_000));
   });
 
-  it("a reply that is NOT a summary lands on a trim: the state document is never written with garbage", async () => {
+  it("a reply that is NOT a summary is never written as the state document: the window does not move", async () => {
     // Seen in the wild: the provider answered with a safety classification, and 108
     // messages were reduced to "User Safety: safe". Accepting it broke the CHAIN — every
     // later compaction UPDATES the newest state document, so the garbage propagates and
-    // the messages it replaced become unreachable. It is a failed compaction now, so the
-    // trim carries the PREVIOUS state verbatim and the chain survives.
+    // the messages it replaced become unreachable. An unusable reply is a FAILED compaction:
+    // the transcript is left exactly as it was.
     const summarize = vi.fn(async () => "User Safety: safe\nResponse Safety: safe");
     const options = { compactor: { summarize } as unknown as Compactor, compaction: DEFAULT_COMPACTION };
     const { registry, provider } = buildHarness(options);
@@ -6151,9 +6116,93 @@ describe("ChatViewProvider compaction", () => {
     await provider.maybeCompactDuringRun("s1");
 
     expect(summarize).toHaveBeenCalled();
-    const conv = rt.history.conversation();
-    expect(conv[0].content).toBe(TRIM_LABEL);
-    expect(JSON.stringify(conv)).not.toContain("User Safety");
+    expect(JSON.stringify(rt.history.all())).not.toContain("User Safety");
+    expect(rt.history.all()).toHaveLength(6);
+    expect(rt.history.all().some((m) => m.synthetic === true)).toBe(false);
+  });
+
+  it("a provider fill far above a REDUCED window tightens the landing to the structural minimum", async () => {
+    // 400k reported (e.g. the model behind a 1M label is served with a 128k window):
+    // the nominal 10% policy target is not reachable while that reported overhead is
+    // carried, so the target collapses to 0 (only the newest complete turn survives).
+    const summarize = vi.fn(async () => "Summary of past interactions\n---\n## Goal\ncarried");
+    const options = { compactor: { summarize } as unknown as Compactor, compaction: DEFAULT_COMPACTION };
+    const { store, registry, provider } = buildHarness(options);
+    const { handler } = resolveWith(provider);
+    await provider.createNew(); // s1
+    const rt = registry.get("s1")!;
+    rt.contextWindow = 128_000;
+    rt.outputTokens = 16_000; // usable = 112 000
+    rt.contextTokens = 400_000;
+    const turns: ChatMessage[] = [];
+    for (let i = 1; i <= 4; i++) {
+      turns.push({ role: "user", content: `ask ${i} ` + "a".repeat(400), timestamp: i * 2 - 1 });
+      turns.push({ role: "assistant", content: `answer ${i} ` + "b".repeat(400), timestamp: i * 2 });
+    }
+    rt.history.replace(turns);
+
+    await handler({ type: "compact" });
+
+    expect(summarize).toHaveBeenCalledTimes(1);
+    const conv = rt.history.all();
+    // Pair + ONLY the newest turn: the older turns were summarized, not kept by the
+    // nominal 10% budget (which would have had room for several tiny turns).
+    expect(conv).toHaveLength(4);
+    expect(conv[0].synthetic).toBe(true);
+    expect(conv[1].content).toContain("## Goal");
+    expect(conv[2]).toBe(turns[6]);
+    expect(conv[3]).toBe(turns[7]);
+    expect(rt.contextTokens).toBeGreaterThan(0);
+    expect(rt.contextTokens!).toBeLessThanOrEqual(112_000);
+    expect(store.saveSettings).toHaveBeenCalledWith("s1", { contextTokens: rt.contextTokens });
+  });
+
+  it("a summarizer that fails under a 400k-on-128k report leaves the window alone", async () => {
+    const summarize = vi.fn(async () => {
+      throw new Error("429 rate limited");
+    });
+    const options = { compactor: { summarize } as unknown as Compactor, compaction: DEFAULT_COMPACTION };
+    const { registry, provider } = buildHarness(options);
+    resolveWith(provider);
+    await provider.createNew(); // s1
+    const rt = registry.get("s1")!;
+    rt.contextWindow = 128_000;
+    rt.outputTokens = 16_000;
+    rt.contextTokens = 400_000;
+    const turns: ChatMessage[] = [];
+    for (let i = 1; i <= 10; i++) {
+      turns.push({ role: "user", content: `ask ${i} ` + "a".repeat(20_000), timestamp: i * 2 - 1 });
+      turns.push({ role: "assistant", content: `answer ${i} ` + "b".repeat(20_000), timestamp: i * 2 });
+    }
+    rt.history.replace(turns);
+
+    await expect(provider.maybeCompactDuringRun("s1")).resolves.toBeUndefined();
+
+    // There is no fallback that moves the boundary without a summary: the history still holds
+    // every turn, the reported fill is still over the window, and the send guard is what says
+    // so — the session does not pretend its context shrank.
+    expect(rt.history.all()).toHaveLength(20);
+    expect(rt.history.all().some((m) => m.synthetic === true)).toBe(false);
+    expect(rt.contextTokens).toBe(400_000);
+  });
+
+  it("a single message bigger than the whole new window is still refused (nothing can be cut)", async () => {
+    const summarize = vi.fn(async () => "Summary of past interactions\n---\n## Goal\ncarried");
+    const options = { compactor: { summarize } as unknown as Compactor, compaction: DEFAULT_COMPACTION };
+    const { registry, provider } = buildHarness(options);
+    resolveWith(provider);
+    await provider.createNew(); // s1
+    const rt = registry.get("s1")!;
+    rt.contextWindow = 128_000;
+    rt.outputTokens = 16_000;
+    rt.contextTokens = 400_000;
+    const only: ChatMessage[] = [{ role: "user", content: "x".repeat(2_000_000), timestamp: 1 }];
+    rt.history.replace(only);
+
+    await expect(provider.maybeCompactDuringRun("s1")).resolves.toBeUndefined();
+
+    expect(rt.history.all()).toEqual(only);
+    expect(rt.contextTokens).toBe(400_000);
   });
 
   it("a MID-RUN compaction rebuilds the transcript, like the manual one does", async () => {

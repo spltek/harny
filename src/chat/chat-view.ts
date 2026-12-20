@@ -34,6 +34,7 @@ import type { AttachmentPart } from "./attachment-types";
 import { WorkspaceActions } from "./workspace-actions";
 import { ModalStallGuard } from "./modal-stall-guard";
 import { workspaceGoneRunNote } from "./workspace-gone-notes";
+import { contextOverAlert, overContext, type ContextOverFacts } from "./context-over-notes";
 import { untrustedBuildNote } from "./workspace-trust";
 import type { PendingOpenAction, PendingOpens } from "./pending-open";
 import { debugLog, infoLog } from "../logger";
@@ -64,7 +65,6 @@ import {
   estimateContextTokens,
   estimateTokens,
   maxSummaryInputTokens,
-  newestWithin,
   planForTarget,
   serializeConversation,
   targetTokensFor,
@@ -233,6 +233,9 @@ export class ChatViewProvider implements WebviewViewProvider {
   private refreshSeq = 0;
   /** True while the shared "compact database" modal is open (avoid re-prompts). */
   private vacuumPromptOpen = false;
+  /** The session whose "no room for another message" dialog has already been shown: the memory
+   *  that turns the context guard into a rising edge instead of a per-push repetition. */
+  private contextOverAnnounced: string | undefined;
 
   /** Event-loop + webview-traffic probe (see telemetry.ts). It prints one line every
    * 30 s through the env-gated debug log, so it costs nothing with the flag off: the lag
@@ -440,6 +443,8 @@ export class ChatViewProvider implements WebviewViewProvider {
       activeRuntime: () => this.activeRuntime(),
       workspaceReady: () => this.workspaceReady(),
       currentFolder: () => this.options.currentFolder?.() ?? "",
+      contextFacts: () => this.contextOverFacts(),
+      contextAlert: (facts) => this.showContextOverAlert(facts),
       enginePort: (rt) => this.enginePort(rt),
       post: (message) => this.view?.webview.postMessage(message),
     });
@@ -1984,6 +1989,51 @@ export class ChatViewProvider implements WebviewViewProvider {
   }
 
   /**
+   * The context guard's FACTS for the session on screen: what it HOLDS (the provider's count,
+   * or the estimate until the first one lands) against what its context can READ — the same
+   * `usableContext(window, reserve)` the bar and the auto-compaction threshold use, so the
+   * refusal, the numbers in the dialog and the footer cannot disagree. `undefined` until a
+   * usage has been recorded: there is nothing to guard yet.
+   */
+  private contextOverFacts(rt: SessionRuntime | undefined = this.activeRuntime()): ContextOverFacts | undefined {
+    const used = rt?.contextTokens;
+    if (!rt || typeof used !== "number") return undefined;
+    const window = this.budgetWindow(rt);
+    const reserve = this.budgetReserve(rt);
+    return { used, window, reserve, usable: usableContext(window, reserve) };
+  }
+
+  /**
+   * Say in a dialog that there is no room for another message. The modal queue owns the ONE
+   * surface the user is looking at, and the answer is a plain OK: there is no button that could
+   * do the work for them (a compaction may well be refused at this size).
+   */
+  private showContextOverAlert(facts: ContextOverFacts): void {
+    void this.requestPanelModal({ kind: "alert", alertKind: "info", ...contextOverAlert(facts) });
+  }
+
+  /**
+   * Announce the blocked state when it APPEARS (the rising edge), once per session episode.
+   *
+   * The state does not come from a gesture — the window gets smaller (a model with less context,
+   * a lower slider) and the session that fitted a moment ago now overflows. Nothing the user did
+   * says so, so the host has to: the play key would otherwise look ready and refuse on click.
+   * Remembering the SESSION (not the numbers) keeps a long run from re-announcing it every time
+   * the usage lands; once the session fits again the memory is dropped, so a relapse speaks up.
+   */
+  private announceContextOver(): void {
+    const rt = this.activeRuntime();
+    const facts = this.contextOverFacts(rt);
+    if (!rt || !facts || !overContext(facts)) {
+      this.contextOverAnnounced = undefined;
+      return;
+    }
+    if (this.contextOverAnnounced === rt.sessionId) return;
+    this.contextOverAnnounced = rt.sessionId;
+    this.showContextOverAlert(facts);
+  }
+
+  /**
    * The output budget the NEXT request may actually use: the configured one,
    * capped by the room left after the input (`input + max_tokens ≤ window`) AND by
    * the reserve the bar already reserved for it. Never raised above the configured
@@ -2536,15 +2586,18 @@ export class ChatViewProvider implements WebviewViewProvider {
     const all = rt.history.all();
     const messages = all.slice(checkpointStart(all));
     const { plan, summaryBudgetTokens } = planForTarget(messages, targetTokens, maxOutput);
-    // What the summarizer can READ in one request: the rest is DEFERRED (kept in the
-    // transcript, unsummarized), and the preview has to say so instead of implying that a
-    // single pass will land on the target.
+    // What the summarizer can READ in one request. A span bigger than that is NOT summarized
+    // in part (see compactHistory): the preview has to say the compaction will be REFUSED,
+    // instead of implying that a single pass will land on the target.
     const ceiling = maxSummaryInputTokens(
       this.budgetWindow(rt),
       maxOutput,
       estimateTokens(carriedState(messages) ?? ""),
     );
-    const readable = plan.toSummarize.length > 0 ? newestWithin(plan.toSummarize, ceiling) : [];
+    const readable =
+      plan.toSummarize.length > 0 && estimateTokens(serializeConversation(plan.toSummarize)) <= ceiling
+        ? plan.toSummarize
+        : [];
     const fillTokens = estimateContextTokens(messages);
     this.view?.webview.postMessage({
       type: "compactionPreview",
@@ -2562,7 +2615,7 @@ export class ChatViewProvider implements WebviewViewProvider {
       keepCount: plan.kept.length,
       keepTokens: estimateTokens(serializeConversation(plan.kept)),
       summaryBudgetTokens,
-      deferredCount: plan.toSummarize.length - readable.length,
+      unreadableCount: plan.toSummarize.length - readable.length,
     });
   }
 
@@ -3299,6 +3352,9 @@ export class ChatViewProvider implements WebviewViewProvider {
       // Drop a STALE result: an older `buildConfig` can resolve after a newer one.
       if (seq !== this.configSeq) return;
       this.view?.webview.postMessage({ type: "config", config, configSeq: seq });
+      // Every way the guard can change — a smaller window, another model, a compaction, a usage
+      // that just landed — comes through here, so the rise is noticed in ONE place.
+      this.announceContextOver();
     } catch (e) {
       // `pushConfig` is fire-and-forget: never let a failure become an
       // unhandled rejection (the next push recovers the UI).

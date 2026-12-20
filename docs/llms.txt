@@ -78,11 +78,11 @@ information in plain text, for tools that read text more reliably than they read
 - Loop guard: detects reasoning loops, repeated tool calls and repeated answers, then injects a
   "Nudge" correction aimed at the loop instead of only stopping the run. Four presets, 13 knobs.
 - Context compaction on long sessions: cut at turn boundaries, keep the recent part verbatim, carry
-  the previous summary forward, and mask old tool output as one-line stubs. By default a compaction also
-  DROPS what leaves the window from the stored session — the file follows the window, not the age of the
-  conversation — and a per-session switch (`Keep the whole transcript`) restores the old order; the one part
-  kept above the summary either way is the leftover the summarizer could not fit, marked `pruned` so the
-  next compaction reads it as unsummarized text.
+  the previous summary forward, and mask old tool output as one-line stubs. A span that does not fit
+  what the model can read in ONE request is refused (no deferred leftover, no partial summary): use a
+  bigger model or context first. By default a compaction also DROPS what leaves the window from the
+  stored session — the file follows the window, not the age of the conversation — and a per-session
+  switch (`Keep the whole transcript`) restores the old order.
 - 14 built-in tools: Read, Write, StrReplace, Edit, Delete, Shell, Grep, Glob, Git, Skill,
   WebSearch, WebFetch, ReadLints, Delegate.
 - Images: a picture the agent Reads reaches a vision model as pixels — one user message per request,

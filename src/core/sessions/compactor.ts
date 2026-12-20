@@ -1,6 +1,6 @@
 import type { ChatMessage } from "../history/types";
 import { assetPaths } from "../history/asset-paths";
-import { checkpointStart, turnEnd, turnStart } from "../history/conversation-validity";
+import { turnEnd, turnStart } from "../history/conversation-validity";
 import type { HarnyConfig } from "../config/types";
 import type { LLMProviderFactory } from "../llm/types";
 import { pastedAssetPath } from "../tools/scratch";
@@ -46,7 +46,7 @@ export function clampCompactionThresholdPercent(v: number): number {
 
 /** Coerce a JSON message value to a number (NaN/undefined -> default 80). */
 export function toCompactionThresholdPercent(v: unknown): number {
-  return clampCompactionThresholdPercent(typeof v === "number" ? v : Number(v));
+  return clampCompactionThresholdPercent(Number(v));
 }
 
 interface CompactionPlan {
@@ -293,7 +293,7 @@ export function clampTargetPercent(value: number, thresholdPercent: number, floo
 export function toTargetPercent(value: unknown, thresholdPercent: number, floorPercent = PERCENT_UNIT): number {
   const t = Number.isFinite(thresholdPercent) ? Math.round(thresholdPercent) : DEFAULT_COMPACTION.thresholdPercent;
   if (value === undefined || value === null) return autoTargetPercent(t);
-  return clampTargetPercent(typeof value === "number" ? value : Number(value), thresholdPercent, floorPercent);
+  return clampTargetPercent(Number(value), thresholdPercent, floorPercent);
 }
 
 /** Tokens the rebuilt window may occupy: the checkpoint pair + the verbatim tail. */
@@ -301,6 +301,55 @@ export function targetTokensFor(usableTokens: number, targetPercent: number): nu
   const usable = Math.max(0, usableTokens);
   const pct = Number.isFinite(targetPercent) ? targetPercent : 0;
   return Math.max(0, Math.round((usable * pct) / 100));
+}
+
+/**
+ * Provider-reported context ABOVE what the text estimate accounts for: images, the system
+ * prompt/tool schemas, or tokenizer differences. A missing report (0) contributes nothing;
+ * a report BELOW the estimate is not negative overhead.
+ */
+export function contextOverheadTokens(reportedTokens: number, estimatedTokens: number): number {
+  if (!Number.isFinite(reportedTokens)) return 0;
+  const estimated = Number.isFinite(estimatedTokens) ? Math.max(0, estimatedTokens) : 0;
+  return Math.max(0, reportedTokens - estimated);
+}
+
+/**
+ * Project the provider-reported fill onto a candidate text estimate. Part of the count is
+ * proportional (images/tokenizer) and disappears with the summarized span; part may be
+ * fixed (system prompt/schemas). With no evidence to separate them, use the lower of the
+ * fixed-gap projection and the proportional one: never more pessimistic than either.
+ */
+export function projectReportedTokens(
+  candidateEstimate: number,
+  reportedTokens: number,
+  reportedAtEstimate: number,
+): number {
+  const candidate = Number.isFinite(candidateEstimate) ? Math.max(0, candidateEstimate) : 0;
+  if (!Number.isFinite(reportedTokens) || reportedTokens <= 0) return candidate;
+  const baseline = Number.isFinite(reportedAtEstimate) ? Math.max(0, reportedAtEstimate) : 0;
+  if (baseline <= 0) return reportedTokens + candidate;
+  const fixed = candidate + contextOverheadTokens(reportedTokens, baseline);
+  const proportional = Math.ceil((candidate * reportedTokens) / baseline);
+  return Math.min(fixed, proportional);
+}
+
+/**
+ * The landing budget after reserving the overhead the provider counts but the text estimate
+ * cannot see. It only TIGHTENS an otherwise valid policy target (the hard room left after the
+ * overhead), never raises it: target 0 and explicit lower choices stay untouched.
+ */
+export function fitTargetTokens(
+  targetTokens: number,
+  usableTokens: number,
+  reportedTokens: number,
+  estimatedTokens: number,
+): number {
+  const target = Number.isFinite(targetTokens) ? Math.max(0, targetTokens) : 0;
+  const usable = Number.isFinite(usableTokens) ? Math.max(0, usableTokens) : 0;
+  const overhead = contextOverheadTokens(reportedTokens, estimatedTokens);
+  const room = Math.max(0, usable - overhead);
+  return Math.min(target, room);
 }
 
 /** A plan plus the two budgets behind it, for the caller AND for the UI preview. */
@@ -330,7 +379,7 @@ export function planForTarget(messages: ChatMessage[], targetTokens: number, max
   const keepBudget = Math.max(0, target - summaryBudget);
   // ONE refinement pass. A smaller tail summarizes MORE, so the summary grows and the tail
   // shrinks again — but chasing that to a fixed point buys a rounding difference.
-  const plan = keepBudget === target ? first : planCompactionToBudget(messages, keepBudget);
+  const plan = planCompactionToBudget(messages, keepBudget);
   return { plan, keepBudgetTokens: keepBudget, summaryBudgetTokens: summaryBudget };
 }
 
@@ -351,7 +400,7 @@ export function planCompactionToBudget(messages: ChatMessage[], keepTokens: numb
   // budget (a dozen tool cycles under a single request) starts at the first real message,
   // so snapping back leaves only the synthetic pair above the cut — which is filtered out
   // below, leaving `toSummarize` EMPTY. Observed on a real session: every Compact answered
-  // "nothing to summarize" and fell back to a trim, forever.
+  // "nothing to summarize", forever.
   const summarize = (start: number): ChatMessage[] => visible.slice(0, start).filter((m) => !m.synthetic);
   let start = keepStart;
   let splitTurn = false;
@@ -363,35 +412,20 @@ export function planCompactionToBudget(messages: ChatMessage[], keepTokens: numb
     // summary card. So walk back to the nearest INPUT, not merely past the tool results.
     const worthACall = (cut: number): boolean =>
       estimateTokens(serializeConversation(summarize(cut))) >= SUMMARY_QUALITY_FLOOR;
-    const budgetCut = (): number => {
-      let safe = budgetedCut(visible, keepTokens);
-      // …and never leave a `tool` result on the kept side: its call would be above the cut,
-      // summarized away, i.e. an orphan the provider rejects outright.
-      while (safe > 0 && visible[safe]?.role === "tool") safe--;
-      return safe;
-    };
-    let safe = budgetedCut(visible, keepTokens);
-    while (safe > 0 && visible[safe]?.role !== "user") safe--;
     // The exception, and the only one: when NO input sits above the budget the window is a
     // single turn (a dozen tool cycles under one request — observed on a real session). There
     // is no whole turn to summarize, so the choice is a cut inside that turn or no compaction
-    // at all — and "nothing to summarize" every time is the bug this branch exists to fix
-    // (every Compact fell back to a trim, forever). Full turns win wherever a boundary exists.
-    if (!(safe > 0 && worthACall(safe))) {
-      // …but only when it is the turn that does not fit: if the whole window already fits the
-      // keep budget there is nothing to compact at all (the size the caller reacts to lives in
-      // `past`, which is not even sent), and cutting mid-turn would only rewrite the transcript
-      // — a session that just compacted lands here on its very next attempt.
-      safe = tokensBefore <= keepTokens ? 0 : budgetCut();
-    }
-    // …and only when there is a span WORTH a model call: one tiny message above the cut is
-    // not "something to summarize", and turning a no-op into a request would spend a
-    // summary to produce nothing. Below the floor the plan stays empty (the caller skips).
+    // at all — and "nothing to summarize" every time is the bug this branch exists to fix.
+    // Full turns win wherever a boundary exists.
+    const safe = safeBudgetedCut(visible, keepTokens);
+    // The raw budget walk is also the no-op when the whole window fits: it reaches 0. Only a
+    // span with something WORTH a model call is cut; one tiny message stays an empty plan
+    // (the caller skips), so a no-op never spends a summary to produce nothing.
+    // Said out loud: the card will sit INSIDE a turn, at a step boundary (never between a
+    // call and its results — `safeBudgetedCut` walked back over those). The caller logs it.
     if (worthACall(safe)) {
       start = safe;
-      // Said out loud: the card will sit INSIDE a turn, at a step boundary (never between a
-      // call and its results — `budgetCut` walked back over those). The caller logs it.
-      splitTurn = visible[safe]?.role !== "user";
+      splitTurn = visible[safe].role !== "user";
     }
   }
   const toSummarize = summarize(start);
@@ -408,8 +442,6 @@ export function planCompactionToBudget(messages: ChatMessage[], keepTokens: numb
  * moves to the middle instead: summarizing half still frees room, while returning
  * 0 would make the compaction a no-op the caller retries forever.
  *
- * The TRIM never inherits that rule: it returns early when the whole view already
- * fits, so a boundary that needs no moving cannot drift (see trimHistory).
  */
 export function recentStartFor(visible: ChatMessage[], budgetTokens: number): number {
   let start = budgetedCut(visible, budgetTokens);
@@ -442,17 +474,21 @@ function budgetedCut(visible: ChatMessage[], budgetTokens: number): number {
   return start;
 }
 
+/**
+ * The newest span within budget, moved back over any `tool` result at the cut: a raw cut
+ * before a result would leave its call above the boundary (summarized away), i.e. an orphan
+ * the provider rejects outright. The compaction's own mid-turn boundary: never between a call
+ * and its result.
+ */
+function safeBudgetedCut(visible: ChatMessage[], budgetTokens: number): number {
+  let safe = budgetedCut(visible, budgetTokens);
+  while (safe > 0 && visible[safe].role === "tool") safe--;
+  return safe;
+}
+
 export interface CompactedHistory {
   /** The rebuilt conversation: the synthetic summary pair + the kept tail. */
   history: ChatMessage[];
-  /** Older messages of the span that did NOT fit the request: not summarized, and the caller
-   *  puts them ABOVE the new checkpoint. Empty when the whole span fitted.
-   *
-   *  They are the one part of the transcript NO state document describes, which is why the
-   *  caller never simply discards them: a session that keeps its history stores them as they
-   *  are, and a session that prunes leaves a `pruned` checkpoint, which puts them BACK into the
-   *  next span for a second attempt. */
-  deferred: ChatMessage[];
   /** The span that was summarized (non-empty by contract). */
   summarized: ChatMessage[];
   /** What survived verbatim. */
@@ -469,48 +505,6 @@ export interface CompactedHistory {
    */
   splitTurn: boolean;
 }
-
-/**
- * The NEWEST WHOLE TURNS of a span that fit a token budget, walking BACKWARDS.
- *
- * The work closest to now is the work that matters, and the budget is a hard limit of the
- * request: when the span is bigger than what the model can read in one call, something has
- * to be left out. Leaving out the OLDEST is the choice that keeps the transcript
- * continuous — and nothing is destroyed, because the caller keeps what was left out.
- *
- * A TURN IS ATOMIC (`turnStart`, i.e. from a `user` message to the one before the next):
- * the cut never lands inside one. What this function returns is the span the summarizer
- * READS, and the rest becomes `deferred` — the part left OUTSIDE the summary (see
- * CompactedHistory.deferred for what the caller does with it). Cutting mid-turn would put
- * the summary's own boundary between an assistant
- * step and the results it fired: the span handed to the model would open on a `tool`
- * payload answering a call it cannot see, and `deferred` would end on a call whose results
- * went into the summary. Both sides must be readable on their own, so the unit here is the
- * turn, not the message. The compaction ITSELF is a turn as well (the synthetic prompt +
- * the state document: a question and its answer), which is why what follows it opens on an
- * input like any other turn does.
- *
- * Always returns at least the NEWEST turn, even when that turn alone is over budget: a
- * single oversized turn is the caller's problem (its request simply fails, and the trim
- * catches it), not a silent empty summary — and never a reason to halve it.
- */
-export function newestWithin(messages: ChatMessage[], maxTokens: number): ChatMessage[] {
-  const budget = Math.max(0, maxTokens);
-  let start = messages.length;
-  let acc = 0;
-  let end = messages.length; // exclusive end of the turn being measured
-  while (end > 0) {
-    const from = turnStart(messages, end - 1);
-    let turn = 0;
-    for (let k = from; k < end; k++) turn += estimateTokens(messages[k].content);
-    if (acc + turn > budget && start < messages.length) break;
-    acc += turn;
-    start = from;
-    end = from;
-  }
-  return messages.slice(start);
-}
-
 /**
  * ONE compaction: from the plan to the rebuilt conversation.
  *
@@ -533,8 +527,8 @@ export async function compactHistory(
      *  tail is whatever the summary does not take. */
     targetTokens: number;
     maxOutputTokens: number;
-    /** The largest span the summary request may READ (see maxSummaryInputTokens). When the
-     *  span is bigger, the most RECENT part that fits is summarized. */
+    /** The largest span the summary request may READ (see maxSummaryInputTokens). A bigger
+     *  span cannot be compacted AT ALL: the whole span must be covered by the summary. */
     maxInputTokens?: number;
     /** Called with the raw reply when it is NOT the document we asked for, so the caller
      *  can say WHY: an empty stream and a classification are different failures, and both
@@ -551,15 +545,14 @@ export async function compactHistory(
   // the summary has taken its share of the landing point (see planForTarget).
   const { plan, keepBudgetTokens } = planForTarget(messages, opts.targetTokens, opts.maxOutputTokens);
   if (plan.toSummarize.length === 0) return null;
-  // A span bigger than the request can read is NOT a reason to give up: the summarizer
-  // takes the most RECENT part that fits, and `deferred` stays in the transcript above the
-  // new checkpoint — preserved, out of the window, eligible for a later summary.
-  const toSummarize =
-    typeof opts.maxInputTokens === "number" ? newestWithin(plan.toSummarize, opts.maxInputTokens) : plan.toSummarize;
-  const deferred = plan.toSummarize.slice(0, plan.toSummarize.length - toSummarize.length);
+  const toSummarize = plan.toSummarize;
   // HOW MUCH the summary may take: a share of the span it REPLACES (a compression
   // ratio), capped by what the model is declared able to write.
   const spanTokensEstimate = estimateTokens(serializeConversation(toSummarize));
+  // A model can only compact what it can READ: the summary request has to fit in its own
+  // window (see maxSummaryInputTokens). A bigger span is NEVER summarized in part — nothing
+  // leaves the window unless a state document covers it — so this is a refusal, not a cut.
+  if (spanTokensEstimate > (opts.maxInputTokens ?? Number.POSITIVE_INFINITY)) return null;
   const summaryBudget = summaryBudgetTokens(spanTokensEstimate, opts.maxOutputTokens);
   // Tell the summarizer what the conversation still has in FULL, so it does not
   // re-state work the next turns can already see (paid twice otherwise)…
@@ -589,8 +582,8 @@ export async function compactHistory(
         maxReplyTokens: opts.maxOutputTokens,
       });
   // A reply that is not the document we asked for must NOT become the state document —
-  // see isUsableSummary. An unusable summary is a FAILED compaction (null), which sends
-  // the caller down the path that cannot fail: the trim.
+  // see isUsableSummary. An unusable summary is a FAILED compaction (null): the window
+  // does not move, and the caller says why.
   if (!isUsableSummary(summary)) {
     opts.onUnusableReply?.(summary);
     return null;
@@ -601,15 +594,11 @@ export async function compactHistory(
   const now = Date.now();
   return {
     history: [
-      // What did not fit stays ABOVE the new checkpoint: still in the transcript, outside
-      // the window — visible, not summarized, not lost.
-      ...deferred,
       { role: "user" as const, content: prompt, timestamp: now, synthetic: true },
       { role: "assistant" as const, content: response, timestamp: now + 1, synthetic: true },
       ...plan.kept,
     ],
     summarized: toSummarize,
-    deferred,
     kept: plan.kept,
     summaryTokens: estimateTokens(summary),
     keepBudgetTokens,
@@ -627,28 +616,6 @@ const SUMMARY_PROMPT_BLOCKS = 600;
 /** Keep a margin under the ceiling: the estimate is approximate, and a rejected
  * request is what this whole guard exists to avoid. */
 const SUMMARY_INPUT_MARGIN = 0.9;
-
-/** The fixed label a TRIM leaves where a summary would have been. Deliberately
- * NOT the compaction phrase, so a window moved without a summary is recognizable
- * in the transcript (and in the logs) as exactly that. */
-export const TRIM_LABEL = "Earlier interactions moved out of the context window";
-
-/** What a trim leaves as the state document when there was no summary to carry.
- * Short and factual: it is not a state document, and the next compaction must not
- * mistake it for one to "update". */
-export const TRIM_NOTE =
-  "The earlier part of this session is no longer in the model's context window: it did not fit the current model. " +
-  "It is still stored — the transcript shows it — and it can be searched.";
-
-/** What {@link trimHistory} produced. */
-export interface TrimResult {
-  /** The rebuilt history: the trimmed span stays, the boundary moves after it. */
-  history: ChatMessage[];
-  /** Index in `history` of the checkpoint pair that OPENS the new window. */
-  windowStart: number;
-  /** How many messages left the window (the re-created pair is not counted). */
-  moved: number;
-}
 
 const SUMMARY_PROMPT = `The transcript above is an OLD part of a coding session. Summarize it. The summary REPLACES that span, so it must stand alone — but it is also CONTEXT: every token you write is a token the session cannot spend on real work. Its only job is to let the next turns reconstruct what was decided and what comes next.
 
@@ -699,7 +666,8 @@ export function splitSummary(text: string): { prompt: string; response: string }
  * recover them.
  *
  * The prompt asks for Markdown headings, so a body with none is not the document. Being
- * strict is safe here because the CALLER has a fallback that cannot fail (the trim).
+ * strict is safe here because the caller treats an unusable reply as a FAILED compaction: the
+ * window does not move.
  */
 export function isUsableSummary(text: string): boolean {
   if (!text.trim()) return false;
@@ -740,74 +708,6 @@ export function carriedState(messages: ChatMessage[]): string | undefined {
   }
   return undefined;
 }
-
-/**
- * Move the context window FORWARD without summarizing anything.
- *
- * This is the fallback for the ONE case a compaction cannot serve: the span is
- * larger than the window of the model that would have to READ it (the summarizer
- * runs on the SESSION's model, see summarizerConfig). Asking a small model to read
- * a span built for a big one gets the summary request REJECTED — and on a window
- * that just shrank under a full session, that left the session unable to send
- * anything at all: the compaction failed, the request was refused for length, and
- * the retries failed the same way.
- *
- * A trim instead:
- *  · is DETERMINISTIC and free — no model call, so it cannot fail;
- *  · CARRIES the summary verbatim, so the state document stays inside the window
- *    (moving the boundary past it would drop continuity entirely);
- *  · keeps the trimmed messages IN the history, before the new boundary, where
- *    they stay readable and searchable — nothing is lost;
- *  · snaps to a whole turn group, so the window still opens on an input.
- *
- * It trades QUALITY for survival: the trimmed span is neither in the window nor
- * in the summary. That is why it is a fallback — the caller compacts whenever the
- * span fits — and never the ordinary path.
- *
- * Returns null when there is nothing to move: the window already fits, the
- * boundary would land on the checkpoint pair, or a single message is bigger than
- * the whole window — which no trim can fix.
- */
-export function trimHistory(all: ChatMessage[], opts: { budgetTokens: number; summary?: string }): TrimResult | null {
-  const activeStart = checkpointStart(all);
-  const visible = all.slice(activeStart).filter((m) => m.role !== "system" && !m.uiOnly);
-  if (visible.length <= 1) return null;
-
-  // Nothing to move when the whole view already FITS the budget. Checked here,
-  // explicitly, because `recentStartFor` forces progress when everything fits (it
-  // jumps to the middle — right for a compaction, wrong for a trim: `snapCutToGroup`
-  // would move the boundary forward on a session that needs nothing, drifting the
-  // prefix and invalidating the prompt cache for no gain).
-  if (estimateTokens(serializeConversation(visible)) <= Math.max(1, opts.budgetTokens)) return null;
-
-  const firstKept = visible[recentStartFor(visible, opts.budgetTokens)];
-  if (!firstKept) return null;
-  // Index in the FULL array: `visible` holds the very same message objects.
-  const at = all.indexOf(firstKept);
-  if (at < 0) return null;
-
-  // The boundary must fall PAST the existing checkpoint pair, and far enough to
-  // free something: landing inside it would HALVE it, and landing right after it
-  // would re-create the same pair and free nothing at all.
-  const hasPair = all[activeStart]?.synthetic === true;
-  if (hasPair ? at <= activeStart + 2 : at <= activeStart) return null;
-
-  const now = Date.now();
-  const pruned = all[activeStart]?.pruned === true;
-  const pair: ChatMessage[] = [
-    // A trim KEEPS everything above the new boundary, so a pruned checkpoint's promise ("what
-    // sits above me is unsummarized leftover") survives it: the mark travels to the pair that
-    // becomes the newest one, and the next compaction still reads that leftover.
-    { role: "user", content: TRIM_LABEL, timestamp: now, synthetic: true, ...(pruned ? { pruned: true } : {}) },
-    { role: "assistant", content: opts.summary?.trim() || TRIM_NOTE, timestamp: now + 1, synthetic: true },
-  ];
-  return {
-    history: [...all.slice(0, at), ...pair, ...all.slice(at)],
-    windowStart: at,
-    moved: at - activeStart - (hasPair ? 2 : 0),
-  };
-}
-
 /**
  * Everything a summary request spends BEFORE it reads a line of transcript: the prompt
  * itself plus the blocks glued to it.

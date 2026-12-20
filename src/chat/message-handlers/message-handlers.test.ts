@@ -127,18 +127,25 @@ describe("SessionSettingsMessageHandler", () => {
 });
 
 describe("RunControlMessageHandler", () => {
-  function setup(rt: SessionRuntime | undefined, ready = true) {
+  function setup(
+    rt: SessionRuntime | undefined,
+    ready = true,
+    facts: { used: number; window: number; reserve: number; usable: number } | undefined = undefined,
+  ) {
     const posts: unknown[] = [];
     const port = { send: true };
+    const alert = vi.fn();
     const deps = {
       pendingQueue: { cancel: vi.fn(), setMode: vi.fn() },
       activeRuntime: () => rt,
       workspaceReady: () => ready,
       currentFolder: () => "/gone",
+      contextFacts: () => facts,
+      contextAlert: alert,
       enginePort: () => port,
       post: (message: unknown) => posts.push(message),
     } as unknown as RunControlMessageDeps;
-    return { handler: new RunControlMessageHandler(deps), deps, posts, port };
+    return { handler: new RunControlMessageHandler(deps), deps, posts, port, alert };
   }
 
   it("denies a send without entering the engine when no workspace is usable", async () => {
@@ -165,6 +172,67 @@ describe("RunControlMessageHandler", () => {
     const { handler } = setup(rt);
     await handler.handle({ type: "abortSubAgent", toolCallId: "call1" });
     expect(order).toEqual(["mark", "abort"]);
+  });
+
+  it("refuses a send when the session holds more than its context can read", async () => {
+    // The state a smaller window leaves behind: 400k of transcript against 128k of usable
+    // context. No request can be accepted, so the engine must never be entered — and the
+    // refusal is TYPED, carrying the numbers, exactly like the dead-workspace one.
+    const rt = runtime();
+    const blocked = { used: 400_000, window: 144_000, reserve: 16_000, usable: 128_000 };
+    const { handler, posts } = setup(rt, true, blocked);
+    await handler.handle({ type: "send", text: "one more thing" });
+    expect(rt.engine.send).not.toHaveBeenCalled();
+    expect(posts[0]).toMatchObject({ type: "denied", action: "send" });
+    const reason = (posts[0] as { reason: string }).reason;
+    expect(reason).toContain("400k");
+    expect(reason).toContain("128k");
+  });
+
+  it("forwards the send when the fill sits exactly ON the usable ceiling", async () => {
+    // `used > usable`, not `>=`: the usable budget already has the reply reserve taken out,
+    // so at the ceiling the request still fits the window.
+    const rt = runtime();
+    const { handler, posts } = setup(rt, true, { used: 128_000, window: 144_000, reserve: 16_000, usable: 128_000 });
+    const intent = { type: "send", text: "still fits" };
+    await handler.handle(intent);
+    expect(rt.engine.send).toHaveBeenCalledWith(intent, { send: true });
+    expect(posts).toEqual([]);
+  });
+
+  it("guards nothing until a first usage has landed", async () => {
+    // `contextFacts` is undefined before any usage is recorded: there is nothing to compare.
+    const rt = runtime();
+    const { handler } = setup(rt, true, undefined);
+    const intent = { type: "send", text: "first" };
+    await handler.handle(intent);
+    expect(rt.engine.send).toHaveBeenCalledWith(intent, { send: true });
+  });
+
+  it("answers the play key with the dialog instead of a send", async () => {
+    const rt = runtime();
+    const blocked = { used: 400_000, window: 144_000, reserve: 16_000, usable: 128_000 };
+    const { handler, posts, alert } = setup(rt, true, blocked);
+    await handler.handle({ type: "contextBlocked" });
+    expect(alert).toHaveBeenCalledWith(blocked);
+    expect(rt.engine.send).not.toHaveBeenCalled();
+    // The dialog IS the answer: nothing is written into the transcript.
+    expect(posts).toEqual([]);
+  });
+
+  it("stays quiet on contextBlocked when the session fits again", async () => {
+    // The webview can be a paint behind; the host re-checks before it opens a dialog.
+    const rt = runtime();
+    const { handler, alert } = setup(rt, true, { used: 20_000, window: 144_000, reserve: 16_000, usable: 128_000 });
+    await handler.handle({ type: "contextBlocked" });
+    expect(alert).not.toHaveBeenCalled();
+  });
+
+  it("stays quiet on contextBlocked when no usage has landed", async () => {
+    const rt = runtime();
+    const { handler, alert } = setup(rt, true, undefined);
+    await handler.handle({ type: "contextBlocked" });
+    expect(alert).not.toHaveBeenCalled();
   });
 });
 

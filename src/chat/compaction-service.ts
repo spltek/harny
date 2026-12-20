@@ -11,19 +11,18 @@ import {
   clampTargetPercent,
   compactHistory,
   compactionSpanTokens,
-  estimateContextTokens,
   estimateTokens,
+  fitTargetTokens,
   maxSummaryInputTokens,
   minExplicitTargetPercent,
   planForTarget,
+  projectReportedTokens,
   realWindowTokens,
   serializeConversation,
   shouldCompact,
   targetTokensFor,
-  trimHistory,
   type CompactedHistory,
   type CompactionSettings,
-  type TrimResult,
 } from "../core/sessions/compactor";
 import { CompactionTally } from "../core/sessions/compaction-tally";
 import { infoLog } from "../logger";
@@ -181,40 +180,48 @@ export class CompactionService {
     if (!compactor) return false;
     // The context BEGINS at the newest checkpoint: what precedes it is the
     // session's readable past — it is simply no longer in the window (see checkpointStart).
-    // A compaction therefore rewrites only the ACTIVE span.
-    //
-    // The ONE exception is a checkpoint that PRUNED the past above it (see ChatMessage.pruned):
-    // what sits there is the leftover a summary request was too small to READ, text no state
-    // document covers, and it rejoins the span to get the second chance a summary promised it.
+    // A compaction therefore rewrites only the ACTIVE span: what precedes the checkpoint is
+    // never read by a summary again, whatever it holds.
     const all = rt.history.all();
     const activeStart = checkpointStart(all);
-    const spanStart = all[activeStart]?.pruned === true ? 0 : activeStart;
-    const messages = all.slice(spanStart);
+    const messages = all.slice(activeStart);
     const usable = usableContext(this.deps.sessionConfig.budgetWindow(rt), this.deps.sessionConfig.budgetReserve(rt));
+    // A provider may count more than the text estimate (images, prompt/tool overhead, a
+    // different tokenizer). A report over a 100k estimate can still be over the smaller
+    // window after compaction even though the text looks small. Use the reported ratio to
+    // project any candidate, rather than losing it or treating the full gap as permanent
+    // overhead (images in a summarized span are gone).
+    const activeEstimate = estimateTokens(serializeConversation(all.slice(activeStart)));
+    const reportedTokens = rt.contextTokens ?? 0;
     // Where the rebuilt window must LAND (session policy, see compactionSettings). This
     // replaces the old fixed recent budget: the verbatim tail is whatever the summary
-    // does not take, so no 20k/8k constant decides how much of the task survives.
-    const targetTokens = targetTokensFor(usable, this.targetPercentFor(rt));
-    // The summarizer runs on the SESSION's model, so a span larger than that model's
-    // window cannot be READ by it. That is no longer a reason to give up: the summary takes
-    // the most RECENT part that fits and the rest stays in the transcript above the new
-    // checkpoint (see compactHistory) — preserved, not summarized, not lost. Only a window
-    // that can read NOTHING at all falls back to the trim, which calls no model and
-    // therefore cannot fail.
+    // does not take, so no 20k/8k constant decides how much of the task survives. The fit
+    // helper only tightens it when the reported/estimate ratio predicts an overflow.
+    const targetTokens = fitTargetTokens(
+      targetTokensFor(usable, this.targetPercentFor(rt)),
+      usable,
+      reportedTokens,
+      activeEstimate,
+    );
+    // The summarizer runs on the SESSION's model, so it can only compact what that model can
+    // READ. A span bigger than the request's ceiling is NOT summarized in part: nothing leaves
+    // the window unless a state document covers it (see compactHistory).
     const span = this.summarySpan(messages, targetTokens, rt);
-    if (span.ceilingTokens <= 0) return this.trimWindow(rt, targetTokens, span);
+    if (span.ceilingTokens <= 0 || span.spanTokens > span.ceilingTokens) {
+      infoLog(
+        `compaction refused: the span is ${span.spanTokens} tokens and the model can read ${Math.max(0, span.ceilingTokens)} ` +
+          `(window ${this.deps.sessionConfig.budgetWindow(rt)}) — a bigger model/context is needed before compacting`,
+      );
+      return false;
+    }
     // THE compaction strategy lives in core/sessions and is shared with the sub-agents
     // (which compact their own ephemeral history the same way). What stays HERE is what
     // only the session has: persistence, the context counter and the UI.
     //
-    // The summary is the GOOD path; the trim is the one that CANNOT fail. So a summary
-    // that could not be made has to LAND on the trim instead of surfacing as an error:
-    // the window still has to move, and a session that dies because the summarizer's own
-    // request was too long is exactly what the trim exists to prevent. The ceiling above
-    // is our PREDICTION of that request's size — a prediction, so it can be wrong, and
-    // when it is wrong the answer must still not be an exception.
-    // The one exception is a Stop: the user cancelled, so degrading would be doing work
-    // they asked to cancel.
+    // A FAILED compaction leaves the window where it was. There is no fallback that moves the
+    // boundary without a summary: what leaves the window must be covered by a state document,
+    // so "it did not work" is the honest result and the context stays intact.
+    // The one exception is a Stop: the user cancelled, so the abort is re-thrown.
     let result: CompactedHistory | null = null;
     try {
       result = await compactHistory(messages, {
@@ -237,28 +244,27 @@ export class CompactionService {
       });
     } catch (err) {
       if (signal?.aborted) throw err;
-      infoLog(
-        `compaction failed (${err instanceof Error ? err.message : String(err)}) — ` +
-          `falling back to a trim, so the window still moves and nothing is lost`,
-      );
+      infoLog(`compaction failed (${err instanceof Error ? err.message : String(err)}) — the window did not move`);
     }
     if (!result) {
-      // `compactHistory` returns null for two reasons: there was nothing worth summarizing,
-      // or the model's reply was not the document (a safety classification, a refusal).
-      // Either way the window still has to move, and the trim is the path that cannot fail.
-      // The tally line the trim logs is the record that NO summary was written.
-      infoLog("no summary written (nothing to summarize, or the reply was not a summary) — trimming instead");
-      return this.trimWindow(rt, targetTokens, span);
+      // `compactHistory` returns null when the reply was not the document (a safety
+      // classification, a refusal, an empty stream) or when the span is bigger than the model
+      // can read. Either way nothing is written and the window does not move.
+      infoLog("no summary written — the window did not move (nothing leaves it uncovered)");
+      return false;
     }
-    // A deferral must never be silent: the caller has to be able to see that the state
-    // document covers the RECENT work and that older messages are still waiting.
-    if (result.deferred.length > 0) {
+    // A summary can overshoot the budget it was asked for. The compaction is still WRITTEN (the
+    // span is covered, which is what matters), but the session may be over its window again —
+    // which the send guard turns into a stated block instead of a lost request.
+    const projectedEstimate = estimateTokens(serializeConversation(result.history));
+    const projectedLanding = projectReportedTokens(projectedEstimate, reportedTokens, activeEstimate);
+    if (projectedLanding > usable) {
       infoLog(
-        `summary read the most recent ${result.summarized.length} message(s); ` +
-          `${result.deferred.length} older one(s) stay in the transcript, unsummarized — a later compaction can pick them up`,
+        `the summary landed at ~${projectedLanding} tokens against a usable window of ${usable} ` +
+          "(projected from the provider-reported fill) — the session stays over its window",
       );
     }
-    // …and neither must a card that lands INSIDE a turn. It happens only when the window is a
+    // A card that lands INSIDE a turn is never a mystery: it happens only when the window is a
     // single turn bigger than the keep budget: there is no boundary above it to use, and the
     // alternative was never compacting at all. It lands at a step boundary (after the results
     // of a completed step, before the next one), never between a call and its results.
@@ -291,15 +297,10 @@ export class CompactionService {
     // WHAT SURVIVES ABOVE the pair is the session's choice (`keepTranscript`):
     //  • AT MOST the window (the DEFAULT): a compaction is the point where a session's stored
     //    size stops growing with its AGE. Nothing above the checkpoint is ever sent to the model
-    //    again, and only `deferred` is not already described by the state document — so the past
-    //    and the span that was just summarized both go, and `deferred` stays (the pair then says
-    //    so: `pruned`, which is what lets the next compaction pick it up instead of deleting it).
+    //    again, and everything the summary described is in the state document — so the past and
+    //    the span that was just summarized both go.
     //  • EVERYTHING (keepTranscript): the old behaviour, and it stays in the order it was written
-    //    — [past][deferred][summarized][checkpoint][kept]. `deferred` is the OLDER part of the span
-    //    and `summarized` the NEWER one (the most recent chunk that fit the summary request), so
-    //    `summarized` must NOT come first: that would hoist a boundary chosen by a TOKEN budget —
-    //    possibly mid-turn, in the middle of a thinking block — above the session's own beginning,
-    //    and every later compaction copies the head verbatim, forever.
+    //    — [past][summarized][checkpoint][kept].
     // The summary is computed from a snapshot that is now as old as the summarizer call
     // (seconds). `send` parks a message behind the compaction (`SessionEngine.working`), so
     // the snapshot normally still IS the history — but the guarantee cannot live in the
@@ -311,21 +312,16 @@ export class CompactionService {
       return false;
     }
     const keepsHistory = rt.keepTranscript === true;
-    const checkpoint = result.history.slice(result.deferred.length);
+    const checkpoint = result.history;
     const newHistory = [
-      ...(keepsHistory ? all.slice(0, spanStart) : []),
-      ...result.deferred,
+      ...(keepsHistory ? all.slice(0, activeStart) : []),
       ...(keepsHistory ? result.summarized : []),
       ...checkpoint,
     ];
     // The checkpoint pair keeps its offset INSIDE the rebuilt window; whatever arrived during
-    // the summary follows it, in the order the user wrote it. Counted from the TAIL (what follows
-    // the pair is exactly the kept window), because in prune mode nothing but `deferred` precedes
-    // it and the old `newHistory.length - result.history.length` would point at `deferred`.
+    // the summary follows it, in the order the user wrote it. Counted from the TAIL: what
+    // follows the pair is exactly the kept window.
     const pairStart = newHistory.length - checkpoint.length;
-    // Said on the pair itself, so the next compaction knows what is above it is UNSUMMARIZED
-    // leftover and not a span it may delete.
-    if (!keepsHistory) newHistory[pairStart] = { ...newHistory[pairStart], pruned: true };
     if (grown.length > 0) {
       infoLog(`${grown.length} message(s) arrived during the summary: kept, appended after the rebuilt window`);
       newHistory.push(...grown);
@@ -343,8 +339,8 @@ export class CompactionService {
       estimateTokens(String(newHistory[pairStart]?.content ?? "")) +
       estimateTokens(String(newHistory[pairStart + 1]?.content ?? "")) +
       keptTokens;
-    rt.contextTokens = next;
-    this.deps.sessions.saveSettings(rt.sessionId, { contextTokens: next });
+    rt.contextTokens = projectReportedTokens(next, reportedTokens, activeEstimate);
+    this.deps.sessions.saveSettings(rt.sessionId, { contextTokens: rt.contextTokens });
     // The context was rebuilt: any previously reported cache hit is meaningless
     // for the new layout. Reset so the cache indicator hides until the next
     // real chat turn reports fresh usage (avoids stale ratios > 100%).
@@ -352,32 +348,6 @@ export class CompactionService {
     rt.cachedWriteTokens = 0;
     return true;
   }
-
-  private trimWindow(
-    rt: SessionRuntime,
-    targetTokens: number,
-    oversized: { spanTokens: number; ceilingTokens: number },
-  ): boolean {
-    const trim = this.trimInto(rt.history.all(), targetTokens);
-    if (!trim) return false;
-    rt.history.rebuild(trim.history);
-    infoLog(this.tally.recordTrim({ ...oversized, moved: trim.moved, budgetTokens: targetTokens }));
-    rt.contextTokens = estimateContextTokens(trim.history.slice(trim.windowStart));
-    this.deps.sessions.saveSettings(rt.sessionId, { contextTokens: rt.contextTokens });
-    // The prefix was rewritten: any reported cache hit is meaningless now.
-    rt.cachedTokens = 0;
-    rt.cachedWriteTokens = 0;
-    return true;
-  }
-
-  private trimInto(all: ChatMessage[], targetTokens: number): TrimResult | null {
-    const carried = carriedState(all);
-    return trimHistory(all, {
-      budgetTokens: targetTokens,
-      ...(carried ? { summary: carried } : {}),
-    });
-  }
-
   private summarySpan(
     messages: ChatMessage[],
     targetTokens: number,
@@ -403,19 +373,6 @@ export class CompactionService {
     if (!this.needsCompact(rt, history.conversation())) return false;
     return this.compactSubAgentHistory(history, sessionId, signal);
   }
-
-  private trimSubAgent(
-    history: ChatHistory,
-    targetTokens: number,
-    span: { spanTokens: number; ceilingTokens: number },
-  ): boolean {
-    const trim = this.trimInto(history.conversation(), targetTokens);
-    if (!trim) return false;
-    history.replace(trim.history);
-    infoLog(this.tally.recordTrim({ ...span, moved: trim.moved, budgetTokens: targetTokens, subAgent: true }));
-    return true;
-  }
-
   async compactSubAgentHistory(
     history: ChatHistory,
     sessionId: string,
@@ -431,11 +388,15 @@ export class CompactionService {
     const usable = usableContext(this.deps.sessionConfig.budgetWindow(rt), this.deps.sessionConfig.budgetReserve(rt));
     // Same landing point as the session it belongs to: a sub-agent inherits the policy.
     const targetTokens = targetTokensFor(usable, this.targetPercentFor(rt));
-    // A sub-agent shares the SESSION's model, so an oversized span cannot be read here
-    // either — but that is no longer a reason to give up: the summary takes the most
-    // recent part that fits, and the rest stays in its history above the new checkpoint.
+    // A sub-agent shares the SESSION's model, so it can only compact what that model can READ:
+    // an oversized span is refused, exactly as for the session (see compactHistory).
     const span = this.summarySpan(messages, targetTokens, rt);
-    if (span.ceilingTokens <= 0) return this.trimSubAgent(history, targetTokens, span);
+    if (span.ceilingTokens <= 0 || span.spanTokens > span.ceilingTokens) {
+      infoLog(
+        `sub-agent compaction refused: the span is ${span.spanTokens} tokens and the model can read ${Math.max(0, span.ceilingTokens)}`,
+      );
+      return false;
+    }
     let result: CompactedHistory | null = null;
     try {
       result = await compactHistory(messages, {
@@ -456,20 +417,13 @@ export class CompactionService {
     } catch (err) {
       if (signal?.aborted) throw err;
       infoLog(
-        `sub-agent compaction failed (${err instanceof Error ? err.message : String(err)}) — ` +
-          `falling back to a trim, so its window still moves`,
+        `sub-agent compaction failed (${err instanceof Error ? err.message : String(err)}) — its window did not move`,
       );
     }
-    // Same rule as the session: a summary that could not be made lands on the trim
-    // (which calls no model), never on an exception that stops the sub-agent.
-    if (!result) return this.trimSubAgent(history, targetTokens, span);
+    // Same rule as the session: a summary that could not be made leaves the window alone,
+    // never a partially covered history.
+    if (!result) return false;
     history.replace(result.history);
-    if (result.deferred.length > 0) {
-      infoLog(
-        `sub-agent summary read the most recent ${result.summarized.length} message(s); ` +
-          `${result.deferred.length} older one(s) stay in its history, unsummarized`,
-      );
-    }
     if (result.splitTurn) {
       infoLog(
         "the sub-agent window is ONE turn bigger than the target: the card lands inside it, after a completed step",

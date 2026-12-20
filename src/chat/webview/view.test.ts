@@ -11394,6 +11394,93 @@ describe("context metrics line", () => {
     expect(title).toContain("2.1M reserved for the response");
   });
 
+  it("play on a session bigger than its context asks the host WHY instead of sending", async () => {
+    // The state a smaller window leaves behind: 400k of transcript, 128k of usable context (a
+    // 1M window reduced to 144k, or a model switch). No request can be accepted, so the gesture
+    // must not pretend to send — it asks, and the host answers with the dialog (the numbers).
+    await loadView();
+    hostMessage({
+      type: "config",
+      config: {
+        provider: "openai",
+        model: "gpt-4o",
+        hasKey: true,
+        models: [],
+        providerModels: [],
+        contextWindow: 144000,
+        contextUsable: 128000,
+        contextTokens: 400000,
+      },
+    });
+    const input = document.getElementById("user-input") as HTMLTextAreaElement;
+    input.value = "one more thing";
+    const painted = document.querySelectorAll(".msg").length;
+    posted.length = 0;
+    (document.getElementById("send-btn") as HTMLButtonElement).click();
+    expect(posted).toContainEqual({ type: "contextBlocked" });
+    expect(posted.some((m: any) => m.type === "send")).toBe(false);
+    // Nothing was painted and the typed text was NOT eaten: being refused costs nothing. No
+    // optimistic user bubble joins the seeded transcript, and nothing was streamed in.
+    expect(document.querySelectorAll(".msg").length).toBe(painted);
+    expect(document.getElementById("messages")?.textContent ?? "").not.toContain("one more thing");
+    expect(document.querySelectorAll(".msg.assistant.streaming").length).toBe(0);
+    expect(input.value).toBe("one more thing");
+    // The footer says the same thing where the numbers are, and stays reachable.
+    const card = tipTextOf(document.getElementById("met-pct") as HTMLElement);
+    expect(card).toContain("400k");
+    expect(card).toContain("128k");
+  });
+
+  it("a session that fits exactly (fill == usable) still sends", async () => {
+    // The guard is `used > usable`, not `>=`: at the ceiling the request is still within the
+    // window (the usable budget already has the reply reserve taken out of it).
+    await loadView();
+    hostMessage({
+      type: "config",
+      config: {
+        provider: "openai",
+        model: "gpt-4o",
+        hasKey: true,
+        models: [],
+        providerModels: [],
+        contextWindow: 144000,
+        contextUsable: 128000,
+        contextTokens: 128000,
+      },
+    });
+    const input = document.getElementById("user-input") as HTMLTextAreaElement;
+    input.value = "still fits";
+    posted.length = 0;
+    (document.getElementById("send-btn") as HTMLButtonElement).click();
+    expect(posted.some((m: any) => m.type === "send")).toBe(true);
+    expect(posted.some((m: any) => m.type === "contextBlocked")).toBe(false);
+    // …and no card on the percentage: there is nothing to warn about.
+    expect(tipTextOf(document.getElementById("met-pct") as HTMLElement)).toBe("");
+  });
+
+  it("the guard lets go once the session fits again (compaction, a bigger window)", async () => {
+    await loadView();
+    const blocked = {
+      provider: "openai",
+      model: "gpt-4o",
+      hasKey: true,
+      models: [],
+      providerModels: [],
+      contextWindow: 144000,
+      contextUsable: 128000,
+      contextTokens: 400000,
+    };
+    hostMessage({ type: "config", config: blocked });
+    expect(tipTextOf(document.getElementById("met-pct") as HTMLElement).length).toBeGreaterThan(0);
+    hostMessage({ type: "config", config: { ...blocked, contextTokens: 20000 } });
+    expect(tipTextOf(document.getElementById("met-pct") as HTMLElement)).toBe("");
+    const input = document.getElementById("user-input") as HTMLTextAreaElement;
+    input.value = "back to work";
+    posted.length = 0;
+    (document.getElementById("send-btn") as HTMLButtonElement).click();
+    expect(posted.some((m: any) => m.type === "send")).toBe(true);
+  });
+
   it("gear opens the threshold form, prefills the current %, saves and posts", async () => {
     await loadView();
     hostMessage({
@@ -11689,15 +11776,16 @@ describe("context metrics line", () => {
       keepCount: 5,
       keepTokens: 20000,
       summaryBudgetTokens: 6000,
-      deferredCount: 2,
+      unreadableCount: 2,
     });
     const text = (document.getElementById("compact-preview") as HTMLPreElement).textContent ?? "";
     expect(text).toContain("now 90%");
     expect(text).toContain("12 message(s) → summary");
     expect(text).toContain("5 kept verbatim");
     expect(text).toContain("Lands at ~20k");
-    // A deferred span is NOT hidden: the reader learns that one pass cannot read it all.
-    expect(text).toContain("cannot be read in one request");
+    // A span bigger than the model can read is NOT hidden: the reader learns the compaction
+    // will be REFUSED until the model/context is bigger.
+    expect(text).toContain("exceed what this model can read in one request");
     // Both derived bounds are reported: the DEFAULT and the smallest explicit value.
     expect(text).toContain("Auto = 20%");
     expect(text).toContain("smallest explicit = 4%");
@@ -11721,7 +11809,7 @@ describe("context metrics line", () => {
       summarizeCount: 0,
       keepCount: 0,
       summaryBudgetTokens: 0,
-      deferredCount: 0,
+      unreadableCount: 0,
     });
     const text = (document.getElementById("compact-preview") as HTMLPreElement).textContent ?? "";
     expect(text).toContain("Nothing to compact yet");
@@ -11763,7 +11851,7 @@ describe("context metrics line", () => {
       keepCount: 4,
       keepTokens: 9000,
       summaryBudgetTokens: 8000,
-      deferredCount: 0,
+      unreadableCount: 0,
     });
 
     // Below the floor the SLIDER keeps the position you chose (nothing jumps under your finger),

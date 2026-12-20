@@ -493,7 +493,7 @@ ${VIEW_CSS}
       <pre id="compact-preview" class="cs-preview"></pre>
       <div class="cs-field">
         <label class="sampler-opt" data-tip="compact.keep"><input type="checkbox" class="harny-switch" id="compact-keep-transcript" role="switch" />Keep the whole transcript</label>
-        <p class="cs-hint">Off (the default): a compaction <b>drops</b> what is no longer in the window — nothing above the summary is ever sent to the model again, so a session's file follows its window instead of its age. On: those messages stay <b>stored</b>, readable and searchable, and the session keeps growing with every turn.</p>
+        <p class="cs-hint">Off (the default): a compaction <b>drops</b> what is no longer in the window — nothing above the summary is ever sent to the model again, so a session's file follows its window instead of its age. On: those messages stay <b>stored</b>, readable and searchable, but they are not sent to the model either — the request still starts at the summary — and the session keeps growing with every turn.</p>
       </div>
       <div class="cs-actions">
         <button id="compact-settings-cancel" class="secondary">Cancel</button>
