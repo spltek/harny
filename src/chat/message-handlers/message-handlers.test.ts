@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { ConfigurationMessageHandler, type ConfigurationMessageDeps } from "./configuration-messages";
 import { PanelLifecycleMessageHandler, type PanelLifecycleMessageDeps } from "./panel-lifecycle-messages";
@@ -264,11 +265,12 @@ describe("WorkspaceMessageHandler", () => {
 
   it("resolves a workspace-relative pasted path and returns refused raw text", async () => {
     const { handler, posts, attachments } = setup();
+    const resolved = join("/work", "src/a.ts");
     await handler.handle({ type: "attachPath", path: " src/a.ts ", gesture: "text" });
-    expect(attachments.fromPaths).toHaveBeenCalledWith(["/work/src/a.ts"]);
+    expect(attachments.fromPaths).toHaveBeenCalledWith([resolved]);
     expect(posts).toEqual([
       { type: "attachments", files: [] },
-      { type: "attachRefused", path: "/work/src/a.ts", reason: "missing", gesture: "text", text: " src/a.ts " },
+      { type: "attachRefused", path: resolved, reason: "missing", gesture: "text", text: " src/a.ts " },
     ]);
   });
 
