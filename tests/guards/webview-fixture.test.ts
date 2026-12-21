@@ -21,7 +21,7 @@ import { join } from "node:path";
 
 const ROOT = join(__dirname, "..", "..");
 const WEBVIEW = join(ROOT, "src/chat/webview");
-const TEST = join(ROOT, "src/chat/webview/view.test.ts");
+const TEST = join(ROOT, "tests/helpers/view-harness.test-utils.ts");
 
 /** Ids a string yields after a `needle` that opens the quote, e.g. `getElementById("x")`. */
 function idsAfter(source: string, needle: string): string[] {
@@ -37,7 +37,7 @@ function fixtureMarkup(): string {
   const source = readFileSync(TEST, "utf-8");
   const opener = "document.body.innerHTML = `";
   const start = source.indexOf(opener);
-  expect(start, "the fixture's `document.body.innerHTML` assignment is gone from view.test.ts").toBeGreaterThan(-1);
+  expect(start, "the fixture's `document.body.innerHTML` assignment is gone from the harness").toBeGreaterThan(-1);
   const body = source.slice(start + opener.length);
   const end = body.indexOf("`;");
   expect(end).toBeGreaterThan(0);
@@ -60,6 +60,6 @@ describe("the hand-written DOM fixture", () => {
 
     const present = new Set(idsAfter(markup, 'id="'));
     const missing = [...resolved].filter((id) => !present.has(id)).sort();
-    expect(missing, "resolved by a webview module but absent from the fixture in view.test.ts").toEqual([]);
+    expect(missing, "resolved by a webview module but absent from the fixture").toEqual([]);
   });
 });
