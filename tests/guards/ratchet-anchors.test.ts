@@ -52,11 +52,6 @@ const ANCHORS: Record<string, string[]> = {
     "function releaseActive(): void {",
     "if (activeId) workingIds.delete(activeId);",
     "else if (msg.active === false) releaseActive();",
-    // the tool-output language hint — what decides whether an output is coloured at all
-    "function langHintOf(el: HTMLElement, text: string): string | undefined {",
-    'return looksLikeJson(text) ? "json" : undefined;',
-    "function looksLikeJson(text: string): boolean {",
-    "JSON.parse(text);",
     // the COPY key — the pill's left half: what it copies, what it answers, and how long for
     "const COPIED_MS = 1200;",
     "function copyKey(text: string): HTMLButtonElement {",
@@ -74,6 +69,16 @@ const ANCHORS: Record<string, string[]> = {
     "showModeLock(modeLock.lock(snap));",
     "function showModeLock(locked: boolean): void {",
     'controls.mode.classList.toggle("is-locked", locked);',
+  ],
+  // THE TOOL BUBBLE'S OUTPUT, lifted out of view.ts whole: the language hint that decides whether an
+  // output is coloured at all, the proof that replaces the guess, and the trailer that must not be
+  // tokenized. The module names its ledger dependency, which is why the anchors spell it that way.
+  "src/chat/webview/tool-output.ts": [
+    "function langHintOf(el: HTMLElement, text: string): string | undefined {",
+    'return looksLikeJson(text) ? "json" : undefined;',
+    "function looksLikeJson(text: string): boolean {",
+    "JSON.parse(text);",
+    "const TRUNCATED_TRAILER = /\\n\\n\\[Truncated: lines \\d+-\\d+ of \\d+\\]$/;",
   ],
   // THE TWO BEHAVIOUR PILLS, lifted out of view.ts whole: the choice on screen, the policy the run
   // in flight enforces, and the gap between them. What is measured here is that ONE predicate —

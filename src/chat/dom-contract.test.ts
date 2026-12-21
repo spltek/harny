@@ -51,6 +51,7 @@ const MODULES = [
   "slash-menu.ts",
   "steer.ts",
   "locks.ts",
+  "tool-output.ts",
 ];
 const HTML = src("./view-html.ts");
 /**

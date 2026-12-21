@@ -64,13 +64,13 @@ describe("the token scope (engine ↔ stylesheet)", () => {
 
   it("tokenizes through ONE door: no module calls Prism.highlight on its own", () => {
     // `highlight.ts` is the budget, the "unknown language stays plain" rule and the text-identity
-    // promise. `view.ts` is the one exception, and only for the DIFF (which tokenizes line by line,
-    // with the +/- prefix kept out of the tokenizer — see `populateToolDiff`).
+    // promise. `tool-output.ts` is the one exception, and only for the DIFF (which tokenizes line by
+    // line, with the +/- prefix kept out of the tokenizer — see `populateToolDiff`).
     const callers = sources
       .filter((path) => readFileSync(path, "utf8").includes("Prism.highlight"))
       .map((path) => path.slice(root.length + 1).replace(/\\/g, "/"))
       .sort();
-    expect(callers).toEqual(["src/chat/webview/highlight.ts", "src/chat/webview/view.ts"]);
+    expect(callers).toEqual(["src/chat/webview/highlight.ts", "src/chat/webview/tool-output.ts"]);
   });
 
   it("the tool Input is JSON in every tool, so its language is never guessed", () => {
