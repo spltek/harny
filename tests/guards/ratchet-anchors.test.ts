@@ -145,6 +145,16 @@ const ANCHORS: Record<string, string[]> = {
     "if (isTextLikeFile(file.type, file.name)) return true;",
     "for (let i = 0; i < head.length; i++) if (head[i] === 0) return false;",
   ],
+  "src/chat/webview/model-controls.ts": [
+    // the request-envelope widgets, lifted out of view.ts: what is still measured here is the drag
+    // itself — one message per frame while the thumb moves, one at once when it lands
+    "const sendContextThrottled = rafThrottle(() => sendContextWindow(Number(ctxRange.value)));",
+    'ctxRange.addEventListener("input", () => {',
+    "ctxField.render(Number(ctxRange.value));",
+    'ctxRange.addEventListener("change", () => sendContextWindow(Number(ctxRange.value)));',
+    "outField.render(Number(outRange.value));",
+    'outRange.addEventListener("change", () => sendOutputTokens(Number(outRange.value)));',
+  ],
   "src/chat/webview/attachments.ts": [
     "let attachNoticeTimer: number | undefined;",
     "function uniqueClipboardImageName(): string {",

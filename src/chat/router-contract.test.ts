@@ -49,6 +49,7 @@ const WEBVIEW_MODULES = [
   "./webview/compaction-policy.ts",
   "./webview/guardrails.ts",
   "./webview/attachments.ts",
+  "./webview/model-controls.ts",
 ];
 
 /** Every `type: "X"` inside an object passed to a posting call (`postMessage(...)`/`post(...)`). */
