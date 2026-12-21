@@ -65,7 +65,9 @@ export interface ConversationFault {
 export interface PairingMessage {
   role: "system" | "user" | "assistant" | "tool";
   content?: string;
-  toolCalls?: { id?: string }[];
+  /** Only the id is READ here; `name` is part of the shape every producer carries (it is
+   *  what a test writes to say which tool the call was), so it is declared and not forbidden. */
+  toolCalls?: { id?: string; name?: string }[];
   toolCallId?: string;
   images?: string[];
   uiOnly?: boolean;

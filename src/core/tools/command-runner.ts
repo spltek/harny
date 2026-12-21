@@ -27,7 +27,7 @@ export interface CommandResult {
   stderrRaw?: Buffer;
 }
 
-interface CommandRunOptions {
+export interface CommandRunOptions {
   cwd: string;
   timeoutMs: number;
   maxBuffer?: number;
