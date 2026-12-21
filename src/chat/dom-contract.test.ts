@@ -36,6 +36,7 @@ const MODULES = [
   "sessions-manager.ts",
   "modals.ts",
   "compaction-policy.ts",
+  "guardrails.ts",
   "fold.ts",
   "switch.ts",
   "tips.ts",
