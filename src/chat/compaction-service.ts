@@ -256,7 +256,7 @@ export class CompactionService {
     }
     // A summary can overshoot the budget it was asked for. The compaction is still WRITTEN (the
     // span is covered, which is what matters), but the session may be over its window again —
-    // which the send guard turns into a stated block instead of a lost request.
+    // which the pre-turn check turns into a stated denial instead of a lost request.
     const projectedEstimate = estimateWindowTokens(result.history);
     const projectedLanding = projectReportedTokens(projectedEstimate, reportedTokens, activeEstimate);
     if (projectedLanding > usable) {

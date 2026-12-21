@@ -211,8 +211,8 @@ export class ChatViewProvider implements WebviewViewProvider {
    */
   private static readonly HOST_FAILURE_TTL = 15_000;
   /** Counts what compaction DID, and says so on the line each event already logs.
-   *  A log answers "what happened here"; only a ratio answers "is the trim a rare
-   *  rescue or the normal path" — which is a question about the tuning. */
+   *  A log answers "what happened here"; only a ratio answers "is a span sitting at the
+   *  ceiling again and again" — which is a question about the tuning. */
   private readonly tally = new CompactionTally();
   private readonly compactionService: CompactionService;
   private readonly configurationMessages: ConfigurationMessageHandler;
@@ -1856,7 +1856,7 @@ export class ChatViewProvider implements WebviewViewProvider {
     }
     // Stop has to reach a compaction too. Since `working` includes it, the panel shows the
     // Stop button while a summary runs, and that button must do what it says: `abort` cancels
-    // the summarizer's request through this controller (the trim/save paths are synchronous,
+    // the summarizer's request through this controller (the rewrite/save paths are synchronous,
     // so an abort can never land mid-write).
     const own = new AbortController();
     if (signal) {
@@ -1869,8 +1869,8 @@ export class ChatViewProvider implements WebviewViewProvider {
       compacted = await this.compactionService.performCompaction(rt, own.signal);
     } catch (e: unknown) {
       // A Stop is not a failure to report — the session is simply not compacted. Anything
-      // else is logged: `performCompaction` already degrades to the trim on its own errors,
-      // so reaching here means the WRITE failed (busy store, no disk), which the user must
+      // else is logged: `performCompaction` reports its own failures and leaves the window
+      // where it was, so reaching here means the WRITE failed (busy store, no disk), which the user must
       // not see as a silent "compacted" bubble.
       if (!own.signal.aborted) {
         infoLog("compaction failed; nothing was rewritten:", e instanceof Error ? e.message : String(e));
