@@ -16,6 +16,8 @@ import { highlightToHtml } from "./highlight";
 // The request-envelope widgets (sliders, sampling steppers, footer metrics): the model decides
 // their caps and the module owns the values, the panel owns where they sit and when they lock.
 import { createModelControls, fmtTokens } from "./model-controls";
+// Focus: the per-session mode that follows a run, opening each new section as it is born.
+import { createFocus } from "./focus";
 // Icon/glyph artwork is FILES under media/icons/, never markup in here (see
 // src/chat/icons.ts): this module only names the icon and its size.
 import { icon, toolIcon } from "../icons";
@@ -1996,7 +1998,7 @@ function addThinkingBlock(
     // working in it. History replays through `pulse: false` and must stay folded — a re-render is
     // not the agent working anywhere, and a `refresh` (compaction, panel reload, tab switch)
     // would otherwise re-open half the transcript.
-    focusOn(block);
+    focus.on(block);
   }
   return block;
 }
@@ -2187,62 +2189,9 @@ function collapseAllSections(): number {
   return collapsed;
 }
 
-// ── Focus ────────────────────────────────────────────────────
-/**
- * FOCUS: reading a run as it happens, without a click per step.
- *
- * Sections are born folded, so following a run by hand is one click per thought and one per tool
- * — the work this mode removes. Armed, every NEW section presents itself OPEN and stays open: the
- * transcript of a run is the run, read top to bottom.
- *
- * It never closes anything, and that is the whole of the mode: no section is taken away from under
- * the reader, the geometry only grows (at the bottom, where the Follow lives), and a fold the
- * reader closes by hand needs no mark and no exception — a mode that does not close has nothing to
- * overrule. "Collapse all" is the reader's one word for the opposite, and it re-asserts the bottom
- * afterwards (see `collapseAllSections`).
- *
- * Not its business: sub-agent bubbles (their log is opened by hand, on purpose — `focusTargetOf`
- * names them out) and history replayed with `pulse: false`, where a re-render is not the agent
- * working anywhere.
- */
-
-/** The fold Focus may open for `el`, or null when Focus has no business there. */
-function focusTargetOf(el: HTMLElement | null): HTMLElement | null {
-  if (!el) return null;
-  // Sub-agent bubbles wear `.msg.tool` too (a `Delegate` call IS a tool call): their body is the
-  // reader's to open, so they are named out BEFORE the selector can pick them up.
-  if (el.classList.contains("subagent")) return null;
-  if (!el.matches(".thinking-block, .msg.tool")) return null;
-  return el.querySelector<HTMLElement>(".thinking-body, .tool-details");
-}
-
-/** Armed or not for the session ON SCREEN. A MODE, so the pill is never `disabled`: `aria-pressed`
- *  carries the state, and the state belongs to a SESSION (see `armedIn`). */
-let focusMode = false;
-
-/**
- * Where each session's arming is kept: one flag per session id, in the webview state.
- *
- * PER SESSION, not per panel. The mode is about the run you were reading, so a NEW session starts
- * with Focus OFF — its transcript is born folded, like any other — and going back to a session you
- * armed restores it, mid-stream included. What it is NOT is part of the session: nothing of this
- * ever reaches the store, so reopening that session tomorrow starts it folded, exactly like one you
- * never armed. That is the line between a reading convenience and a property of the conversation,
- * and it is why this is not `saveSettings` the way Parallel is.
- */
-const FOCUS_STATE_KEY = "focusModeBySession";
-
-/** The whole map, as the last write left it (an unreadable one reads as empty — never as "armed"). */
-function focusStates(): Record<string, boolean> {
-  const raw = (vscode.getState() as Record<string, unknown> | undefined)?.[FOCUS_STATE_KEY];
-  return raw && typeof raw === "object" ? (raw as Record<string, boolean>) : {};
-}
-
-/** Was the session `id` left armed? The key follows the drafts' convention (`draftKey`): the panel
- *  with no session on screen is one more bucket, and it inherits nothing from the one you left. */
-function armedIn(id: string | undefined): boolean {
-  return focusStates()[draftKey(id)] === true;
-}
+// ── Focus: the mode lives in `focus.ts` ─────────────────────────
+// What the panel keeps is the fold itself (below) and the things the mode may read; the mode — what
+// "armed" means, per session, and which section that opens — is `createFocus`.
 
 /** Fold `body` exactly as its own header would: body class, arrow and announced state together.
  *  Closing also RELEASES a selection inside it: the text is about to be `display: none`, so it
@@ -2255,87 +2204,17 @@ function setBodyFold(body: Element, open: boolean): void {
   setFold(body.previousElementSibling, open);
 }
 
-/** "The agent works HERE now": open the section, and leave it open. */
-function focusOn(el: HTMLElement | null): void {
-  if (!focusMode) return;
-  const body = focusTargetOf(el);
-  if (!body || !body.classList.contains("collapsed")) return;
-  setBodyFold(body, true);
-  // Once per activation, not per fold: the pills' state is a query over every section.
-  updateTranscriptActions();
-}
-
-/** The tool bubble still running, if any — the section Focus opens when it is armed mid-run. */
-function liveToolEl(): HTMLElement | null {
-  // Only the ones still pending: a call whose result already arrived is not where the agent is,
-  // so arming Focus then opens nothing instead of the last card of the previous step.
-  const live = Array.from(pendingToolCalls.values()).filter(
-    (el) => el.isConnected && el.classList.contains("tool-call-pending"),
-  );
-  return live.length > 0 ? live[live.length - 1] : null;
-}
-
-/**
- * Arm or disarm the mode for the session on screen. Turning it OFF closes nothing: what it opened is
- * the transcript of a run the reader is still reading, and the next section is born folded — which
- * IS the mode.
- */
-function setFocusMode(on: boolean): void {
-  const changed = focusMode !== on;
-  focusMode = on;
-  focusModeBtn.setAttribute("aria-pressed", String(on));
-  if (changed) {
-    // A preference OF THIS SESSION, kept in the webview state: it survives a reload of the panel (a
-    // run you were following comes back armed) and goes with the tab when it is closed (see
-    // `pruneFocusStates`). Never written into the session itself.
-    const prev = vscode.getState() as Record<string, unknown> | undefined;
-    vscode.setState({ ...(prev ?? {}), [FOCUS_STATE_KEY]: { ...focusStates(), [draftKey(activeId)]: on } });
-  }
-  // Arming mid-run opens the section the agent is in right now, instead of waiting for the next
-  // step: reasoning first (it is the live phase), otherwise the tool that is still running.
-  if (on) focusOn(currentThinkingBlock ?? liveToolEl());
-}
-
-/**
- * Put the pill — and the mode — where session `id` left them.
- *
- * Split from `setFocusMode` on purpose: a TAB SWITCH may not run that function's side effects.
- * Arming opens what is live, and at this point the transcript of the session being entered is not
- * drawn yet. The switch replays it right after (`restoreLiveStream`), and THAT replay re-opens the
- * live tool on its own by asking `focusMode` — so the one ordering serves both.
- */
-function applyFocusFor(id: string | undefined): void {
-  const armed = armedIn(id);
-  focusMode = armed;
-  focusModeBtn.setAttribute("aria-pressed", String(armed));
-}
-
-/** A closed tab takes its arming with it: the map must not outlive the sessions it describes. The
- *  session on screen is kept even when a switch does not re-send the open list (see the caller). */
-function pruneFocusStates(openIds: string[]): void {
-  const states = focusStates();
-  const keys = Object.keys(states);
-  const kept = keys.filter((key) => !key || key === draftKey(activeId) || openIds.includes(key));
-  if (kept.length === keys.length) return;
-  const prev = vscode.getState() as Record<string, unknown> | undefined;
-  const next: Record<string, boolean> = {};
-  for (const key of kept) next[key] = states[key] === true;
-  vscode.setState({ ...(prev ?? {}), [FOCUS_STATE_KEY]: next });
-}
-
-/**
- * A panel from the version that kept ONE switch for the whole window (`state.focusMode: boolean`)
- * brings that switch along: it seeds the session it was left in — the one on screen now — and no
- * other, which is what keeps the upgrade from arming every session at once. The old key is dropped
- * in the same write: left behind, it would seed the NEXT panel too (another workspace, a new window).
- */
-function seedLegacyFocus(id: string | undefined): void {
-  const state = vscode.getState() as Record<string, unknown> | undefined;
-  if (!state || state[FOCUS_STATE_KEY] !== undefined || state.focusMode !== true) return;
-  const rest = { ...state };
-  delete rest.focusMode;
-  vscode.setState({ ...rest, [FOCUS_STATE_KEY]: { [draftKey(id)]: true } });
-}
+const focus = createFocus({
+  getState: () => vscode.getState() as Record<string, unknown> | undefined,
+  setState: (state) => vscode.setState(state),
+  draftKey,
+  activeId: () => activeId,
+  pendingTools: () => pendingToolCalls.values(),
+  currentThinking: () => currentThinkingBlock,
+  fold: setBodyFold,
+  pill: focusModeBtn,
+  onFold: updateTranscriptActions,
+});
 
 /** Update a sub-agent bubble's status chip. */
 function setSubAgentStatus(el: HTMLElement, status: "queued" | "running" | "done" | "failed" | "aborted"): void {
@@ -4049,11 +3928,11 @@ collapseAllBtn.addEventListener("click", (e) => {
   updateTranscriptActions();
 });
 // "Focus": a MODE, not an action — it arms and stays armed, so the whole strip must not toggle
-// the control stack here either. The mode itself (what it opens, what it lets go of) is in the
-// Focus block above; this only flips the flag and repaints the pill.
+// the control stack here either. The mode itself (what it opens, what it lets go of) is in
+// `focus.ts`; this only flips the flag and repaints the pill.
 focusModeBtn.addEventListener("click", (e) => {
   e.stopPropagation();
-  setFocusMode(!focusMode);
+  focus.set(!focus.armed());
 });
 // The "Follow" pill IS the switch, in BOTH directions — the only thing a reader can use to take the
 // Follow back, and the only thing that gives it up. Turning it ON also takes the end, so "on" can
@@ -4983,7 +4862,7 @@ window.addEventListener("message", (e) => {
         phaseLockPulse(currentThinkingBlock);
         // Reasoning resumed in the block that settled a moment ago ("Thought during this
         // answer"): it is the live section again, so Focus re-opens what it had folded.
-        focusOn(currentThinkingBlock);
+        focus.on(currentThinkingBlock);
         currentThinkingText += pendingThinking;
         pendingThinking = "";
       } else if (!currentThinkingBlock) {
@@ -5045,7 +4924,7 @@ window.addEventListener("message", (e) => {
       // Focus: this bubble is where the agent works now, so it opens and the previous one folds
       // (one step late, so a tool's output is still readable when it lands). No name test here:
       // a sub-agent bubble is excluded inside `focusTargetOf`, in one place instead of two.
-      focusOn(toolEl);
+      focus.on(toolEl);
       setWorkingPhase(msg.name);
       clearThinkingBlock();
       clearStreamingBubble();
@@ -5888,12 +5767,12 @@ function renderViewState(state: {
   for (const key of [...transcriptSize.keys()]) {
     if (key && !openIds.includes(key)) transcriptSize.delete(key);
   }
-  // Focus is per session too: a closed tab's arming goes with it (see `pruneFocusStates`)…
-  pruneFocusStates(openIds);
+  // Focus is per session too: a closed tab's arming goes with it (see `focus.prune`)…
+  focus.prune(openIds);
   // …and the mode on screen is THIS session's, applied before anything is drawn: a switch back to
   // a working session re-opens the section it is inside in `restoreLiveStream` right after, and
-  // that replay asks `focusMode` — so the value must already be the new session's.
-  applyFocusFor(activeId);
+  // that replay asks `focus.armed()` — so the value must already be the new session's.
+  focus.applyFor(activeId);
   // The HOME state is decided per RENDER: the same list selects sessions with a root and
   // chooses a WORKSPACE without one (see renderHomeRow).
   workspaceFolderCount = state.config?.workspaceFolderCount ?? workspaceFolderCount;
@@ -6089,7 +5968,7 @@ function replayLiveTurn(lt: SessionLiveProjection | undefined): void {
   // A rebuild is not an ACTIVATION, so nothing opens on its own here — but a run that CONTINUES
   // must not be left with nothing on screen: Focus re-opens the tool it is still inside. Only
   // that one: the calls already done are the transcript's business, not the mode's.
-  if (focusMode) focusOn(liveToolEl());
+  focus.onLive();
 }
 
 // ── Initial render ──
@@ -6117,8 +5996,8 @@ ctlToggle.setAttribute("aria-expanded", String(!collapsedDefault));
 // stack above, and BEFORE the first transcript render — so the first live section of a run that
 // resumes with the panel reopening (a reload mid-stream) opens exactly as it would have without
 // the reload.
-seedLegacyFocus(activeId);
-applyFocusFor(activeId);
+focus.seedLegacy(activeId);
+focus.applyFor(activeId);
 // The HOST is authoritative for mode + Parallel: the panel reflects
 // `init.config` and must NOT reset them to defaults on load. A webview can also be
 // recreated under us (a window reload, an extension update — the view is registered

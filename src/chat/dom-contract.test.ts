@@ -39,6 +39,7 @@ const MODULES = [
   "guardrails.ts",
   "attachments.ts",
   "model-controls.ts",
+  "focus.ts",
   "fold.ts",
   "switch.ts",
   "tips.ts",
