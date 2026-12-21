@@ -9,6 +9,7 @@ import {
   compactionPolicyFromConfig,
 } from "./compaction-state";
 import { createModelController } from "./model-controller";
+import { createDbVacuum, type DbVacuumResult, type VacuumStats } from "./db-vacuum";
 import { createProvidersController } from "./providers-controller";
 import { MAX_ATTACHMENT_CHARS, MAX_IMAGE_BYTES } from "../attachment-limits";
 import { renderMarkdown } from "./markdown";
@@ -4994,19 +4995,8 @@ const sessionsModal = document.getElementById("sessions-modal") as HTMLDivElemen
 const sessionsManagerList = document.getElementById("sessions-manager-list") as HTMLDivElement;
 const sessionsCloseBtn = document.getElementById("sessions-close") as HTMLButtonElement;
 const sessionsSearchInput = document.getElementById("sessions-search") as HTMLInputElement;
-// DB compaction (VACUUM): the All-sessions footer controls + the shared modal.
-const smVacuumThreshold = document.getElementById("sm-vacuum-threshold") as HTMLInputElement;
-const smVacuumMin = document.getElementById("sm-vacuum-min") as HTMLInputElement;
-const smVacuumThresholdVal = document.getElementById("sm-vacuum-threshold-val") as HTMLInputElement;
-const smVacuumMinVal = document.getElementById("sm-vacuum-min-val") as HTMLInputElement;
-const smVacuumBtn = document.getElementById("sm-vacuum-btn") as HTMLButtonElement;
-const smVacuumStats = document.getElementById("sm-vacuum-stats") as HTMLDivElement;
-const dbVacuumModal = document.getElementById("db-vacuum-modal") as HTMLDivElement;
-const dbVacuumMsg = document.getElementById("db-vacuum-msg") as HTMLParagraphElement;
-const dbVacuumStatsEl = document.getElementById("db-vacuum-stats") as HTMLDivElement;
-const dbVacuumInfo = document.getElementById("db-vacuum-info") as HTMLDivElement;
-const dbVacuumClose = document.getElementById("db-vacuum-close") as HTMLButtonElement;
-const dbVacuumRun = document.getElementById("db-vacuum-run") as HTMLButtonElement;
+// DB compaction (VACUUM): the modal, the report and the "All sessions" knobs live in db-vacuum.ts.
+const dbVacuum = createDbVacuum({ post: (m) => vscode.postMessage(m) });
 
 /** The last full list pushed by the host (unfiltered), plus the search filter. */
 let smSessions: SessionInfo[] = [];
@@ -5024,145 +5014,9 @@ function renderSessionsManagerData(data: {
 }): void {
   smSessions = data.sessions || [];
   smCurrentFolder = data.currentFolder;
-  if (data.vacuum) renderSmVacuum(data.vacuum.stats, data.vacuum.threshold, data.vacuum.minFreeMB);
+  if (data.vacuum) dbVacuum.renderManage(data.vacuum.stats, data.vacuum.threshold, data.vacuum.minFreeMB);
   renderSessionsManager();
 }
-
-// ── DB compaction (VACUUM) ──
-interface VacuumStats {
-  pageCount: number;
-  freePages: number;
-  pageSize: number;
-  bytesFree: number;
-  bytesTotal: number;
-  ratio: number;
-  /** Real size on disk, when the host knows where the database lives. */
-  bytesOnDisk?: number;
-  walBytes?: number;
-}
-
-/** Human bytes: 1234567 -> "1.2 MB". */
-function fmtBytes(n: number): string {
-  if (n >= 1_073_741_824) return (n / 1_073_741_824).toFixed(1) + " GB";
-  if (n >= 1_048_576) return (n / 1_048_576).toFixed(1) + " MB";
-  if (n >= 1024) return Math.round(n / 1024) + " KB";
-  return n + " B";
-}
-
-/** The file the user sees in Finder: `sessions.db` plus what no checkpoint has copied back yet. */
-function vacuumFootprint(stats: VacuumStats | undefined): string {
-  if (!stats) return "?";
-  return fmtBytes((stats.bytesOnDisk ?? stats.bytesTotal) + (stats.walBytes ?? 0));
-}
-
-/** The free/total numbers shown in BOTH the footer and the modal. */
-function vacuumStatsHtml(stats: VacuumStats | undefined): string {
-  if (!stats || !stats.pageCount) return "<div>Database not available.</div>";
-  const pct = Math.round(stats.ratio * 100);
-  const cls = pct > 0 ? ' class="warn"' : "";
-  // The pages are the LOGICAL size; the file is what the user checks in Finder, and in WAL
-  // mode the two diverge until a checkpoint copies the rebuilt pages back into `sessions.db`.
-  const disk =
-    typeof stats.bytesOnDisk === "number" && stats.bytesOnDisk > 0
-      ? `<div>${fmtBytes(stats.bytesOnDisk + (stats.walBytes ?? 0))} on disk` +
-        (stats.walBytes ? ` (${fmtBytes(stats.walBytes)} in the WAL)` : "") +
-        `</div>`
-      : "";
-  return (
-    `<div><b${cls}>${fmtBytes(stats.bytesFree)}</b> reclaimable of <b>${fmtBytes(stats.bytesTotal)}</b> (${pct}%)</div>` +
-    `<div>${stats.freePages} free pages of ${stats.pageCount} total</div>` +
-    disk
-  );
-}
-
-function renderSmVacuum(stats: VacuumStats | undefined, threshold: number, minFreeMB: number): void {
-  if (threshold > 0) {
-    smVacuumThreshold.value = String(threshold);
-    smVacuumThresholdField.render(threshold);
-  }
-  if (minFreeMB >= 0) {
-    smVacuumMin.value = String(minFreeMB);
-    smVacuumMinField.render(minFreeMB);
-  }
-  smVacuumStats.innerHTML = vacuumStatsHtml(stats);
-}
-
-let dbVacuumModalId = -1;
-function openDbVacuumModal(msg: {
-  modalId?: number;
-  stats?: VacuumStats;
-  threshold?: number;
-  minFreeMB?: number;
-}): void {
-  dbVacuumModalId = typeof msg.modalId === "number" ? msg.modalId : -1;
-  dbVacuumMsg.textContent =
-    "The VACUUM rewrites the database to reclaim the free pages left by deleted sessions and cut conversations, and OPTIMIZES the indexes (query-planner stats + full-text segments). It runs when the chat is idle.";
-  dbVacuumStatsEl.innerHTML = vacuumStatsHtml(msg.stats);
-  dbVacuumInfo.innerHTML =
-    `Suggests a VACUUM above <b>${msg.threshold ?? 20}%</b> when at least <b>${msg.minFreeMB ?? 128} MB</b> are reclaimable ` +
-    "(change them in All sessions).";
-  dbVacuumRun.disabled = false;
-  dbVacuumRun.textContent = "VACUUM & optimize indexes";
-  dbVacuumModal.classList.remove("hidden");
-  dbVacuumRun.focus();
-}
-
-function closeDbVacuumModal(): void {
-  dbVacuumModal.classList.add("hidden");
-  if (dbVacuumModalId < 0) return;
-  const id = dbVacuumModalId;
-  dbVacuumModalId = -1;
-  vscode.postMessage({ type: "modalResponse", id, value: true });
-}
-
-dbVacuumRun.addEventListener("click", () => {
-  dbVacuumRun.disabled = true;
-  dbVacuumRun.textContent = "Compacting & optimizing…";
-  dbVacuumMsg.textContent = "Compacting & optimizing…";
-  vscode.postMessage({ type: "runVacuum" });
-});
-dbVacuumClose.addEventListener("click", () => closeDbVacuumModal());
-dbVacuumModal.querySelector(".dv-backdrop")?.addEventListener("click", () => closeDbVacuumModal());
-smVacuumBtn.addEventListener("click", () => vscode.postMessage({ type: "openVacuumModal" }));
-/** The two VACUUM knobs apply IMMEDIATELY (the panel says so): the slider posts on release, and the
- *  number box posts on `Enter`/leaving it — the same message, so the two ways in cannot drift. */
-const smVacuumThresholdField: NumberField = createNumberField({
-  input: smVacuumThresholdVal,
-  range: smVacuumThreshold,
-  bounds: { min: 1, max: 100, step: 1, integer: true },
-  commit: (value) => {
-    if (value === null) return;
-    // The commit arrives already clamped by the field's domain: draw THAT, not the draft, so the
-    // box cannot sit on a number the slider and the host would refuse (the echo from the host
-    // confirms the same value).
-    smVacuumThreshold.value = String(value);
-    smVacuumThresholdField.render(value);
-    vscode.postMessage({ type: "setVacuumThreshold", percent: value });
-  },
-});
-const smVacuumMinField: NumberField = createNumberField({
-  input: smVacuumMinVal,
-  range: smVacuumMin,
-  bounds: { min: 0, max: 10240, step: 1, integer: true },
-  commit: (value) => {
-    if (value === null) return;
-    smVacuumMin.value = String(value);
-    smVacuumMinField.render(value);
-    vscode.postMessage({ type: "setVacuumMinFreeMB", mb: value });
-  },
-});
-smVacuumThreshold.addEventListener("input", () => {
-  smVacuumThresholdField.render(Number(smVacuumThreshold.value));
-});
-smVacuumThreshold.addEventListener("change", () =>
-  vscode.postMessage({ type: "setVacuumThreshold", percent: Number(smVacuumThreshold.value) }),
-);
-smVacuumMin.addEventListener("input", () => {
-  smVacuumMinField.render(Number(smVacuumMin.value));
-});
-smVacuumMin.addEventListener("change", () =>
-  vscode.postMessage({ type: "setVacuumMinFreeMB", mb: Number(smVacuumMin.value) }),
-);
 
 function closeSessionsManager(): void {
   sessionsModal.classList.add("hidden");
@@ -7478,105 +7332,22 @@ window.addEventListener("message", (e) => {
       } else if (msg.kind === "name") {
         openNameModal({ mode: msg.mode, id: msg.id, current: msg.current, modalId: msg.modalId });
       } else if (msg.kind === "dbVacuum") {
-        openDbVacuumModal(msg);
+        dbVacuum.open(msg);
       }
       break;
     }
     case "dbVacuumRunning":
-      dbVacuumMsg.textContent = "Waiting for the chat to be idle…";
+      dbVacuum.running();
       break;
     case "dbVacuumSkipped":
-      // The host refused to run the synchronous VACUUM over a live session — and QUEUED it: the
-      // answer says so, or the user reads "not run" and clicks again for the same answer.
-      dbVacuumMsg.textContent =
-        "Still working: the VACUUM is queued, and runs by itself at the next quiet moment (a save, a cut, or reopening the panel).";
-      dbVacuumRun.disabled = false;
-      dbVacuumRun.textContent = "VACUUM & optimize indexes";
+      dbVacuum.skipped();
       break;
     case "dbVacuumSettings":
-      smVacuumThreshold.value = String(msg.threshold);
-      smVacuumThresholdField.render(msg.threshold);
-      smVacuumMin.value = String(msg.minFreeMB);
-      smVacuumMinField.render(msg.minFreeMB);
+      dbVacuum.applySettings(msg.threshold, msg.minFreeMB);
       break;
-    case "dbVacuumResult": {
-      const r = msg.result as
-        | {
-            vacuumed: boolean;
-            before: VacuumStats;
-            after: VacuumStats;
-            durationMs: number;
-            error?: string;
-            walCheckpointBusy?: boolean;
-            pendingMaintenance?: "none" | "compact" | "copy";
-            copied?: boolean;
-          }
-        | undefined;
-      if (r) {
-        // A pass that wrote NOTHING has no "after" to show: printing the same numbers twice under
-        // "↓ after the VACUUM" invented a second stage that never happened — and it made the click
-        // that had already reached the plateau look like the FIRST HALF of a two-click job.
-        const wrote = r.vacuumed || r.copied === true;
-        dbVacuumStatsEl.innerHTML = wrote
-          ? vacuumStatsHtml(r.before) + "<div>↓ after the VACUUM</div>" + vacuumStatsHtml(r.after)
-          : vacuumStatsHtml(r.after);
-        // A `busy` checkpoint owes something only when a VACUUM actually rebuilt pages; a pass that
-        // wrote nothing owes nothing, whatever the other connection is doing.
-        const queued = !!r.walCheckpointBusy && !r.vacuumed && (r.pendingMaintenance ?? "compact") !== "none";
-        const copyOwed = r.vacuumed && (r.pendingMaintenance ?? (r.walCheckpointBusy ? "copy" : "none")) === "copy";
-        // 0 free pages IS the plateau, and no pass can go below it: the run that empties the free
-        // list is the LAST one, so the button must say so instead of asking for a second click that
-        // can only write nothing. (Reported from the field: "always two VACUUM & optimize to reach
-        // the plateau" — the second click was the panel admitting what the first had already done.)
-        const atPlateau = !r.error && !queued && !copyOwed && r.after.pageCount > 0 && r.after.freePages === 0;
-        // Say what HAPPENED, not what we hoped: a failed VACUUM used to be reported as
-        // "nothing to reclaim", which sent the user to click again on a database that had not
-        // been touched — and made the click that finally worked look like the only one that did.
-        dbVacuumMsg.textContent = r.error
-          ? `Compaction FAILED: ${r.error} — the database was left as it was.`
-          : r.walCheckpointBusy &&
-              !r.vacuumed &&
-              // Only a pass that owes something is queued: a busy checkpoint on a pass that wrote
-              // nothing (no free page to reclaim) has no debt behind it.
-              (r.pendingMaintenance ?? "compact") !== "none"
-            ? // Nothing was written on purpose: with another connection reading the file, a VACUUM
-              // only piles rebuilt pages into a `-wal` nobody can truncate (it GROWS the file).
-              // The request is not lost, though: the store keeps it queued and pays it at the next
-              // quiet moment, so there is nothing to click again.
-              "Another connection is reading sessions.db, so nothing was written back to the file." +
-              " The compaction is QUEUED: it runs by itself as soon as that reader is done — no" +
-              " need to click again (and clicking again would only queue it once more)."
-            : r.vacuumed
-              ? `Vacuumed & optimized in ${(r.durationMs / 1000).toFixed(1)}s.` +
-                // A stale webview can outlive the host that sent `pendingMaintenance`: `busy` after a
-                // VACUUM always means the copy is owed, so the field is a refinement, not a need.
-                (copyOwed
-                  ? " The pages are compacted, but sessions.db keeps its old size until the other" +
-                    " connection stops reading it: the compacted pages are already rebuilt, and they" +
-                    " are COPIED into the file as soon as it is free (no second VACUUM is needed or" +
-                    " wanted — repeating it is what used to grow the file)."
-                  : atPlateau
-                    ? " And this is the plateau: 0 free pages left, so there is nothing more to reclaim" +
-                      " and no second pass to run."
-                    : "")
-              : r.copied
-                ? `Finished: the pages compacted earlier were copied into sessions.db — the file went` +
-                  ` from ${vacuumFootprint(r.before)} to ${vacuumFootprint(r.after)}.`
-                : // A forced click on a database with nothing free used to rewrite the whole file and
-                  // report "Vacuumed & optimized", which read as "it worked" on numbers that could not
-                  // move (they were already 0). Say the state instead of the verb, with the numbers
-                  // that prove it: no page is free, so nothing was written.
-                  `Nothing to reclaim: ${r.after.freePages} free of ${r.after.pageCount} pages and the` +
-                  ` indexes already optimal — the file is ${vacuumFootprint(r.after)}, nothing was written.`;
-        smVacuumStats.innerHTML = vacuumStatsHtml(r.after);
-        dbVacuumRun.disabled = atPlateau;
-        dbVacuumRun.textContent = atPlateau ? "Nothing left to reclaim" : "VACUUM & optimize again";
-        break;
-      }
-      dbVacuumRun.disabled = false;
-      dbVacuumRun.textContent = "VACUUM & optimize again";
+    case "dbVacuumResult":
+      dbVacuum.showResult(msg.result as DbVacuumResult | undefined);
       break;
-    }
     case "sessionsManager":
       // Re-render the rows. The modal only OPENS when the host says so (gear
       // click); silent refreshes after open/close/delete never pop the form.
@@ -8392,7 +8163,7 @@ function anyOverlayVisible(): boolean {
   return (
     !nameModal.classList.contains("hidden") ||
     !alertModal.classList.contains("hidden") ||
-    !dbVacuumModal.classList.contains("hidden") ||
+    dbVacuum.isOpen() ||
     !compactSettingsModal.classList.contains("hidden") ||
     providersController.isOpen() ||
     !mcpModal.classList.contains("hidden") ||
@@ -8407,7 +8178,7 @@ const ESC_OVERLAYS: { visible: () => boolean; close: () => void }[] = [
   { visible: () => !!lightboxEl && !lightboxEl.classList.contains("hidden"), close: () => closeImageLightbox() },
   { visible: () => alertId >= 0, close: () => closeAlert(false) },
   { visible: () => !nameModal.classList.contains("hidden"), close: () => cancelNameModal() },
-  { visible: () => !dbVacuumModal.classList.contains("hidden"), close: () => closeDbVacuumModal() },
+  { visible: () => dbVacuum.isOpen(), close: () => dbVacuum.close() },
   { visible: () => !compactSettingsModal.classList.contains("hidden"), close: () => closeCompactionSettings() },
   { visible: () => providersController.isOpen(), close: () => providersController.close() },
   { visible: () => !mcpModal.classList.contains("hidden"), close: () => mcpEditor.close() },

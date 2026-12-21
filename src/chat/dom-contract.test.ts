@@ -32,6 +32,7 @@ const MODULES = [
   "mcp-editor.ts",
   "model-controller.ts",
   "providers-controller.ts",
+  "db-vacuum.ts",
   "fold.ts",
   "switch.ts",
   "tips.ts",
