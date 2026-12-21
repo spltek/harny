@@ -15,8 +15,8 @@
     "src/chat/webview/view.ts:4036-4041",
     "src/chat/webview/view.ts:4133-4141",
     "src/chat/webview/view.ts:4192-4226",
-    "src/chat/webview/view.ts:6799-6828",
-    "src/chat/webview/view.ts:6829-6846",
+    "src/chat/webview/view.ts:6500-6529",
+    "src/chat/webview/view.ts:6530-6547",
     "src/chat/message-handlers/run-control-messages.ts:70-76",
     "src/chat/message-handlers/workspace-messages.ts:40-50",
     "src/chat/message-handlers/workspace-messages.ts:84-106"

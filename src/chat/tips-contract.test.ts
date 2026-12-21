@@ -37,6 +37,8 @@ const read = (path: string): string => readFileSync(new URL(path, here), "utf8")
 
 const HTML = read("./view-html.ts");
 const VIEW = read("./webview/view.ts");
+/** The two in-panel dialogs (alert/confirm + session name): `AlertField` lives there now. */
+const MODALS = read("./webview/modals.ts");
 const CSS = read("../../media/view.css");
 
 const CATALOG = bundle as { tips: Record<string, string>; labels: Record<string, string> };
@@ -184,7 +186,7 @@ describe("tips: the markup and the catalog cannot drift apart", () => {
     // their sentence was the last one written outside the catalog (`AlertField.hint`, painted into
     // an OS `title`). The number is DATA and stays the host's; the words are the catalog's — which
     // is also what lets the card (the topmost layer, above `#alert-modal`) explain them at all.
-    const iface = /interface AlertField \{[\s\S]*?\n\}/.exec(VIEW)?.[0] ?? "";
+    const iface = /interface AlertField \{[\s\S]*?\n\}/.exec(MODALS)?.[0] ?? "";
     expect(iface, "AlertField is not found in the view").toBeTruthy();
     expect(iface, "a prose `hint` is back: a sentence the catalog cannot see").not.toMatch(/\bhint\??:/);
     expect(iface).toContain("hintKey?: string");

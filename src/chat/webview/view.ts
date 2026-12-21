@@ -9,6 +9,7 @@ import {
   compactionPolicyFromConfig,
 } from "./compaction-state";
 import { createModelController } from "./model-controller";
+import { createAlertModal, createNameModal } from "./modals";
 import { createDbVacuum, type DbVacuumResult, type VacuumStats } from "./db-vacuum";
 import { createProvidersController } from "./providers-controller";
 import { MAX_ATTACHMENT_CHARS, MAX_IMAGE_BYTES } from "../attachment-limits";
@@ -48,7 +49,6 @@ import { createNumberField, type NumberBounds, type NumberField } from "./num-fi
 // from: no prose lives in this file any more (see src/i18n/).
 import { clearTip, installTips, setHelpEnabled, setTip } from "./tips";
 import { label } from "../../i18n";
-import type { Vars } from "../../i18n";
 // The SAME boundary the core uses to decide what the model receives: importing it
 // (it is pure and dependency-free) is what keeps the transcript's marker and the
 // request from ever disagreeing about where the window starts.
@@ -4704,291 +4704,9 @@ sessionHead.addEventListener("click", () => {
 // harny-pulse animation as the chat "Working..." bubble, added in the same tick
 // the bubble is created (send/compactStart), so they pulse in sync. No LED
 // indicator anymore — the tone is the color/label of the bubble + this blink.
-// ── Session-name modal (in-panel, blurred overlay) ──
-const nameModal = document.getElementById("name-modal") as HTMLDivElement;
-const nameTitle = document.getElementById("name-modal-title") as HTMLElement;
-const nameInput = document.getElementById("name-input") as HTMLInputElement;
-const nameOk = document.getElementById("name-ok") as HTMLButtonElement;
-const nameCancel = document.getElementById("name-cancel") as HTMLButtonElement;
-const nameError = document.getElementById("name-error") as HTMLDivElement;
-let namePrompt: { mode: string; id?: string } | undefined;
-let nameModalId = -1;
-
-/**
- * Name conflict for the dialog: empty or a name already used by ANOTHER
- * session of this workspace (the renamed session itself is excluded).
- * Case-insensitive, trimmed.
- */
-function nameConflict(excludedId?: string): string | undefined {
-  const raw = nameInput.value.trim();
-  if (!raw) return "Name cannot be empty";
-  const lower = raw.toLowerCase();
-  const taken = currentSessions.some((s) => s.id !== excludedId && (s.name || "").trim().toLowerCase() === lower);
-  return taken ? "A session with this name already exists in this workspace — pick another name." : undefined;
-}
-
-function validateNameInput(): void {
-  const excluded = namePrompt?.mode === "rename" ? namePrompt.id : undefined;
-  const conflict = nameConflict(excluded);
-  nameError.textContent = conflict ?? "";
-  nameOk.disabled = !!conflict;
-}
-
-function openNameModal(p: { mode: string; id?: string; current?: string; modalId?: number }): void {
-  namePrompt = { mode: p.mode, id: p.id };
-  nameModalId = typeof p.modalId === "number" ? p.modalId : -1;
-  const branch = p.mode === "branch";
-  nameTitle.textContent = branch ? "Branch session" : p.mode === "rename" ? "Rename session" : "Name the new session";
-  nameOk.textContent = branch ? "Branch" : p.mode === "rename" ? "Rename" : "Create";
-  nameInput.value = p.current ?? "New Session";
-  nameModal.classList.remove("hidden");
-  nameInput.focus();
-  nameInput.select();
-  validateNameInput();
-}
-
-function closeNameModal(): void {
-  namePrompt = undefined;
-  nameModal.classList.add("hidden");
-}
-
-// ── In-panel alert / confirm modal (host replaces native VS Code dialogs) ──
-const alertModal = document.getElementById("alert-modal") as HTMLDivElement;
-const alertTitle = document.getElementById("alert-title") as HTMLElement;
-const alertMessage = document.getElementById("alert-message") as HTMLDivElement;
-const alertOk = document.getElementById("alert-ok") as HTMLButtonElement;
-const alertCancel = document.getElementById("alert-cancel") as HTMLButtonElement;
-const alertActions = alertOk.parentElement as HTMLElement;
-/** The numeric rows the alert ASKS for (model limits), built by the host. */
-const alertFields = document.getElementById("alert-fields") as HTMLDivElement;
-/** The open alert's sliders, by field key (empty = a plain text alert). */
-const alertFieldStates = new Map<string, { value: number }>();
-let alertId = -1;
-
-/** A destructive answer can ask for a SECOND step. The host provides the words (it owns the
- * question), the panel only knows how to show them. */
-interface AlertConfirm {
-  title: string;
-  message: string;
-  confirmText?: string;
-}
-
-/** A numeric row the alert can ASK for: a labelled slider plus its live value. */
-interface AlertField {
-  /** Key the answer comes back under (e.g. "contextWindow"). */
-  key: string;
-  label: string;
-  min: number;
-  max: number;
-  step: number;
-  value: number;
-  /** The explanation, as a CATALOG KEY (never prose): says WHY the scale is what it is (detected
-   * vs unknown). `hintArgs` fills its `{placeholders}`. The host is the one that KNOWS the numbers
-   * (it is the side that talked to the provider), but a sentence is not data: it belongs to the
-   * catalog, like every other explanation in the panel. */
-  hintKey?: string;
-  hintArgs?: Vars;
-}
-
-/** Set while the modal is showing the SECOND step: the answer it will post. */
-let alertPendingValue: string | true | null = null;
-/** The confirm for the PRIMARY answer (OK), when the host declared one. */
-let alertPrimaryConfirm: AlertConfirm | null = null;
-/** The confirms for the extra answers, by value. */
-const alertExtraConfirms = new Map<string, AlertConfirm>();
-
-/**
- * Build the alert's numeric rows. Same markup family as the Window / Output card
- * (`.num-row` + `.num-range` + `.num-input`), so the two never drift apart: the
- * number is the control, the slider is the fast way to its neighbourhood.
- *
- * The box starts from the EXACT value the host sent and is what the answer carries: the range
- * snaps its thumb to the nearest step, so reading the input alone would silently rewrite a
- * detected 32 768 into 33 000 for someone who never touched the control. Typing it is the whole
- * reason this row exists.
- */
-function renderAlertFields(fields: AlertField[] | undefined): void {
-  alertFieldStates.clear();
-  alertFields.innerHTML = "";
-  for (const f of fields ?? []) {
-    const row = document.createElement("div");
-    row.className = "alert-field";
-    const label = document.createElement("label");
-    label.className = "alert-field-label";
-    const name = document.createElement("span");
-    name.textContent = f.label;
-    const scale = document.createElement("span");
-    scale.className = "range-label";
-    scale.textContent = `(${formatContext(f.min)} → ${formatContext(f.max)})`;
-    label.append(name, scale);
-    const numRow = document.createElement("div");
-    numRow.className = "num-row";
-    const input = document.createElement("input");
-    input.type = "range";
-    input.className = "num-range";
-    input.min = String(f.min);
-    input.max = String(Math.max(f.min, f.max));
-    input.step = String(f.step > 0 ? f.step : 1);
-    input.value = String(f.value);
-    input.setAttribute("aria-label", f.label);
-    if (f.hintKey) setTip(input, f.hintKey, f.hintArgs);
-    const shown = document.createElement("input");
-    shown.type = "text";
-    const whole = Number.isInteger(f.step);
-    shown.inputMode = whole ? "numeric" : "decimal";
-    shown.className = "num-input";
-    shown.setAttribute("aria-label", f.label);
-    if (f.hintKey) setTip(shown, f.hintKey, f.hintArgs);
-    // The answer is LOCAL (nothing is posted until the user confirms), so the commit writes the
-    // draft the confirm reads back — and the box is the truth, exactly as the label was.
-    const field = { value: f.value };
-    const bounds = { min: f.min, max: Math.max(f.min, f.max), step: f.step > 0 ? f.step : 1, integer: whole };
-    const numberField = createNumberField({
-      input: shown,
-      range: input,
-      bounds,
-      // The answer is the BOX, so the draft follows every legal keystroke; the commit only makes
-      // it final (a click on OK blurs the field first, so the value is already the typed one).
-      onDraft: (v) => {
-        if (v === undefined || v < bounds.min || v > bounds.max) return;
-        field.value = whole ? Math.round(v) : v;
-      },
-      commit: (v) => {
-        if (v === null) return;
-        field.value = v;
-        numberField.render(v);
-      },
-    });
-    input.addEventListener("input", () => {
-      field.value = Number(input.value);
-      numberField.render(field.value);
-    });
-    numberField.render(f.value);
-    numRow.append(input, shown);
-    row.append(label, numRow);
-    alertFields.append(row);
-    alertFieldStates.set(f.key, field);
-  }
-  alertFields.classList.toggle("hidden", alertFieldStates.size === 0);
-}
-
-/** The numbers the form is showing, keyed as the host asked them. `null` when
- * the alert has no fields, so a plain OK still answers `true`. */
-function alertFieldValues(): Record<string, number> | null {
-  if (alertFieldStates.size === 0) return null;
-  const out: Record<string, number> = {};
-  for (const [key, field] of alertFieldStates) out[key] = field.value;
-  return out;
-}
-
-function openAlert(a: {
-  modalId?: number;
-  id?: number;
-  kind: string;
-  alertKind?: string;
-  title: string;
-  message: string;
-  confirmText?: string;
-  danger?: boolean;
-  /** A second step for the primary answer (a destructive one). */
-  confirm?: AlertConfirm;
-  extraActions?: { value: string; text: string; title?: string; disabled?: boolean; confirm?: AlertConfirm }[];
-  /** Numbers to ask for (sliders). When present, OK answers with `{ [key]: value }`
-   * instead of `true`, so a question can CARRY the answer instead of pointing at
-   * another control. */
-  fields?: AlertField[];
-}): void {
-  alertId = typeof a.modalId === "number" ? a.modalId : typeof a.id === "number" ? a.id : -1;
-  alertPendingValue = null;
-  alertPrimaryConfirm = a.confirm ?? null;
-  alertExtraConfirms.clear();
-  alertTitle.textContent = a.title;
-  alertMessage.textContent = a.message;
-  renderAlertFields(a.fields);
-  const confirm = (a.alertKind ?? a.kind) === "confirm";
-  alertCancel.style.display = confirm ? "" : "none";
-  alertOk.textContent = a.confirmText ?? "OK";
-  alertOk.classList.toggle("danger", !!a.danger);
-  // A question can have MORE than two answers: the trash asks delete / rewind /
-  // empty in ONE dialog. The buttons are built here and never in the HTML —
-  // WHICH answers exist is the host's decision, and a hard-coded set would make
-  // every new question a new modal.
-  alertActions.querySelectorAll(".alert-extra").forEach((b) => b.remove());
-  for (const extra of a.extraActions ?? []) {
-    const b = document.createElement("button");
-    b.className = "secondary alert-extra";
-    b.textContent = extra.text;
-    if (extra.title) b.title = extra.title;
-    // A choice that cannot apply ("rewind" on a session with no summary) is
-    // shown DISABLED, not hidden: the row of buttons stays a fixed answer set
-    // and nothing jumps around between one session and the next.
-    b.disabled = extra.disabled === true;
-    if (extra.confirm) alertExtraConfirms.set(extra.value, extra.confirm);
-    b.addEventListener("click", () => {
-      // A DESTRUCTIVE answer does not execute: it asks once more, in the same dialog. The extra
-      // buttons disappear (the question is now a different one) and the safe choice takes the
-      // focus, so a second Enter on the keyboard does not confirm by accident.
-      const again = alertExtraConfirms.get(extra.value);
-      if (again) askAlertConfirm(again, extra.value);
-      else closeAlert(extra.value);
-    });
-    alertActions.insertBefore(b, alertOk);
-  }
-  alertModal.classList.remove("hidden");
-  alertOk.focus();
-}
-
-/**
- * The SECOND step: the same dialog, asking the one question that matters ("are you sure?").
- *
- * It keeps the modal's id, so the host gets the answer it was waiting for, and it remembers WHICH
- * answer is being confirmed: the OK button posts that value, not `true`.
- */
-function askAlertConfirm(c: AlertConfirm, value: string | true): void {
-  alertPendingValue = value;
-  alertTitle.textContent = c.title;
-  alertMessage.textContent = c.message;
-  alertCancel.style.display = "";
-  alertOk.textContent = c.confirmText ?? "Yes, do it";
-  alertOk.classList.add("danger");
-  alertActions.querySelectorAll(".alert-extra").forEach((b) => b.remove());
-  alertModal.classList.remove("hidden");
-  // Focus the SAFE choice: a doubled Enter must not be a confirmation.
-  alertCancel.focus();
-}
-
-/** Answer the open modal. `value` is the answer itself: `true`/`false` for the
- * plain confirm, or the action's own string for a question with extra choices. */
-function closeAlert(value: boolean | string | Record<string, number>): void {
-  if (alertId < 0) return;
-  const id = alertId;
-  alertId = -1;
-  alertPendingValue = null;
-  alertPrimaryConfirm = null;
-  alertExtraConfirms.clear();
-  alertFields.innerHTML = "";
-  alertFieldStates.clear();
-  alertFields.classList.add("hidden");
-  alertModal.classList.add("hidden");
-  vscode.postMessage({ type: "modalResponse", id, value });
-}
-
-alertOk.addEventListener("click", () => {
-  // Already in the second step: post the answer being confirmed.
-  if (alertPendingValue !== null) {
-    closeAlert(alertPendingValue);
-    return;
-  }
-  // A destructive primary answer asks once more before anything happens.
-  if (alertPrimaryConfirm) {
-    askAlertConfirm(alertPrimaryConfirm, true);
-    return;
-  }
-  // A form answers with its numbers; a plain alert with `true`.
-  closeAlert(alertFieldValues() ?? true);
-});
-alertCancel.addEventListener("click", () => closeAlert(false));
-alertModal.querySelector(".alert-backdrop")?.addEventListener("click", () => closeAlert(false));
+// The two in-panel dialogs the host asks for: `modal` in, `modalResponse` out (modals.ts).
+const alertDialog = createAlertModal({ post: (m) => vscode.postMessage(m) });
+const nameDialog = createNameModal({ post: (m) => vscode.postMessage(m), sessions: () => currentSessions });
 
 // ── All-sessions manager (gear next to New session) ──
 const sessionsModal = document.getElementById("sessions-modal") as HTMLDivElement;
@@ -5170,23 +4888,6 @@ sessionSearchInput.addEventListener("input", () => {
 
 sessionsCloseBtn.addEventListener("click", closeSessionsManager);
 sessionsModal.querySelector(".sm-backdrop")?.addEventListener("click", closeSessionsManager);
-
-function submitName(): void {
-  if (!namePrompt) return;
-  // The OK key is disabled while invalid; Enter must not bypass the check.
-  if (nameOk.disabled) {
-    nameInput.focus();
-    return;
-  }
-  const name = nameInput.value.trim();
-  if (!name) {
-    nameInput.focus();
-    return;
-  }
-  const modalId = nameModalId;
-  closeNameModal();
-  vscode.postMessage({ type: "modalResponse", id: modalId, value: name });
-}
 
 // ── Providers & Models editor (gear button) ──
 const providersController = createProvidersController({
@@ -7328,9 +7029,9 @@ window.addEventListener("message", (e) => {
     }
     case "modal": {
       if (msg.kind === "alert") {
-        openAlert(msg);
+        alertDialog.open(msg);
       } else if (msg.kind === "name") {
-        openNameModal({ mode: msg.mode, id: msg.id, current: msg.current, modalId: msg.modalId });
+        nameDialog.open({ mode: msg.mode, id: msg.id, current: msg.current, modalId: msg.modalId });
       } else if (msg.kind === "dbVacuum") {
         dbVacuum.open(msg);
       }
@@ -8077,20 +7778,6 @@ function replayLiveTurn(lt: SessionLiveProjection | undefined): void {
   if (focusMode) focusOn(liveToolEl());
 }
 
-// ── Session-name modal (in-panel name prompt) ──
-nameOk.addEventListener("click", submitName);
-nameCancel.addEventListener("click", cancelNameModal);
-nameInput.addEventListener("input", validateNameInput);
-nameInput.addEventListener("keydown", (e) => {
-  if (e.key === "Enter") {
-    e.preventDefault();
-    submitName();
-  } else if (e.key === "Escape") {
-    e.preventDefault();
-    cancelNameModal();
-  }
-});
-
 // ── Initial render ──
 // Control stack: COLLAPSED by default; a previously chosen state wins.
 const savedCollapsed = (vscode.getState() as { controlsCollapsed?: boolean } | undefined)?.controlsCollapsed;
@@ -8148,21 +7835,13 @@ if (activeId) focusPrompt();
 // All sessions → Compact) Esc must close the LAST one opened, not whichever
 // listener happens to fire first (which also left the inner modal open).
 
-/** Cancel the name dialog (Esc / Cancel): resolves the host's modal promise
- * with `undefined` (= cancelled). */
-function cancelNameModal(): void {
-  const modalId = nameModalId;
-  closeNameModal();
-  vscode.postMessage({ type: "modalResponse", id: modalId, value: undefined });
-}
-
 /** True when ANY modal/overlay is open: Esc must close the top-most one and must
  * NOT be interpreted as "stop the run". Single source of truth shared by the
  * prompt/global Esc handlers and the LIFO dispatcher. */
 function anyOverlayVisible(): boolean {
   return (
-    !nameModal.classList.contains("hidden") ||
-    !alertModal.classList.contains("hidden") ||
+    nameDialog.isOpen() ||
+    alertDialog.isOpen() ||
     dbVacuum.isOpen() ||
     !compactSettingsModal.classList.contains("hidden") ||
     providersController.isOpen() ||
@@ -8176,8 +7855,8 @@ function anyOverlayVisible(): boolean {
 
 const ESC_OVERLAYS: { visible: () => boolean; close: () => void }[] = [
   { visible: () => !!lightboxEl && !lightboxEl.classList.contains("hidden"), close: () => closeImageLightbox() },
-  { visible: () => alertId >= 0, close: () => closeAlert(false) },
-  { visible: () => !nameModal.classList.contains("hidden"), close: () => cancelNameModal() },
+  { visible: () => alertDialog.isOpen(), close: () => alertDialog.close(false) },
+  { visible: () => nameDialog.isOpen(), close: () => nameDialog.cancel() },
   { visible: () => dbVacuum.isOpen(), close: () => dbVacuum.close() },
   { visible: () => !compactSettingsModal.classList.contains("hidden"), close: () => closeCompactionSettings() },
   { visible: () => providersController.isOpen(), close: () => providersController.close() },

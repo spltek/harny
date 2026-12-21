@@ -33,6 +33,7 @@ const MODULES = [
   "model-controller.ts",
   "providers-controller.ts",
   "db-vacuum.ts",
+  "modals.ts",
   "fold.ts",
   "switch.ts",
   "tips.ts",
