@@ -1,7 +1,6 @@
 import type { ConfigProvider } from "../config/types";
 import { requiresApiKey } from "../config/requires-api-key";
 import { describeFetchError } from "../tools/url-utils";
-import { workspaceGoneToolRefusal } from "./workspace-gone";
 import type { EventBus } from "../events/event-bus";
 import type { ChatHistory } from "../history/chat-history";
 import type { ChatMessage, MessageMeta } from "../history/types";
@@ -20,11 +19,9 @@ import {
   formatSubAgentAborted,
   formatSubAgentError,
   parseDelegateSpec,
-  planToolExecution,
-  runWithConcurrency,
   type DelegateSpec,
-  type PlannedCall,
 } from "./orchestration";
+import { runToolPhase } from "./tool-phase";
 import type { SystemPromptBuilder } from "./system-prompt";
 import type { AttachmentPart } from "./attachments";
 import { LoopGuard, DEFAULT_LOOP_GUARD_OPTIONS, type LoopDecision, type LoopGuardOptions } from "./loop-guard";
@@ -642,143 +639,31 @@ export class Agent implements ChatController {
       return;
     }
 
-    // Track tool outcomes for loop classification.
-    const toolResults: { name: string; args: Record<string, unknown>; isError: boolean; content: string }[] = [];
-
-    // Plan the execution. Non-delegates and writers run one at a time, in
-    // order; CONSECUTIVE read-only parallel delegates run as a concurrent
-    // batch. Each result is EMITTED as soon as its call completes (so the UI
-    // flips each sub-agent to done individually), while history still stores
-    // them in the ORIGINAL call order for the model.
-    const planned: PlannedCall[] = toolCalls.map((tc) => {
-      const isDelegate = tc.name === DELEGATE_TOOL_NAME;
-      return { isDelegate, spec: isDelegate ? parseDelegateSpec(tc.arguments).spec : undefined };
-    });
-    const steps = planToolExecution(planned, this.deps.cwd?.());
-    const results: ToolResult[] = new Array(toolCalls.length);
-    const emitted = new Set<number>();
-    const emitResult = (index: number, result: ToolResult): void => {
-      emitted.add(index);
-      this.deps.events.emit({
-        type: "tool_result",
-        toolResult: { toolCallId: toolCalls[index].id, output: result.content, isError: result.isError },
-      });
-    };
-    // Cap on concurrently-running sub-agents: the per-session setting wins,
-    // then the config default, then DEFAULT_MAX_PARALLEL_SUB_AGENTS. 0 = no cap.
-    const capRaw =
-      this.parallelCap !== undefined
-        ? this.parallelCap
-        : (this.deps.config.get().maxParallelSubAgents ?? DEFAULT_MAX_PARALLEL_SUB_AGENTS);
-    const parallelCap = typeof capRaw === "number" && Number.isInteger(capRaw) && capRaw > 0 ? capRaw : Infinity;
-    // Diagnostics: the ACTUAL execution plan for this turn (how many calls run
-    // together), plus each delegate's declaration. Makes a low-parallelism turn
-    // explainable instead of looking random (Output > Harny).
-    if (planned.some((p) => p.isDelegate)) {
-      const shape = steps.map((s) => (s.kind === "single" ? "1" : String(s.indices.length))).join("+");
-      // Planned peak concurrency = the largest parallel batch, capped. Makes a
-      // "fewer agents than the max" turn explainable at a glance.
-      const peak = steps.reduce(
-        (m, s) => (s.kind === "parallel" ? Math.max(m, Math.min(s.indices.length, parallelCap)) : m),
-        0,
-      );
-      this.log(
-        `orchestration: ${planned.length} calls -> steps ${shape} ` +
-          `(cap ${parallelCap === Infinity ? "\u221e" : parallelCap}, peak ${peak === Infinity ? "\u221e" : peak})`,
-      );
-      for (const p of planned) {
-        if (!p.isDelegate) continue;
-        if (!p.spec) {
-          this.log("delegate: invalid args -> serial");
-          continue;
-        }
-        this.log(
-          `delegate "${p.spec.id || "?"}" access=${p.spec.access} after=[${p.spec.after.join(", ")}] ` +
-            `resources=[${p.spec.resources.join(", ")}]`,
-        );
-      }
-    }
-    // Stop launching MORE work once the run is aborted (queued sub-agents must
-    // not start after the user pressed Stop).
-    const abortedRun = (): boolean => this.abortController?.signal.aborted === true;
-    // Execute ONE call through the loop guard: identical successful read-only
-    // calls reuse the cached result; identical failing calls are refused (not
-    // re-run). This BREAKS tool loops at the source instead of only nudging.
-    const runOne = async (index: number): Promise<void> => {
-      const tc = toolCalls[index];
-      // The workspace root is the ground every tool stands on. When it is gone NOTHING runs:
-      // "0 files found" or "file not found" would read as an empty (or broken) project, and
-      // the natural repair for an empty project is to CREATE everything — which is how a
-      // deleted folder came back as a ghost. The host's watcher aborts the run within a poll;
-      // this is the net for that window, so it needs no message of its own beyond the refusal.
-      if (this.deps.workspaceReady && !this.deps.workspaceReady()) {
-        const refused: ToolResult = {
-          content: workspaceGoneToolRefusal(this.deps.cwd?.() ?? "", tc.name),
-          isError: true,
-        };
-        results[index] = refused;
-        emitResult(index, refused);
-        this.log(`tool: ${tc.name} refused (the workspace root is gone)`);
-        return;
-      }
-      // A Delegate is NEVER cached/deduped: it is an expensive, non-deterministic
-      // nested run whose failure must remain retryable, so the loop guard treats
-      // it as a side-effecting call (idempotent-read caching would replay a
-      // stale/failed sub-agent instead of re-running it).
-      const readOnly = this.deps.tools.get(tc.name)?.cacheable ?? false;
-      const decision = this.guard.beforeToolCall(tc, readOnly);
-      let r: ToolResult;
-      if (decision.mode === "run") {
-        const t0 = Date.now();
-        this.log(`tool: ${tc.name} start`);
-        r = await this.executeToolSafely(tc);
-        this.log(`tool: ${tc.name} ${r.isError ? "error" : "ok"} in ${Date.now() - t0}ms`);
-        this.guard.afterToolCall(tc, r.isError, r.content, readOnly);
-      } else {
-        this.log(`tool: ${tc.name} skipped (${decision.mode})`);
-        r = { content: decision.content, isError: decision.mode === "refuse" };
-      }
-      results[index] = r;
-      emitResult(index, r);
-    };
-    for (const step of steps) {
-      if (abortedRun()) break;
-      if (step.kind === "single") {
-        await runOne(step.index);
-      } else {
-        // Run the parallel batch with at most `parallelCap` sub-agents in
-        // flight: as soon as one finishes its slot is freed for the next one,
-        // so there are ALWAYS ~cap running (a sliding window, not a barrier).
-        // Each result is emitted the moment its call resolves.
-        await runWithConcurrency(step.indices, parallelCap, async (idx) => {
-          if (abortedRun()) return; // do not START a queued sub-agent after Stop
-          await runOne(idx);
+    // The tool phase owns planning, execution and collection: every call ends with EXACTLY
+    // one result, in the model's order, and history receives them as ONE group with the turn
+    // (see runToolPhase for why the three cannot be split).
+    const phase = await runToolPhase({
+      toolCalls,
+      guard: this.guard,
+      executeTool: (tc) => this.executeToolSafely(tc),
+      isCacheable: (name) => this.deps.tools.get(name)?.cacheable ?? false,
+      parallelCap: this.resolvedParallelCap(),
+      ...(this.deps.workspaceReady ? { workspaceReady: this.deps.workspaceReady } : {}),
+      cwd: () => this.deps.cwd?.(),
+      // Stop launches no MORE work: queued sub-agents must not start after the user pressed it.
+      aborted: () => this.abortController?.signal.aborted === true,
+      log: (message) => this.log(message),
+      onResult: (toolCallId, result) => {
+        this.deps.events.emit({
+          type: "tool_result",
+          toolResult: { toolCallId, output: result.content, isError: result.isError },
         });
-      }
-    }
-
-    // Collect the results in the ORIGINAL call order, then append the turn and
-    // its results in ONE write: `addGroup` makes the pair inseparable, so no other
-    // writer (a host notice, an error) can land between them, and the store does
-    // it in a single transaction. See ChatHistory.addGroup for the whole reason.
-    const toolMessages: ChatMessage[] = [];
-    for (let i = 0; i < toolCalls.length; i++) {
-      const tc = toolCalls[i];
-      const result =
-        results[i] ??
-        (abortedRun()
-          ? { content: "\u23f9 aborted before running (Parallel stopped).", isError: true }
-          : { content: `Tool ${tc.name} produced no result`, isError: true });
-      // Calls that never started (queued sub-agents killed by Stop) still get a
-      // tool_result so the UI can mark them ABORTED.
-      if (!emitted.has(i)) emitResult(i, result);
-      toolMessages.push({ role: "tool", content: result.content, toolCallId: tc.id, timestamp: Date.now() });
-      toolResults.push({ name: tc.name, args: tc.arguments, isError: result.isError, content: result.content });
-    }
-    this.deps.history.addGroup([turnMessage, ...toolMessages]);
+      },
+    });
+    this.deps.history.addGroup([turnMessage, ...phase.toolMessages]);
 
     // Aborted: do not continue the turn loop.
-    if (abortedRun()) return;
+    if (phase.aborted) return;
 
     // ── The dry run is READY: the run stops here ────────────────────────────
     // Analyze's goal is a prepared change, and the reader now has one. Continuing would keep
@@ -795,7 +680,7 @@ export class Agent implements ChatController {
     // tool-repeat) and BREAK it: log what happened, tell the model how to
     // recover, and keep going. The guard escalates after repeated interventions
     // and only then returns a final `stop`.
-    const decision = this.guard.observeTurn({ content, thinking, toolCalls, toolResults });
+    const decision = this.guard.observeTurn({ content, thinking, toolCalls, toolResults: phase.outcomes });
     if (decision.kind === "continue") {
       await this.runTurns(turn + 1);
       return;
@@ -1043,6 +928,18 @@ export class Agent implements ChatController {
       },
       toolDefinitionsOverride,
     );
+  }
+
+  /**
+   * The cap on concurrently-running sub-agents, as this turn obeys it: the per-session setting
+   * wins, then the config default, then DEFAULT_MAX_PARALLEL_SUB_AGENTS. 0 = explicitly no cap.
+   */
+  private resolvedParallelCap(): number {
+    const raw =
+      this.parallelCap !== undefined
+        ? this.parallelCap
+        : (this.deps.config.get().maxParallelSubAgents ?? DEFAULT_MAX_PARALLEL_SUB_AGENTS);
+    return typeof raw === "number" && Number.isInteger(raw) && raw > 0 ? raw : Infinity;
   }
 
   /** The Analyze policy of a tool, by name. Unknown ⇒ `refuse` (see AnalyzePolicy). */
