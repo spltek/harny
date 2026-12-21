@@ -53,6 +53,7 @@ const MODULES = [
   "locks.ts",
   "tool-output.ts",
   "home-shell.ts",
+  "view-memory.ts",
 ];
 const HTML = src("./view-html.ts");
 /**

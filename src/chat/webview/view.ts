@@ -41,6 +41,9 @@ import { createLockTable, type LockSnapshot } from "./locks";
 // The two shells the panel shows when there is nothing to stream, and the greeting above them:
 // the hero, its three sentences and the brand line (see home-shell.ts).
 import { createHomeShell } from "./home-shell";
+// What you had OPEN, per session: the sections memory, and the rule that a rewritten head
+// invalidates it (see view-memory.ts).
+import { createViewMemory } from "./view-memory";
 import { attachmentIcon, formatBytes } from "./attach-files";
 // The CHROME every bubble shares (escaping, JSON args, tool name/target, fold wiring, spinner):
 // shared with the sub-agent bubbles so the two headers cannot drift apart.
@@ -266,79 +269,6 @@ const compositions = createCompositions({
   save: (state) => vscode.setState(state),
 });
 
-// ── Per-session VIEW MEMORY: what you had open ──
-/**
- * A transcript is rebuilt from history on every switch (and on every refresh), so
- * without this a session you come back to has every section folded.
- *
- * The SCROLL is deliberately NOT remembered: opening a session lands on its end, always.
- * A saved offset is a claim about a transcript that has grown since — a run went on, a
- * compaction rewrote the head — so restoring it would drop the reader into the middle of
- * a history they have never seen. The last message is the one thing that is always the
- * same place, and it is where a conversation is picked up.
- */
-interface ViewMemory {
-  /** Indexes (document order) of the EXPANDED sections. Appends only ADD sections
-   * at the end, so the indexes of an existing transcript stay valid. */
-  open: number[];
-}
-const viewMemory = new Map<string, ViewMemory>();
-
-/** Every collapsible section of the transcript (thinking, tool, sub-agent). */
-function transcriptSections(): HTMLElement[] {
-  return Array.from(messagesEl.querySelectorAll<HTMLElement>(TRANSCRIPT_SECTIONS));
-}
-
-/** Park the expanded sections of the session we are leaving. */
-function stashViewMemory(id: string | undefined): void {
-  const open: number[] = [];
-  transcriptSections().forEach((body, i) => {
-    if (!body.classList.contains("collapsed")) open.push(i);
-  });
-  viewMemory.set(draftKey(id), { open });
-}
-
-/**
- * How many messages each session had at its last rebuild.
- *
- * The open sections are keyed by DOCUMENT ORDER, which is only stable while the
- * transcript grows at the end. A COMPACTION (and a ✂ cut, and a branch) rewrites the
- * head: the kept messages slide down, so index 3 stops being the section you opened —
- * the panel would open a section nobody asked for, or silently close the one you were
- * reading. A shrinking transcript is the honest, cheap signal that this happened
- * (compaction always folds the head into a summary), so the saved set is dropped and
- * the sections come back CLOSED: the default of a session opened from scratch, which
- * is predictable. Guessing is the one thing worth avoiding here.
- */
-const transcriptSize = new Map<string, number>();
-
-function noteTranscriptSize(id: string | undefined, size: number): void {
-  const key = draftKey(id);
-  const previous = transcriptSize.get(key);
-  transcriptSize.set(key, size);
-  if (previous === undefined || size >= previous) return; // first visit, or it grew
-  const mem = viewMemory.get(key);
-  if (mem) mem.open = [];
-}
-
-/** Put the expanded sections back (no-op on a first visit). Never the scroll: every
- * open lands on the end (see `paintPin`), which is the one position that means the same
- * thing before and after a rebuild. */
-function restoreViewMemory(id: string | undefined): void {
-  const mem = viewMemory.get(draftKey(id));
-  if (!mem) return;
-  // What was open. The live streaming block is skipped: it follows the stream, not
-  // the saved state. Sections replayed LIVE after this point start collapsed (they
-  // are recreated, not restored) — clicking one is the only cost, and it is the
-  // honest one: a live bubble can differ on every rebuild.
-  const open = new Set(mem.open);
-  transcriptSections().forEach((body, i) => {
-    if (body === currentThinkingBlock) return;
-    const wantOpen = open.has(i);
-    setBodyFold(body, wantOpen);
-  });
-}
-
 // ── Pending messages (queue/steer) typed while the session works: rendered by
 // pending-section.ts; the host is the source of truth (it re-pushes on reload). ──
 /** Client id counter for the pending messages this panel sends. */
@@ -474,6 +404,14 @@ const homeShell = createHomeShell({
   post: (msg) => vscode.postMessage(msg as Parameters<typeof vscode.postMessage>[0]),
   afterPaint: updateTranscriptActions,
   expandSessions: () => setSessionsExpanded(true),
+});
+
+// What you had open, per session (see view-memory.ts). The sections are the transcript's own, read
+// when asked; the live thinking block is the one that follows the STREAM, not the saved state.
+const viewMemory = createViewMemory({
+  sections: () => Array.from(messagesEl.querySelectorAll<HTMLElement>(TRANSCRIPT_SECTIONS)),
+  live: () => currentThinkingBlock,
+  setFold: setBodyFold,
 });
 
 /**
@@ -1187,7 +1125,7 @@ function addOldSummariesLine(count: number): HTMLDivElement {
 function renderMessages(msgs: ChatMsg[]): boolean {
   // A transcript that SHRANK was rewritten in the middle (a compaction, a ✂ cut, a
   // branch): the positionally-keyed open sections no longer point at what they did.
-  noteTranscriptSize(activeId, msgs.length);
+  viewMemory.noteSize(activeId, msgs.length);
   historyLength = msgs.length;
   const outputs = new Map<string, string>();
   for (const m of msgs) {
@@ -2705,7 +2643,7 @@ window.addEventListener("message", (e) => {
       const wasAtEnd = follow.atEnd();
       // Sections survive the rebuild too (the ANCHOR below owns the scroll): folding
       // everything back on every run-end refresh is the same loss as on a switch.
-      stashViewMemory(activeId);
+      viewMemory.stash(activeId);
       follow.wipeTranscript();
       resetStreamState();
       // A refresh rebuilds the transcript from host messages; drop the stale
@@ -2736,7 +2674,7 @@ window.addEventListener("message", (e) => {
       // to the prompt so the user can keep typing from the clean point.
       if (Array.isArray(msg.skills)) renderSkills(msg.skills);
       // Open sections back, scroll NOT (the anchor below is authoritative there).
-      restoreViewMemory(activeId);
+      viewMemory.restore(activeId);
       // The content is settled: the END for whoever was at it, the ANCHOR for whoever had parked.
       // Off the clock is not a reason to refuse: this position belonged to the reader.
       follow.recoverPosition(wasAtEnd, () => follow.restoreAnchor(anchor));
@@ -3135,16 +3073,11 @@ function renderViewState(state: {
   if (prevActiveId !== activeId) {
     compositions.stash(prevActiveId);
     compositions.restore(activeId);
-    stashViewMemory(prevActiveId);
+    viewMemory.stash(prevActiveId);
   }
   // A session that no longer exists (closed tab, deleted): free its draft.
   compositions.prune(openIds);
-  for (const key of [...viewMemory.keys()]) {
-    if (key && !openIds.includes(key)) viewMemory.delete(key);
-  }
-  for (const key of [...transcriptSize.keys()]) {
-    if (key && !openIds.includes(key)) transcriptSize.delete(key);
-  }
+  viewMemory.prune(openIds);
   // Focus is per session too: a closed tab's arming goes with it (see `focus.prune`)…
   focus.prune(openIds);
   // …and the mode on screen is THIS session's, applied before anything is drawn: a switch back to
@@ -3212,7 +3145,7 @@ function renderViewState(state: {
   // halfway down — a saved offset would point into a transcript that has grown since, and the
   // last message is where a conversation is picked up.
   follow.armPaintPin(); // a fresh context opens at its end: a paint, not a follow (see the flag)
-  restoreViewMemory(activeId);
+  viewMemory.restore(activeId);
   // The accent fill under every knob follows its value, and a config push is what moves them
   // without an `input` event (renderContextWindow & co. write `.value` directly).
   syncRangeFills();
