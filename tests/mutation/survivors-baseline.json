@@ -486,32 +486,20 @@
       ]
     },
     "compactor": {
-      "measured": "2026-11-28",
-      "mutants": 590,
+      "measured": "2026-12-20",
+      "mutants": 523,
       "survivors": [
         {
           "file": "src/core/sessions/compactor.ts",
           "mutator": "ConditionalExpression",
           "replacement": "false",
-          "count": 10
+          "count": 3
         },
         {
           "file": "src/core/sessions/compactor.ts",
           "mutator": "ConditionalExpression",
           "replacement": "true",
-          "count": 8
-        },
-        {
-          "file": "src/core/sessions/compactor.ts",
-          "mutator": "EqualityOperator",
-          "replacement": "at < activeStart",
-          "count": 1
-        },
-        {
-          "file": "src/core/sessions/compactor.ts",
-          "mutator": "EqualityOperator",
-          "replacement": "at <= 0",
-          "count": 1
+          "count": 3
         },
         {
           "file": "src/core/sessions/compactor.ts",
@@ -522,31 +510,7 @@
         {
           "file": "src/core/sessions/compactor.ts",
           "mutator": "EqualityOperator",
-          "replacement": "safe <= 0",
-          "count": 1
-        },
-        {
-          "file": "src/core/sessions/compactor.ts",
-          "mutator": "EqualityOperator",
           "replacement": "safe >= 0",
-          "count": 3
-        },
-        {
-          "file": "src/core/sessions/compactor.ts",
-          "mutator": "EqualityOperator",
-          "replacement": "tokensBefore < keepTokens",
-          "count": 1
-        },
-        {
-          "file": "src/core/sessions/compactor.ts",
-          "mutator": "LogicalOperator",
-          "replacement": "safe > 0 || visible[safe]?.role !== \"user\"",
-          "count": 1
-        },
-        {
-          "file": "src/core/sessions/compactor.ts",
-          "mutator": "MethodExpression",
-          "replacement": "all",
           "count": 1
         },
         {
@@ -564,12 +528,6 @@
         {
           "file": "src/core/sessions/compactor.ts",
           "mutator": "OptionalChaining",
-          "replacement": "all[activeStart].synthetic",
-          "count": 1
-        },
-        {
-          "file": "src/core/sessions/compactor.ts",
-          "mutator": "OptionalChaining",
           "replacement": "messages[beforeIdx].meta.inputTokens",
           "count": 1
         },
@@ -578,12 +536,6 @@
           "mutator": "OptionalChaining",
           "replacement": "messages[lastIdx].meta.inputTokens",
           "count": 1
-        },
-        {
-          "file": "src/core/sessions/compactor.ts",
-          "mutator": "OptionalChaining",
-          "replacement": "visible[safe].role",
-          "count": 3
         },
         {
           "file": "src/core/sessions/compactor.ts",
@@ -601,7 +553,7 @@
           "file": "src/core/sessions/compactor.ts",
           "mutator": "StringLiteral",
           "replacement": "\"\"",
-          "count": 4
+          "count": 1
         }
       ]
     },

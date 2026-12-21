@@ -18,8 +18,8 @@
   "concurrency": 4,
   "timeoutMS": 60000,
   "thresholds": {
-    "high": 92.77,
-    "low": 92.6,
-    "break": 92.6
+    "high": 97.13,
+    "low": 97,
+    "break": 97
   }
 }

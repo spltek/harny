@@ -1835,6 +1835,64 @@ describe("compactHistory — the contract with the summarizer", () => {
     // The transcript is ordered by timestamp: the answer must come AFTER its question.
     expect(out.history[q + 1].timestamp).toBe(out.history[q].timestamp + 1);
   });
+
+  it("a single exchange is left ALONE: nothing is older than what fits, no model call", async () => {
+    // The shortest session there is: one question and its answer. There is no older span to
+    // move, so a compaction here could only spend a request to rewrite the exchange it must
+    // then keep — and the caller reads null as "the window did not move", which is the truth.
+    const { compactor, calls } = stubCompactor(["## Goal\nok"]);
+    expect(await compactHistory([u("p0"), a("x0")], base(compactor))).toBeNull();
+    expect(calls).toHaveLength(0);
+  });
+
+  it("a session that is a CHECKPOINT and one exchange is left alone too", async () => {
+    // The state after a previous compaction: the synthetic pair IS the older history, and the
+    // planner keeps it out of the span on purpose (it is handed over separately). So there is
+    // still nothing to summarize, and the second compaction must not re-summarize the first.
+    const checkpoint: ChatMessage[] = [
+      { role: "user", content: "Summary of past interactions", timestamp: 1, synthetic: true },
+      { role: "assistant", content: "## Goal\nwork", timestamp: 2, synthetic: true },
+    ];
+    const { compactor, calls } = stubCompactor(["## Goal\nok"]);
+    const history = [...checkpoint, ...turnsOf(1)];
+    expect(await compactHistory(history, base(compactor))).toBeNull();
+    expect(calls).toHaveLength(0);
+  });
+
+  it("an EMPTY reply is a FAILED compaction: null, and the window does not move", async () => {
+    // An empty stream is the failure that used to be indistinguishable from "nothing to do":
+    // the caller must be told the request produced nothing (null), not be handed a rebuilt
+    // history whose state document is blank — that would delete the span it claims to carry.
+    const { compactor, calls } = stubCompactor([""]);
+    const raw: string[] = [];
+    expect(await compactHistory(turnsOf(20), { ...base(compactor), onUnusableReply: (r) => raw.push(r) })).toBeNull();
+    expect(raw).toEqual([""]);
+    expect(calls).toHaveLength(2); // ONE retry, then the empty stream is reported
+  });
+
+  it("a REFUSAL is a failed compaction too: the reply is reported, nothing is written", async () => {
+    // A guard model or a lost thread answers with prose that is not the document. Guarding on
+    // the two headings is what tells it apart from a summary; if this ever accepted it, the
+    // span would be replaced by "I can't help with that" and the work would be GONE.
+    const { compactor } = stubCompactor(["I can't help with that."]);
+    const raw: string[] = [];
+    expect(await compactHistory(turnsOf(20), { ...base(compactor), onUnusableReply: (r) => raw.push(r) })).toBeNull();
+    expect(raw).toEqual(["I can't help with that."]);
+  });
+
+  it("a landing point of ZERO still compacts — down to the last whole turn", async () => {
+    // The structural minimum: the boundary where the budget asks for nothing at all. It can
+    // never keep less than ONE whole group (a plan that kept nothing would erase the session),
+    // and it must still produce a state document rather than an empty plan.
+    const { compactor, calls } = stubCompactor(["Summary of past interactions\n---\n## Goal\nwork"]);
+    const msgs = turnsOf(6);
+    const out = (await compactHistory(msgs, { ...base(compactor), targetTokens: 0 }))!;
+    expect(calls).toHaveLength(1);
+    expect(out.kept).toEqual(msgs.slice(-2)); // the last question and its answer, verbatim
+    expect(out.summarized).toEqual(msgs.slice(0, -2));
+    expect(out.keepBudgetTokens).toBe(0);
+    expect(out.history).toHaveLength(4); // the two synthetic rows + the last turn
+  });
 });
 
 describe("planCompactionToBudget — the cut itself", () => {

@@ -68,6 +68,8 @@ interface CompactionPlan {
 
 /** Rough token estimate: ~4 chars per token. */
 export function estimateTokens(text: string): number {
+  // A FAST PATH, and the mutant that deletes it is EQUIVALENT (it is in the mutation baseline): an
+  // empty string leaves both counters at 0 and the arithmetic below answers the same 0.
   if (!text) return 0;
   let ascii = 0;
   let wide = 0;
@@ -199,6 +201,9 @@ export function estimateWindowTokens(messages: ChatMessage[]): number {
 export function realWindowTokens(messages: ChatMessage[], from = 0): number | undefined {
   const lastIdx = lastAssistantWithUsage(messages, from, messages.length);
   if (lastIdx < 0) return undefined;
+  // The `?.` on both reads below is an equivalent mutant: `lastAssistantWithUsage` only ever
+  // returns an index whose `meta.inputTokens` IS a number, and its "no usage" answer (-1) is
+  // handled above and by the `beforeIdx >= 0` guard.
   const lastInput = messages[lastIdx].meta?.inputTokens ?? 0;
   const beforeIdx = lastAssistantWithUsage(messages, 0, from);
   const base = beforeIdx >= 0 ? (messages[beforeIdx].meta?.inputTokens ?? 0) : 0;
@@ -326,6 +331,11 @@ export function clampTargetPercent(value: number, thresholdPercent: number, floo
 /** Coerce a JSON message value into a landing %: MISSING means AUTO, `0` means minimum. */
 export function toTargetPercent(value: unknown, thresholdPercent: number, floorPercent = PERCENT_UNIT): number {
   const t = Number.isFinite(thresholdPercent) ? Math.round(thresholdPercent) : DEFAULT_COMPACTION.thresholdPercent;
+  // The `undefined` half is redundant BY CLAMP — `Number(undefined)` is NaN, which
+  // {@link clampTargetPercent} already resolves to `autoTargetPercent(t)` and then floors — so the
+  // mutant that drops it survives as equivalent. Its one disagreement needs a threshold ≤ 1 %, where
+  // the clamp has no room for the auto value at all. The `null` half is NOT equivalent (`Number(null)`
+  // is 0, the deliberate "free everything") and is pinned by a test.
   if (value === undefined || value === null) return autoTargetPercent(t);
   return clampTargetPercent(Number(value), thresholdPercent, floorPercent);
 }
@@ -459,6 +469,10 @@ export function planCompactionToBudget(messages: ChatMessage[], keepTokens: numb
     // call and its results — `safeBudgetedCut` walked back over those). The caller logs it.
     if (worthACall(safe)) {
       start = safe;
+      // The `"user"` comparison is an equivalent mutant in the baseline, and provably so: a `user`
+      // at `safe` OPENS a turn, so the group `snapCutToGroup` snapped to would BE `safe`, and
+      // `summarize(safe)` — the branch condition above — is empty. `worthACall(safe)` would be false
+      // and this line would never run. Reaching it therefore means the cut is inside the turn.
       splitTurn = visible[safe].role !== "user";
     }
   }
@@ -516,6 +530,10 @@ function budgetedCut(visible: ChatMessage[], budgetTokens: number): number {
  */
 function safeBudgetedCut(visible: ChatMessage[], budgetTokens: number): number {
   let safe = budgetedCut(visible, budgetTokens);
+  // `safe > 0` is an equivalent mutant in the baseline, both halves of it: a conversation never
+  // OPENS on a tool result — `conversationFaults` calls that an `orphan_tool_result` — so index 0 is
+  // never a `tool`, and the other spellings only differ by reading `visible[-1]` on a history that
+  // cannot exist.
   while (safe > 0 && visible[safe].role === "tool") safe--;
   return safe;
 }
@@ -682,6 +700,11 @@ Write it in the SAME language as the transcript. Never invent details absent fro
  * user bubble. */
 export function splitSummary(text: string): { prompt: string; response: string } {
   const trimmed = text.trim();
+  // Four mutants survive here and all four are equivalents. The `^` and the `$`: the lazy first
+  // group already starts at 0 and the greedy tail already runs to the end, so an unanchored match
+  // finds the same separator and captures the same two halves. The two `.trim()` TRUTHINESS tests:
+  // `trimmed` is trimmed, a separator needs a newline before it and this one leaves no whitespace
+  // after it, so neither half can be blank once the regex has matched at all.
   const m = /^([\s\S]*?)\r?\n\s*-{3,}\s*\r?\n([\s\S]*)$/.exec(trimmed);
   if (m && m[1].trim() && m[2].trim()) return { prompt: m[1].trim(), response: m[2].trim() };
   return {
@@ -794,6 +817,8 @@ export function maxSummaryInputTokens(windowTokens: number, outputCap: number, s
  */
 export function compactionSpanTokens(messages: ChatMessage[], targetTokens: number, maxOutputTokens: number): number {
   const plan = planForTarget(messages, targetTokens, maxOutputTokens).plan;
+  // The `0` arm is an equivalent mutant (in the baseline): an empty span serializes to "", which
+  // `estimateTokens` answers as 0 anyway. The arm is here to say the intent out loud.
   return plan.toSummarize.length === 0 ? 0 : estimateTokens(serializeConversation(plan.toSummarize));
 }
 
@@ -805,6 +830,8 @@ export function buildSummaryMessages(
   keptPreview?: string,
 ): { role: "system" | "user"; content: string }[] {
   const text = serializeConversation(toSummarize);
+  // The `typeof` half is an equivalent mutant for a typed caller: a non-number cannot be both
+  // passed and `> 0`. Both directions of the resulting `Budget:` line are pinned by tests.
   const budget =
     typeof maxSummaryTokens === "number" && maxSummaryTokens > 0
       ? `\nBudget: the WHOLE summary must stay under roughly ${maxSummaryTokens} tokens (about ${Math.max(
@@ -948,6 +975,8 @@ export class Compactor {
     // ONE compression pass, and only the SHORTER of the two is kept. Bounded to a
     // single extra call on purpose — a loop over a summary would spend more
     // context than it frees.
+    // `budget > 0` relaxed to `>= 0` is an equivalent mutant: the bare `budget &&` in front of it
+    // already excludes the 0 it would add.
     if (budget && budget > 0 && out && estimateTokens(out) > Math.ceil(budget * SUMMARY_OVERSHOOT)) {
       const squeezed = await this.requestSummary(
         compressSummaryMessages(out, budget),
@@ -961,7 +990,7 @@ export class Compactor {
     // An EMPTY reply is a FAILURE, not a document. Fabricating "## Progress / No details
     // available." here was worse than useless: it PASSES the structural check while
     // carrying nothing, and it replaces the previous state instead of preserving it. The
-    // caller turns this into the trim, which carries that state verbatim.
+    // caller turns this into a FAILED compaction, which leaves the window where it was.
     return trimmed;
   }
 
