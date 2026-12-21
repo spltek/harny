@@ -7,7 +7,6 @@ import { createAlertModal, createNameModal } from "./modals";
 import { createDbVacuum, type DbVacuumResult } from "./db-vacuum";
 import { createSessionsManager, fmtDate } from "./sessions-manager";
 import { createProvidersController } from "./providers-controller";
-import { MAX_ATTACHMENT_CHARS, MAX_IMAGE_BYTES } from "../attachment-limits";
 import { renderMarkdown } from "./markdown";
 import { createPendingSection } from "./pending-section";
 import type { PendingViewItem } from "./pending-section";
@@ -31,7 +30,7 @@ import {
 import { clampTemperature, clampTopP, TEMPERATURE_MAX, TEMPERATURE_MIN, TEMPERATURE_STEP } from "../temperature";
 // Icon/glyph artwork is FILES under media/icons/, never markup in here (see
 // src/chat/icons.ts): this module only names the icon and its size.
-import { icon, toolIcon, fileBadgeIcon } from "../icons";
+import { icon, toolIcon } from "../icons";
 import { setFold, toggleMarkup } from "./fold";
 import { folderAction, folderActionLabel } from "./session-folder";
 import { createFind } from "./find";
@@ -41,6 +40,8 @@ import { createMcpEditor } from "./mcp-editor";
 import { createNumberField, type NumberBounds } from "./num-field";
 import { createCompactionPolicy, type CompactionPreview } from "./compaction-policy";
 import { createGuardrails } from "./guardrails";
+import { createAttachments, type AttachedFile } from "./attachments";
+import { attachmentIcon, formatBytes } from "./attach-files";
 import { rafThrottle } from "./raf-throttle";
 // The one hover-explanation mechanism for the whole panel, and the catalog it reads its text
 // from: no prose lives in this file any more (see src/i18n/).
@@ -134,8 +135,6 @@ const insertHintWord = document.getElementById("insert-hint-word") as HTMLSpanEl
 const insertHintLabel = insertHintWord.querySelector(".mode-pill-label") as HTMLSpanElement;
 const abortBtn = document.getElementById("abort-btn") as HTMLButtonElement;
 const attachBtn = document.getElementById("attach-btn") as HTMLButtonElement;
-const attachmentChips = document.getElementById("attachment-chips") as HTMLDivElement;
-const attachNotice = document.getElementById("attach-notice") as HTMLDivElement;
 const modelBtn = document.getElementById("model-btn") as HTMLButtonElement;
 const thinkingRadios = Array.from(document.querySelectorAll<HTMLInputElement>('input[name="thinking-level"]'));
 const ctxRange = document.getElementById("ctx-range") as HTMLInputElement;
@@ -222,20 +221,17 @@ let aborted = false;
 let terminalShown = false;
 const pendingToolCalls = new Map<string, HTMLDivElement>();
 
-// ── Pending attachments: files picked via the "+" button and queued for the
-// next send. Per session (they belong to that session's draft) and PERSISTED across a
-// webview reload since this change — see persistCompositions for the size budget. ──
-interface AttachedFile extends ViewAttachment {
-  /** Required HERE, optional in the message shape: the host re-reads the file from disk when
-   * the prompt is finally sent, so a draft without a path would be a draft nobody can send. */
-  path: string;
-  isImage: boolean;
-  /** Inlined text, read at pick time (the host never re-reads it for the model context). */
-  content?: string;
-  /** The file vanished or moved between picking and sending: ask the user to re-pick. */
-  needsReattach?: boolean;
-}
-let attachedFiles: AttachedFile[] = [];
+// ── Pending attachments: files picked via the "+" button, dropped or pasted and queued
+// for the next send. Per session (they belong to that session's draft) and PERSISTED across a
+// webview reload — see persistCompositions for the size budget. The queue, the chips and the
+// three gestures live in attachments.ts. ──
+const attach = createAttachments({
+  post: (message) => vscode.postMessage(message),
+  setTip,
+  openImage: openImageLightbox,
+  insertPrompt: insertIntoPrompt,
+  focusPrompt,
+});
 
 // ── Per-session COMPOSITION: the prompt AND its attachments ──
 /**
@@ -257,8 +253,9 @@ function draftKey(id: string | undefined): string {
 function stashComposition(id: string | undefined): void {
   const key = draftKey(id);
   const text = inputEl.value;
-  if (!text && attachedFiles.length === 0) compositions.delete(key);
-  else compositions.set(key, { text, files: attachedFiles.slice() });
+  const files = attach.files();
+  if (!text && files.length === 0) compositions.delete(key);
+  else compositions.set(key, { text, files });
   persistCompositions();
 }
 
@@ -266,8 +263,7 @@ function stashComposition(id: string | undefined): void {
 function restoreComposition(id: string | undefined): void {
   const saved = compositions.get(draftKey(id));
   inputEl.value = saved?.text ?? "";
-  attachedFiles = saved ? saved.files.slice() : [];
-  renderAttachmentChips();
+  attach.replace(saved ? saved.files.slice() : []);
   resizeInput();
 }
 
@@ -290,10 +286,7 @@ function returnSteerToComposition(msg: { sessionId?: string; text?: string; atta
   if (msg.sessionId === activeId) {
     // The live box IS this session's composition: the map is only written when switching away.
     inputEl.value = append(inputEl.value);
-    if (files.length > 0) {
-      attachedFiles = attachedFiles.concat(files);
-      renderAttachmentChips();
-    }
+    if (files.length > 0) attach.append(files);
     resizeInput();
     focusPrompt();
     return;
@@ -454,9 +447,6 @@ let pendingSeq = 0;
 /** History length at the last full render; the LIVE user bubble's index for the
  * ✂ cut key is this value (the new message is appended at that position). */
 let historyLength = 0;
-
-/** Bytes sniffed to decide whether a File with an unhelpful name is text (see looksLikeTextFile). */
-const TEXT_SNIFF_BYTES = 512;
 
 // ── Throttled markdown rendering for LONG streaming text ──
 // Re-rendering markdown on every delta janks the panel with long outputs
@@ -1910,57 +1900,6 @@ function addSwitchToBuildBanner(reason: "preview" | "blocked"): void {
       : "Prepared as previews in Analyze — switch to Build to apply.";
   el.appendChild(text);
   messagesEl.appendChild(el);
-}
-
-/** Large, per-type icon for a non-image attachment: the category picks the
- * COLOUR and the label (data), the document shape itself is artwork and lives
- * in media/icons/file-badge.svg. */
-function attachmentIcon(name: string, size = 44): string {
-  const ext = (name.split(".").pop() ?? "").toLowerCase();
-  const code = [
-    "js",
-    "jsx",
-    "ts",
-    "tsx",
-    "py",
-    "rb",
-    "go",
-    "rs",
-    "java",
-    "c",
-    "cc",
-    "cpp",
-    "h",
-    "hpp",
-    "cs",
-    "php",
-    "swift",
-    "kt",
-    "sh",
-    "bash",
-    "zsh",
-    "sql",
-    "html",
-    "css",
-    "scss",
-    "vue",
-    "svelte",
-  ];
-  const sheet = ["csv", "tsv", "xls", "xlsx", "ods"];
-  const archive = ["zip", "tar", "gz", "tgz", "rar", "7z", "bz2"];
-  const data = ["json", "jsonc", "yaml", "yml", "toml", "xml"];
-  let color = "#9a9a9a";
-  let label = ext ? ext.toUpperCase().slice(0, 3) : "FILE";
-  if (ext === "pdf") color = "#e06c75";
-  else if (ext === "md") {
-    color = "#a98dff";
-    label = "MD";
-  } else if (code.includes(ext)) color = "#61afef";
-  else if (sheet.includes(ext)) color = "#98c379";
-  else if (archive.includes(ext)) color = "#e5c07b";
-  else if (data.includes(ext)) color = "#e5c07b";
-  else if (["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"].includes(ext)) color = "#56b6c2";
-  return fileBadgeIcon(label, color, size);
 }
 
 function messageAttachmentRow(attachments: ViewAttachment[], images?: string[]): HTMLDivElement {
@@ -3436,86 +3375,6 @@ function resizeInput(): void {
 }
 
 // ── Attachments: chips below the textarea, sent with the next message ──
-function formatBytes(n: number): string {
-  if (!Number.isFinite(n) || n <= 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB"];
-  let value = n;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit++;
-  }
-  return `${value >= 10 || unit === 0 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
-}
-
-function renderAttachmentChips(): void {
-  attachmentChips.innerHTML = "";
-  attachmentChips.classList.toggle("hidden", attachedFiles.length === 0);
-  attachedFiles.forEach((file, index) => {
-    const chip = document.createElement("span");
-    chip.className = "attach-chip";
-    chip.title = file.path || file.name;
-
-    // Pasted/picked images carry their data URI: show a clickable thumbnail.
-    if (file.dataUri) {
-      const thumb = document.createElement("img");
-      thumb.className = "attach-thumb";
-      thumb.src = file.dataUri;
-      thumb.alt = file.name;
-      setTip(thumb, "attach.enlarge");
-      thumb.addEventListener("click", (e) => {
-        e.stopPropagation();
-        openImageLightbox(file.dataUri as string, file.name);
-      });
-      chip.appendChild(thumb);
-    }
-
-    const name = document.createElement("span");
-    name.className = "attach-name";
-    name.textContent = file.name;
-    // A file that came back from a reload without its payload says so, on the chip:
-    // the ⚠ is the only warning before send() refuses it.
-    if (file.needsReattach) {
-      chip.classList.add("attach-stale");
-      chip.title = `${file.path || file.name} — too large to keep across a reload: re-attach it`;
-      const warn = document.createElement("span");
-      warn.className = "attach-warn";
-      warn.textContent = "⚠";
-      chip.appendChild(warn);
-    }
-    // Non-image files get the SAME per-type icon as the message cards, small.
-    if (!file.dataUri) {
-      const badge = document.createElement("span");
-      badge.className = "attach-icon";
-      badge.innerHTML = attachmentIcon(file.name, 16);
-      chip.appendChild(badge);
-    }
-
-    const size = document.createElement("span");
-    size.className = "attach-size";
-    size.textContent = formatBytes(file.size);
-
-    const remove = document.createElement("button");
-    remove.type = "button";
-    remove.className = "attach-remove";
-    remove.textContent = "\u00d7";
-    setTip(remove, "attach.remove");
-    remove.addEventListener("click", () => {
-      attachedFiles.splice(index, 1);
-      renderAttachmentChips();
-      focusPrompt();
-    });
-
-    chip.append(name, size, remove);
-    attachmentChips.appendChild(chip);
-  });
-}
-
-function clearAttachments(): void {
-  if (attachedFiles.length === 0) return;
-  attachedFiles = [];
-  renderAttachmentChips();
-}
 // The queue/steer footer lives in its own module (pending-section.ts): the section
 // with its counts, the per-bubble fold and the two commands. It is built once at
 // load, with the DOM it owns and the ONE way it may talk to the host.
@@ -3661,7 +3520,7 @@ function send(): void {
   // — the paint, the compaction and the run. Only if the compaction frees nothing does the host
   // take the paint back with a typed refusal. The footer still carries the fact as a card.
   const text = inputEl.value.trim();
-  const attachments = attachedFiles.slice();
+  const attachments = attach.files();
   // A file whose payload could not survive a reload must NOT be sent as an empty
   // attachment: the model would receive a name and nothing else, and the mistake would
   // look like a successful send. Ask for it again instead.
@@ -3676,7 +3535,7 @@ function send(): void {
   const effectiveMode: "queue" | "steer" = effectiveSendMode();
   inputEl.value = "";
   inputEl.style.height = "auto"; // back to a single line for the next message
-  clearAttachments();
+  attach.clear();
   clearComposition(activeId);
   if (streamingActive) {
     // The session works: the message is pending. The HOST owns the bubble (it
@@ -3722,7 +3581,7 @@ sendBtn.addEventListener("click", (e) => {
 });
 attachBtn.addEventListener("click", () => {
   // A new attempt supersedes the old verdict: the notice reports the last GESTURE, and this is one.
-  showAttachNotice("");
+  attach.clearNotice();
   vscode.postMessage({ type: "pickFiles" });
 });
 // The insert-in hint is an INDICATOR only (no click handler); its state is
@@ -3787,98 +3646,6 @@ document.addEventListener("contextmenu", (e) => {
   if (target.closest("button, select, label, summary, a, .tool-header, .thinking-header")) e.preventDefault();
 });
 
-/** Read a dragged/pasted File as a base64 data URL. */
-function readAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result ?? ""));
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
-  });
-}
-
-function extFromMime(mime: string): string {
-  const map: Record<string, string> = {
-    "image/png": "png",
-    "image/jpeg": "jpg",
-    "image/gif": "gif",
-    "image/webp": "webp",
-    "image/bmp": "bmp",
-  };
-  return map[mime] ?? "png";
-}
-
-function readAsText(file: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result ?? ""));
-    reader.onerror = () => reject(reader.error);
-    reader.readAsText(file);
-  });
-}
-
-function readAsBytes(blob: Blob): Promise<Uint8Array> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer));
-    reader.onerror = () => reject(reader.error);
-    reader.readAsArrayBuffer(blob);
-  });
-}
-
-/** Text-like mime types / extensions we can inline as a text attachment. */
-function isTextLikeFile(mime: string, name: string): boolean {
-  if (mime.startsWith("text/")) return true;
-  if (/^application\/(json|xml|javascript|x-yaml|yaml)\b/.test(mime)) return true;
-  return /\.(txt|md|markdown|json|jsonc|ya?ml|xml|html?|css|scss|less|js|jsx|ts|tsx|py|rb|go|rs|java|c|cc|cpp|h|hpp|cs|sh|bash|zsh|sql|csv|log|ini|toml|env)$/i.test(
-    name,
-  );
-}
-
-/** True for a single-line absolute path or file:// URI (a pasted path).
- *
- * Kept for the ONE caller that has an authoritative answer already — Electron's `File.path` on an
- * OS drag — where the question is "did the drag hand me a real location?" and not "does this text
- * look like one?". Everything a READER types goes through `pathCandidate`, which is generous on
- * purpose and cannot lose text (see there). */
-function looksLikePath(text: string): boolean {
-  if (!text || text.includes("\n")) return false;
-  return /^(file:\/\/|\/|[A-Za-z]:[\\/]|\\\\)/.test(text.trim());
-}
-
-/** Recognise a pasted or dropped string as a PLACE, and return it as written (`undefined` = text).
- *
- * This is the decision the whole gesture hangs on, and it decides an ATTEMPT — never an outcome: a
- * candidate the host cannot take comes back as text (see the `attachRefused` handler), so a generous
- * guess costs one round trip and nothing else. Generosity is the point. The old rule demanded a
- * leading `/`, so `~/proj`, `src/chat/webview/view.ts` and `C:\dev\app` were never even TRIED,
- * while `/qualcosa` — a placeholder as often as it is a path — was tried and then loudly refused.
- *
- * Deliberately NOT a path, however path-shaped it looks:
- *   · anything spanning lines — a path is one line, a snippet is not;
- *   · a URL (`https://…`, `mailto:`): that is a reference to READ, and Harny acts on it as a link in
- *     the prompt (`WebFetch` is the tool for it), not as a file on disk;
- *   · a lone `/`, `~`, `.` or `..` — nothing there to open.
- *
- * A space is allowed in an ABSOLUTE shape only (`/Users/me/My Project` is a folder people have), and
- * never in the relative one: prose carries slashes too (`and/or`, `12/04`, `GET /api/health`), and
- * a space is the fence that keeps a sentence from becoming an attachment attempt. A command line
- * (`/bin/zsh -lc …`) therefore IS a candidate — it resolves to nothing, and comes back as text. */
-function pathCandidate(raw: string): string | undefined {
-  const text = raw.trim();
-  if (text === "" || text.length > 4096) return undefined;
-  if (/[\r\n]/.test(text)) return undefined;
-  if (/^file:\/\//i.test(text)) return text;
-  // A scheme that is not a drive letter is a URL (http, https, mailto, vscode-remote…).
-  if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(text) && !/^[A-Za-z]:[\\/]/.test(text)) return undefined;
-  if (text === "/" || text === "~" || text === "." || text === "..") return undefined;
-  // Absolute, home-relative, drive and UNC shapes: these may hold a SPACE.
-  if (/^([\\/]|~[\\/]|[A-Za-z]:[\\/])/.test(text)) return text;
-  // Workspace- or dot-relative: `src/chat/webview/view.ts`, `./src`, `../lib` — ONE token.
-  if (/^[\w.@+-]+(?:[\\/][\w.@+-]+)+[\\/]?$/.test(text)) return text;
-  return undefined;
-}
-
 /** Put text into the prompt at the caret, as if it had been typed there.
  *
  * The callers are the gestures that had to SWALLOW text to find out whether it named a file — a
@@ -3895,333 +3662,11 @@ function insertIntoPrompt(text: string): void {
   inputEl.focus();
 }
 
-/** A unique "Image from clipboard" label (numbering extra ones). */
-function uniqueClipboardImageName(): string {
-  const base = "Image from clipboard";
-  const used = new Set(attachedFiles.map((f) => f.name));
-  if (!used.has(base)) return base;
-  let n = 2;
-  while (used.has(`${base} ${n}`)) n++;
-  return `${base} ${n}`;
-}
-
-/** The last segment of a path: the sentence names the thing, not its location. */
-function attachName(path: string): string {
-  return (
-    path
-      .split(/[\\/]/)
-      .filter((p) => p.length > 0)
-      .pop() ?? path
-  );
-}
-
-/** The host refused a path this gesture DRAGGED at (a file that moved mid-drag, one it cannot
- * read). The reason travels as a code and the SENTENCE lives here: the panel is where the reader is
- * looking, and a message the host wrote would land in the transcript's voice. A folder never gets
- * here — it is not a refusal, it is a place Harny can go and look (see folderAsTextText). */
-function attachRefusalText(path: string, reason: unknown): string {
-  const name = attachName(path);
-  if (reason === "missing") {
-    return `Nothing to attach: “${name}” is not there any more. It may have moved since the drag started.`;
-  }
-  return `Nothing to attach: “${name}” could not be read.`;
-}
-
-/** A folder is not a thing to attach, and it is not a failure either: the PATH is what Harny needs
- * to go and look inside, so the path goes into the prompt as text.
- *
- * Refusing a folder — worse, swallowing the text it was pasted AS — was a limit with nothing behind
- * it: `/qualcosa`, `~/proj`, `src/chat` are PLACES, and telling the model where to look is exactly
- * what a prompt is for. Harny can inspect a folder; it just cannot attach one. */
-function folderAsTextText(path: string): string {
-  return `“${attachName(path)}” is a folder: the path is in the prompt, so Harny can look inside.`;
-}
-
-/** Attach one pasted/dropped File: images inline as a data URI, text files
- * inline as their head; binary files (e.g. PDF) are attached with a clear note.
- *
- * Returns TRUE when something was actually attached. The caller needs the difference: a gesture can
- * be HANDLED and still have attached nothing (a file over the limit, an image whose bytes cannot be
- * read), and it used to count those as successes, so the one line that said why was wiped by the
- * same gesture that produced it. The refusal wording belongs here, next to the test that decides it.
- *
- * The SIZE rule is not the same for every kind, and the difference is what a file is FOR:
- *   · an image travels INLINE as a data URI, so its size is the panel's memory and the host cap —
- *     a hard limit, said out loud;
- *   · text is CONTEXT, and only its head is context (30 000 characters survive into the prompt —
- *     see `readTextHead`), so a 40 MB log is a perfectly good attachment and refusing it was a
- *     limit pretending to know better than the reader;
- *   · anything else (a PDF, a zip) has to travel WHOLE, so the same hard limit applies. */
-async function attachPastedFile(file: File, source: "clipboard" | "drop"): Promise<boolean> {
-  if (file.type.startsWith("image/")) {
-    if (file.size > MAX_IMAGE_BYTES) {
-      // A rejected paste/drop reports itself beside the chips too: it is the same gesture, and a
-      // bubble in the transcript would interrupt a live answer to say no.
-      showAttachNotice(
-        `That image is too large (${formatBytes(file.size)}): a preview travels inline, and the limit is ${formatBytes(MAX_IMAGE_BYTES)}.`,
-      );
-      return false;
-    }
-    // Clipboard images have no meaningful file name: call them
-    // "Image from clipboard". Dropped images keep their real name.
-    const name = source === "clipboard" ? uniqueClipboardImageName() : file.name || `image.${extFromMime(file.type)}`;
-    try {
-      attachedFiles.push({ name, path: "", size: file.size, isImage: true, dataUri: await readAsDataUrl(file) });
-      return true;
-    } catch {
-      // A file the reader handed us that cannot be read is a REFUSAL, not silence: before, the chip
-      // simply never appeared and nothing said why (byte order, a truncated download, a locked file).
-      showAttachNotice(`That image could not be read: “${name}” was not attached.`);
-      return false;
-    }
-  }
-  const textLike = await looksLikeTextFile(file);
-  if (!textLike && file.size > MAX_IMAGE_BYTES) {
-    showAttachNotice(
-      `That file is too large (${formatBytes(file.size)}): the limit is ${formatBytes(MAX_IMAGE_BYTES)}.`,
-    );
-    return false;
-  }
-  let content: string | undefined;
-  if (textLike) {
-    try {
-      content = await readTextHead(file);
-    } catch {
-      /* ignore */
-    }
-  }
-  attachedFiles.push({ name: file.name || "file", path: "", size: file.size, isImage: false, content });
-  return true;
-}
-
-/** Can this File be inlined as TEXT? The NAME is a hint, not the answer.
- *
- * `isTextLikeFile` knows the extensions a reader expects to be text, and `Makefile`, `Dockerfile`,
- * `.gitignore` (no extension at all), `.tsv`, `.kt`, `.proto` are not on that list — so they were
- * attached as an empty chip whose only payload, one turn later, was a note saying its content was
- * not available: a file the reader can SEE, handed over and lost. The first bytes decide instead,
- * which is what the host already does for a path (`classifyContent`) — and a declared mime that is
- * not text (pdf, image, zip) is an answer we do not have to sniff twice. */
-async function looksLikeTextFile(file: File): Promise<boolean> {
-  if (isTextLikeFile(file.type, file.name)) return true;
-  if (file.size === 0) return false; // nothing to inline, and "empty" is not "binary"
-  const declared = file.type;
-  if (
-    declared !== "" &&
-    !declared.startsWith("text/") &&
-    !/^application\/(json|xml|javascript|x-yaml|yaml)\b/.test(declared)
-  ) {
-    return false;
-  }
-  try {
-    const head = await readAsBytes(file.slice(0, TEXT_SNIFF_BYTES));
-    // The same fence `isBinaryText` uses on the host: no text encoding produces a NUL byte.
-    for (let i = 0; i < head.length; i++) if (head[i] === 0) return false;
-    return head.length > 0;
-  } catch {
-    return false;
-  }
-}
-
-/** The HEAD of a text file, and only the head — cut where the prompt would cut it anyway, and SAYING
- * so. Reading the whole file would spend the webview's memory on bytes the host drops one message
- * later (`MAX_ATTACHMENT_CHARS`), and it is what made a big log a refusal rather than an attachment.
- * The slice asks for `MAX_ATTACHMENT_CHARS * 4` bytes because UTF-8 spends at most 4 on a character,
- * so the prefix always holds enough; the character cut then happens on the decoded string, where the
- * limit actually lives. */
-async function readTextHead(file: File): Promise<string> {
-  const slice = file.slice(0, MAX_ATTACHMENT_CHARS * 4);
-  const head = await readAsText(slice);
-  if (slice.size >= file.size && head.length <= MAX_ATTACHMENT_CHARS) return head;
-  return `${head.slice(0, MAX_ATTACHMENT_CHARS)}\n\n[Content truncated: the first ${MAX_ATTACHMENT_CHARS} characters of ${formatBytes(file.size)}]`;
-}
-
-/** Drag & drop: VS Code explorer drags arrive as text/uri-list; OS drags as
- * File objects (which may expose a non-standard `path`). Both are handled. */
-async function handleDrop(e: DragEvent): Promise<void> {
-  const dt = e.dataTransfer;
-  // Diagnostic (logged to Output > Harny) so a non-working drop is diagnosable.
-  vscode.postMessage({
-    type: "dragDebug",
-    detail: {
-      types: dt && dt.types ? Array.from(dt.types) : [],
-      files: dt ? dt.files.length : 0,
-      uris: dt?.getData("text/uri-list")?.slice(0, 300) ?? "",
-      text: dt?.getData("text/plain")?.slice(0, 300) ?? "",
-    },
-  });
-
-  // 1) Paths from a VS Code drag (text/uri-list), e.g. the Explorer.
-  const uriList = (dt?.getData("text/uri-list") || "")
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l.length > 0 && !l.startsWith("#"));
-  let attached = false;
-  /** A file the gesture brought that we could NOT take: the notice already names it, and it must
-   *  outlive the gesture (see the verdict below). */
-  let refused = false;
-  for (const uri of uriList) {
-    vscode.postMessage({ type: "attachPath", path: uri });
-    attached = true;
-  }
-
-  // 2) File objects (OS drag): prefer an Electron `path`, else the content.
-  const files = dt ? Array.from(dt.files) : [];
-  const fromItems =
-    files.length === 0 && dt && dt.items
-      ? Array.from(dt.items)
-          .filter((i) => i.kind === "file")
-          .map((i) => i.getAsFile())
-          .filter((f): f is File => !!f)
-      : files;
-  for (const f of fromItems) {
-    const p = (f as unknown as { path?: string }).path;
-    if (p && looksLikePath(p)) vscode.postMessage({ type: "attachPath", path: p });
-    else if (!(await attachPastedFile(f, "drop"))) refused = true;
-    attached = true;
-  }
-
-  // 3) Plain text: a PATH (try to attach it) or anything else (it is a PASTE — see below).
-  // `pathCandidate` already refuses a multi-line payload, so no first-line trimming here: cutting at
-  // the first newline was why a dropped SNIPPET kept only its first line.
-  const rawPlain = dt?.getData("text/plain") ?? "";
-  const candidate = pathCandidate(rawPlain);
-  if (!attached && candidate) {
-    // `gesture: "text"`: the host may refuse it, and then the TEXT must come back (a path that
-    // arrived as text is a place to look, not a broken attachment).
-    vscode.postMessage({ type: "attachPath", path: candidate, gesture: "text" });
-    attached = true;
-  } else if (!attached && rawPlain.trim() !== "") {
-    // A selection dragged out of the editor arrives as text/plain, and the WHOLE window takes the
-    // drop with `preventDefault` — so without this the text was swallowed and the reader was told
-    // "nothing to attach" about text that never had anything to attach. The WHOLE payload goes in,
-    // not the first line: a dropped snippet is a snippet, and cutting it at its first newline lost
-    // every line after it. (Paths are the only single-line case, and they are handled above.)
-    insertIntoPrompt(rawPlain);
-    attached = true;
-  }
-
-  if (fromItems.length > 0) renderAttachmentChips();
-  // ONE gesture, one verdict — and a refusal keeps the line that names the file. Clearing on
-  // `attached` alone wiped it: `attached` says the gesture was HANDLED (a path was posted, a file
-  // was tried), not that every file made it, so a lone 20 MB drop said nothing at all.
-  if (!refused) {
-    if (attached) showAttachNotice("");
-    else showAttachNotice("Nothing to attach: the drop carried no file path and no content. Use + to pick a file.");
-  }
-}
-
-/** The pending expiry of the attach notice (see showAttachNotice). */
-let attachNoticeTimer: number | undefined;
-
-/**
- * Say that a drop carried nothing to attach — under the COMPOSER, for a few seconds.
- *
- * This is feedback on a GESTURE, not a message of the conversation, and it used to be a
- * transcript bubble (`addMessage("assistant", …)`). That was wrong three ways: it landed between
- * the blocks of a still-streaming answer (the reader was mid-turn and the notice had nothing to
- * do with what surrounded it), it wore the assistant's clothes so a warning about a DROP read as
- * something the model had said, and it lived in the DOM only — the next rebuild of the transcript
- * erased it without a trace, so it was either noise or a lie about durability. The place a failed
- * attachment is meaningful is the row the chips land on, so it lives there and it expires on its
- * own; a drop that DOES attach something clears it.
- */
-function showAttachNotice(text: string): void {
-  if (attachNoticeTimer !== undefined) {
-    clearTimeout(attachNoticeTimer);
-    attachNoticeTimer = undefined;
-  }
-  attachNotice.textContent = text;
-  attachNotice.classList.toggle("hidden", text === "");
-  if (text !== "") attachNoticeTimer = window.setTimeout(() => showAttachNotice(""), 8000);
-}
-
-/** Install window-capture drag & drop handlers (works over the whole panel). */
-function installDragAndDrop(): void {
-  let depth = 0;
-  window.addEventListener(
-    "dragover",
-    (e) => {
-      e.preventDefault();
-      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
-    },
-    true,
-  );
-  window.addEventListener(
-    "dragenter",
-    (e) => {
-      e.preventDefault();
-      depth++;
-      document.body.classList.add("drag-over");
-    },
-    true,
-  );
-  window.addEventListener(
-    "dragleave",
-    () => {
-      depth = Math.max(0, depth - 1);
-      if (depth === 0) document.body.classList.remove("drag-over");
-    },
-    true,
-  );
-  window.addEventListener(
-    "drop",
-    (e) => {
-      e.preventDefault();
-      depth = 0;
-      document.body.classList.remove("drag-over");
-      void handleDrop(e);
-    },
-    true,
-  );
-}
-
-/**
- * Paste into the chat:
- *  · images -> attached inline as a data URI;
- *  · text files -> attached inline as text;
- *  · a pasted absolute path / file:// URI -> the host attaches that file;
- *  · plain text -> default behaviour.
- * A file copied in Finder/Explorer often reaches the webview only as its NAME
- * (text), not as a file — then nothing can be attached; use the "+" button.
- */
-async function handlePaste(e: ClipboardEvent): Promise<void> {
-  const data = e.clipboardData;
-  const items = data ? Array.from(data.items) : [];
-  const fileItems = items.filter((i) => i.kind === "file");
-  if (fileItems.length > 0) {
-    e.preventDefault();
-    let refused = false;
-    for (const item of fileItems) {
-      const file = item.getAsFile();
-      if (file && !(await attachPastedFile(file, "clipboard"))) refused = true;
-    }
-    renderAttachmentChips();
-    // Same verdict as a drop: a refusal keeps its own line, a clean paste retires the old one.
-    if (!refused) showAttachNotice("");
-    return;
-  }
-  const rawText = data && typeof data.getData === "function" ? data.getData("text/plain") : "";
-  // `pathCandidate` and not "starts with a slash": pasted text can name a HOME folder (`~/proj`) or
-  // a workspace one (`src/chat`), which the old rule never even tried — and a URL is left as a URL,
-  // because a link belongs in the prompt where Harny can read it, not in a chip.
-  const candidate = pathCandidate(rawText ?? "");
-  if (candidate) {
-    e.preventDefault();
-    // `gesture: "text"` says HOW this path arrived: pasted, not dragged. The host tries the same
-    // attachment, but if it cannot be made the reader gets the text BACK in the prompt instead of
-    // a refusal — `/<qualcosa>` is a placeholder as often as it is a path, and losing it to
-    // "Nothing to attach" was the whole bug (see the `attachRefused` handler).
-    vscode.postMessage({ type: "attachPath", path: candidate, gesture: "text" });
-  }
-  // Otherwise: normal text paste.
-}
-
 inputEl.addEventListener("paste", (e) => {
-  void handlePaste(e);
+  void attach.handlePaste(e);
 });
 
-installDragAndDrop();
+attach.installDragAndDrop();
 inputEl.addEventListener("input", resizeInput);
 inputEl.addEventListener("input", updateSlashMenu);
 // Recompute the height when the input's width changes (panel/window resize),
@@ -5802,48 +5247,14 @@ window.addEventListener("message", (e) => {
       break;
     }
     case "attachRefused": {
-      // The host took a path from a drag/paste and could NOT attach it (see attachRefusalText):
-      // separate from `attachments: []`, which is also a cancelled picker and must stay silent.
-      //
-      // What comes NEXT depends on what the path was and how it arrived, because the panel had to
-      // SWALLOW the reader's text to make the attempt:
-      //   · pasted text (`text`)  → give the very string back, at the caret. The host echoes it RAW
-      //     because `path` is decoded (`file://` unwrapped, spaces trimmed) and the prompt must get
-      //     what was pasted. A folder gets one soft line; a path that simply is not there gets
-      //     none (the reader typed text, and text is what they get back).
-      //   · a DRAGGED folder      → the path goes in as text: Harny cannot attach a folder, but it
-      //     can absolutely look inside one, and the old refusal threw away the only useful part.
-      const path = String(msg.path ?? "");
-      const reason = (msg as { reason?: unknown }).reason;
-      const typed = (msg as { text?: unknown }).text;
-      if (typeof typed === "string" && typed !== "") {
-        insertIntoPrompt(typed);
-        showAttachNotice(reason === "folder" ? folderAsTextText(path) : "");
-        break;
-      }
-      if (reason === "folder") {
-        insertIntoPrompt(path);
-        showAttachNotice(folderAsTextText(path));
-        break;
-      }
-      showAttachNotice(attachRefusalText(path, reason));
+      // The host took a path from a drag/paste and could NOT attach it: the panel gives the
+      // reader's text back or says why (see `refused` in attachments.ts).
+      attach.refused(msg);
       break;
     }
     case "attachments": {
-      // Host response to "pickFiles": APPEND the picked files (several picks
-      // accumulate), de-duplicated by path, shown as chips and sent together.
-      const files = Array.isArray(msg.files) ? (msg.files as AttachedFile[]) : [];
-      if (files.length > 0) {
-        const seen = new Set(attachedFiles.map((f) => f.path || f.name));
-        for (const file of files) {
-          if (seen.has(file.path)) continue;
-          attachedFiles.push(file);
-          seen.add(file.path);
-        }
-        renderAttachmentChips();
-      }
-      // The picker closed (files chosen OR cancelled): caret back to the prompt.
-      focusPrompt();
+      // Host response to "pickFiles": APPEND the picked files, de-duplicated by path.
+      attach.picked(msg);
       break;
     }
     case "textDelta": {

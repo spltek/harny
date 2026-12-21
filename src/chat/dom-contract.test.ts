@@ -37,6 +37,7 @@ const MODULES = [
   "modals.ts",
   "compaction-policy.ts",
   "guardrails.ts",
+  "attachments.ts",
   "fold.ts",
   "switch.ts",
   "tips.ts",

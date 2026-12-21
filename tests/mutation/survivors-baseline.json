@@ -971,44 +971,44 @@
       ]
     },
     "attach-gesture": {
-      "measured": "2026-12-09",
-      "mutants": 223,
+      "measured": "2026-12-21",
+      "mutants": 222,
       "survivors": [
         {
-          "file": "src/chat/chat-view.ts",
-          "mutator": "ConditionalExpression",
-          "replacement": "false",
-          "count": 1
-        },
-        {
-          "file": "src/chat/chat-view.ts",
+          "file": "src/chat/message-handlers/run-control-messages.ts",
           "mutator": "ConditionalExpression",
           "replacement": "true",
           "count": 1
         },
         {
-          "file": "src/chat/chat-view.ts",
+          "file": "src/chat/message-handlers/workspace-messages.ts",
           "mutator": "Regex",
           "replacement": "/[A-Za-z]:[\\\\/]/",
           "count": 1
         },
         {
-          "file": "src/chat/chat-view.ts",
+          "file": "src/chat/message-handlers/workspace-messages.ts",
           "mutator": "Regex",
           "replacement": "/\\\\\\\\/",
           "count": 1
         },
         {
-          "file": "src/chat/webview/view.ts",
-          "mutator": "ConditionalExpression",
-          "replacement": "true",
+          "file": "src/chat/webview/attach-files.ts",
+          "mutator": "EqualityOperator",
+          "replacement": "i <= head.length",
           "count": 1
         },
         {
-          "file": "src/chat/webview/view.ts",
-          "mutator": "EqualityOperator",
-          "replacement": "fromItems.length >= 0",
+          "file": "src/chat/webview/attachments.ts",
+          "mutator": "ArrayDeclaration",
+          "replacement": "[\"Stryker was here\"]",
           "count": 1
+        },
+        {
+          "file": "src/chat/webview/attachments.ts",
+          "mutator": "StringLiteral",
+          "replacement": "\"Stryker was here!\"",
+          "count": 2
         }
       ]
     },

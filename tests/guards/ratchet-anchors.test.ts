@@ -136,6 +136,26 @@ const ANCHORS: Record<string, string[]> = {
     "function nodeAt(block: SearchBlock, offset: number)",
     "range.setEnd(to.node, to.offset + 1);",
   ],
+  // the attach gesture, split out of view.ts: the pure rules (what counts as a place, what a refusal
+  // says, what counts as text) and the chips + the three gestures that drive them.
+  "src/chat/webview/attach-files.ts": [
+    "export function attachRefusalText(path: string, reason: unknown): string {",
+    "export function folderAsTextText(path: string): string {",
+    "export async function looksLikeTextFile(file: File): Promise<boolean> {",
+    "if (isTextLikeFile(file.type, file.name)) return true;",
+    "for (let i = 0; i < head.length; i++) if (head[i] === 0) return false;",
+  ],
+  "src/chat/webview/attachments.ts": [
+    "let attachNoticeTimer: number | undefined;",
+    "function uniqueClipboardImageName(): string {",
+    "while (used.has(`${base} ${n}`)) n++;",
+    'async function attachPastedFile(file: File, source: "clipboard" | "drop"): Promise<boolean> {',
+    "if (file.size > MAX_IMAGE_BYTES) {",
+    'attachedFiles.push({ name: file.name || "file", path: "", size: file.size, isImage: false, content });',
+    "void handleDrop(e);",
+    'const fileItems = items.filter((i) => i.kind === "file");',
+    'const rawText = data && typeof data.getData === "function" ? data.getData("text/plain") : "";',
+  ],
 };
 
 type Hunk = { file: string; start: number; end: number; config: string };
