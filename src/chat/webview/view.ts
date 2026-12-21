@@ -38,6 +38,9 @@ import { createPolicy, isChatMode } from "./policy";
 import { createSlashMenu } from "./slash-menu";
 import { createSteer, isMacPlatform } from "./steer";
 import { createLockTable, type LockSnapshot } from "./locks";
+// The two shells the panel shows when there is nothing to stream, and the greeting above them:
+// the hero, its three sentences and the brand line (see home-shell.ts).
+import { createHomeShell } from "./home-shell";
 import { attachmentIcon, formatBytes } from "./attach-files";
 // The CHROME every bubble shares (escaping, JSON args, tool name/target, fold wiring, spinner):
 // shared with the sub-agent bubbles so the two headers cannot drift apart.
@@ -461,6 +464,17 @@ const follow = createFollow({
 // The tool bubble's Output and Diff sections (see tool-output.ts): the ledger has to hear about a
 // section that is rebuilt inside a bubble, because that moves the box without a hand.
 const toolOutput = createToolOutput({ syncLedger: () => follow.syncLedger() });
+
+// The hero screens and the greeting (see home-shell.ts): the folder state is read through a getter
+// because the host re-reports it, and the transcript's action row follows whatever just replaced it.
+const homeShell = createHomeShell({
+  messages: messagesEl,
+  init,
+  workspace: () => ({ folder: workspaceFolder, count: workspaceFolderCount }),
+  post: (msg) => vscode.postMessage(msg as Parameters<typeof vscode.postMessage>[0]),
+  afterPaint: updateTranscriptActions,
+  expandSessions: () => setSessionsExpanded(true),
+});
 
 /**
  * A pointer to the summary card, left where the reader ACTUALLY is.
@@ -1132,142 +1146,6 @@ function atLiveEdge(node: HTMLElement | null): boolean {
     if (!next.classList.contains("build-cta-static")) return false;
   }
   return true;
-}
-
-/** Empty-session greeting. The brand mark is the REAL media/icons/harny.svg (served
- * through state.logoUri), not an emoji or an inlined copy. */
-function addWelcome(): HTMLDivElement {
-  const div = document.createElement("div");
-  div.className = "msg welcome";
-  const mark = init.logoUri
-    ? '<img class="welcome-logo" src="' + escapeHtml(init.logoUri) + '" alt="" draggable="false"> '
-    : "";
-  div.innerHTML = "<b>" + mark + "Harny</b><br><small>Write a message and press Enter</small>";
-  messagesEl.appendChild(div);
-  return div;
-}
-
-/**
- * NO single workspace folder: the HOME state.
- *
- * Sessions are bucketed centrally per workspace, so nothing can be CREATED until one
- * folder is the workspace. Harny's HISTORY does not need a folder, though, and the old
- * shell hid it behind "go to File → Open Folder": the panel's first screen threw away
- * the only thing that made it worth opening. So the sessions card STAYS (with no root,
- * `sessionsForView` returns every folder's sessions, most recent first) and becomes a
- * WORKSPACE picker — each row opens the folder its session lives in. The control stack
- * stays hidden: there is no session to talk to.
- */
-function renderWorkspaceShell(): void {
-  document.body.classList.add("no-workspace");
-  document.body.classList.remove("no-session");
-  messagesEl.innerHTML = "";
-  const hero = document.createElement("div");
-  hero.className = "empty-hero";
-  const copy = homeCopy();
-  hero.innerHTML =
-    '<div class="empty-icon empty-logo">' +
-    (init.logoUri ? '<img src="' + escapeHtml(init.logoUri) + '" alt="Harny" draggable="false">' : "") +
-    "</div>" +
-    "<h2>Harny</h2>" +
-    heroMetaLine() +
-    "<p>" +
-    copy.reason +
-    "</p>" +
-    '<p class="empty-hint">' +
-    copy.hint +
-    "</p>" +
-    '<button id="home-open-folder" class="empty-cta" data-tip="home.openFolder">' +
-    copy.cta +
-    "</button>";
-  messagesEl.appendChild(hero);
-  hero.querySelector("#home-open-folder")?.addEventListener("click", () => {
-    vscode.postMessage({ type: "openWorkspace" });
-  });
-  updateTranscriptActions();
-  // The list is the second path to act — and the only one that already shows
-  // something useful: it must be open whenever this shell is on screen.
-  setSessionsExpanded(true);
-}
-
-/**
- * The three sentences of the home hero, chosen by WHY it is home.
- *
- * Three situations the host refuses for the same reason but the user does not experience
- * the same way: no folder, several folders, and a workspace folder that was DELETED (the
- * window still shows it, the panel says "not usable"). Reporting the last one as "no folder
- * is open" reads like a bug and hides the one action that fixes it — so it is named, with
- * its path, and the answer is "open another folder".
- */
-function homeCopy(): { reason: string; hint: string; cta: string } {
-  if (workspaceFolderCount === 1 && workspaceFolder) {
-    return {
-      reason:
-        'The workspace folder <span class="folder-path">' + escapeHtml(workspaceFolder) + "</span> no longer exists.",
-      hint: "Your sessions are safe. Choose another folder to keep working.",
-      cta: "Open another folder…",
-    };
-  }
-  if (workspaceFolderCount > 1) {
-    return {
-      reason: escapeHtml(String(workspaceFolderCount)) + " folders are open — Harny needs exactly one.",
-      hint: "Harny works in one folder at a time: open the one you want to use.",
-      cta: "Open folder…",
-    };
-  }
-  return {
-    reason: "No folder is open.",
-    hint: "Pick a session above to open its folder,<br>or choose another folder.",
-    cta: "Open folder…",
-  };
-}
-
-/** Confirm a workspace folder is present before touching the transcript. */
-function workspaceLocked(config: { workspaceReady?: boolean }): boolean {
-  return config.workspaceReady === false;
-}
-
-/** "v0.2.1 · by SPLTek" — version and publisher credit share one muted line.
- * The credit is a plain <a href>: VS Code opens http(s) webview links in the
- * system browser on its own, so no host round-trip is needed. */
-function heroMetaLine(): string {
-  const version = init.version ? "v" + escapeHtml(init.version) : "";
-  const name = init.brand?.name ? escapeHtml(init.brand.name) : "";
-  const credit = !name
-    ? ""
-    : init.brand!.url
-      ? '<a class="brand-link" href="' + escapeHtml(init.brand!.url) + '">by ' + name + "</a>"
-      : "by " + name;
-  const parts = [version, credit].filter(Boolean);
-  return parts.length ? '<div class="empty-version">' + parts.join(" · ") + "</div>" : "";
-}
-
-/**
- * Empty shell: NO open session. The control stack (input, status, metrics)
- * is hidden via the `no-session` body class and a hero takes over the chat
- * area, pushing the user to pick a session from the list or create a new one.
- */
-function renderEmptyShell(): void {
-  document.body.classList.add("no-session");
-  messagesEl.innerHTML = "";
-  updateTranscriptActions();
-  const hero = document.createElement("div");
-  hero.className = "empty-hero";
-  hero.innerHTML =
-    '<div class="empty-icon empty-logo">' +
-    (init.logoUri ? '<img src="' + escapeHtml(init.logoUri) + '" alt="Harny" draggable="false">' : "") +
-    "</div>" +
-    "<h2>Harny</h2>" +
-    heroMetaLine() +
-    "<p>No session is open right now.</p>" +
-    '<p class="empty-hint">Pick one from the list above,<br>start a new conversation,<br>or branch an existing session.</p>' +
-    '<button id="empty-new-session" class="empty-cta" data-tip="home.newSession">New session</button>';
-  messagesEl.appendChild(hero);
-  hero.querySelector("#empty-new-session")?.addEventListener("click", () => {
-    vscode.postMessage({ type: "newSession" });
-  });
-  // The sessions list is the second path to act: make sure it stays visible.
-  setSessionsExpanded(true);
 }
 
 /**
@@ -2835,12 +2713,12 @@ window.addEventListener("message", (e) => {
       // with the container) so a later auto-compaction shows a fresh one.
       compactionEl = null;
       document.body.classList.remove("no-workspace");
-      if (workspaceLocked({ workspaceReady: msg.workspaceReady })) {
-        renderWorkspaceShell();
+      if (homeShell.workspaceLocked({ workspaceReady: msg.workspaceReady })) {
+        homeShell.renderWorkspaceShell();
       } else if (!activeId) {
-        renderEmptyShell();
+        homeShell.renderEmptyShell();
       } else if (!renderMessages(msg.messages || [])) {
-        addWelcome();
+        homeShell.addWelcome();
       }
       // A refresh can land MID-RUN (a compaction, a ✂ cut, a new model): the turn
       // still streaming is not in the committed messages, so rebuilding from them
@@ -3281,7 +3159,7 @@ function renderViewState(state: {
   // has to replace, and replacing it needs no chat — while taking the chat away from a
   // session that is still RUNNING leaves a live turn with no STOP button and a transcript
   // streaming into a hero (seen in the field). Home is for "nothing to talk to".
-  const showHome = workspaceLocked(state.config || {}) && !activeId;
+  const showHome = homeShell.workspaceLocked(state.config || {}) && !activeId;
   homeMode = showHome;
   // An omitted list means "unchanged": keep the one already rendered (see the
   // `sessions?` note on the parameter type).
@@ -3315,12 +3193,12 @@ function renderViewState(state: {
   follow.wipeTranscript();
   resetStreamState();
   if (showHome) {
-    renderWorkspaceShell();
+    homeShell.renderWorkspaceShell();
   } else if (activeId) {
     document.body.classList.remove("no-session");
-    if (!renderMessages(state.messages || [])) addWelcome();
+    if (!renderMessages(state.messages || [])) homeShell.addWelcome();
   } else {
-    renderEmptyShell();
+    homeShell.renderEmptyShell();
   }
   // Selecting/opening a session is a new CONTEXT, not a position to preserve: there is no reader
   // to keep in place yet, so the freshly shown (possibly still working) session starts from its

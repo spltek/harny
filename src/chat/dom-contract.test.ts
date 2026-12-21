@@ -52,6 +52,7 @@ const MODULES = [
   "steer.ts",
   "locks.ts",
   "tool-output.ts",
+  "home-shell.ts",
 ];
 const HTML = src("./view-html.ts");
 /**

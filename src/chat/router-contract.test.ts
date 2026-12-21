@@ -56,6 +56,7 @@ const WEBVIEW_MODULES = [
   "./webview/session-list.ts",
   "./webview/tabs.ts",
   "./webview/policy.ts",
+  "./webview/home-shell.ts",
 ];
 
 /** Every `type: "X"` inside an object passed to a posting call (`postMessage(...)`/`post(...)`). */
