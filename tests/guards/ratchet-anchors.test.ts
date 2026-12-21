@@ -43,14 +43,6 @@ const ANCHORS: Record<string, string[]> = {
     "follow.recoverPosition(wasAtEnd, follow.syncLedger);",
     "const wasAtEnd = follow.atEnd();",
     "follow.recoverPosition(wasAtEnd, () => follow.restoreAnchor(anchor));",
-    // the MODE's padlock: the verdict is handed over, never re-derived, and the two faces of one
-    // slot are the whole visible answer to "why can I not switch mode". The row is NAMED so the
-    // face can be reconciled on every pass; its predicate is the ONE expression that says what
-    // policy a live run is pinned to, which now lives in policy.ts (anchored below).
-    "const modeLock: LockRule = {",
-    "showModeLock(modeLock.lock(snap));",
-    "function showModeLock(locked: boolean): void {",
-    'modeBtn.classList.toggle("is-locked", locked);',
     // the state is DERIVED, and every message that ends the turn releases the session it was
     // working on: the two sentences that keep the Follow from outliving its own run
     "function endTurn(): void {",
@@ -72,6 +64,16 @@ const ANCHORS: Record<string, string[]> = {
     'function attachBubbleActions(el: HTMLElement, index: number, text: string, kind: "branch" | "cut"): void {',
     'setTip(b, kind === "branch" ? "message.branch" : "message.cut");',
     'b.innerHTML = icon(kind === "branch" ? "branch" : "scissors", 12);',
+  ],
+  // THE LOCK TABLE, lifted out of view.ts whole: what is inert while a run works, on the two axes.
+  // What is measured here is the MODE's padlock — the verdict is handed over, never re-derived, and
+  // the two faces of one slot are the whole visible answer to "why can I not switch mode". The row
+  // is NAMED so the face can be reconciled on every pass whatever the table does.
+  "src/chat/webview/locks.ts": [
+    "const modeLock: LockRule = {",
+    "showModeLock(modeLock.lock(snap));",
+    "function showModeLock(locked: boolean): void {",
+    'controls.mode.classList.toggle("is-locked", locked);',
   ],
   // THE TWO BEHAVIOUR PILLS, lifted out of view.ts whole: the choice on screen, the policy the run
   // in flight enforces, and the gap between them. What is measured here is that ONE predicate —

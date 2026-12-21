@@ -50,6 +50,7 @@ const MODULES = [
   "policy.ts",
   "slash-menu.ts",
   "steer.ts",
+  "locks.ts",
 ];
 const HTML = src("./view-html.ts");
 /**

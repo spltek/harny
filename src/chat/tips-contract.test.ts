@@ -37,6 +37,8 @@ const read = (path: string): string => readFileSync(new URL(path, here), "utf8")
 
 const HTML = read("./view-html.ts");
 const VIEW = read("./webview/view.ts");
+/** The lock table moved out of the view (see locks.ts): the rules and the applier it is read with. */
+const LOCKS_SRC = read("./webview/locks.ts");
 /** The two in-panel dialogs (alert/confirm + session name): `AlertField` lives there now. */
 const MODALS = read("./webview/modals.ts");
 const CSS = read("../../media/view.css");
@@ -305,16 +307,16 @@ describe("tips: the markup and the catalog cannot drift apart", () => {
   it("the lock reasons are keys, and every declared one resolves", () => {
     // A locked control answers "why?" — that answer is the one thing that must not be a static
     // attribute, because it depends on the snapshot. `LOCKS` therefore returns KEYS.
-    const locks = VIEW.slice(VIEW.indexOf("const LOCKS"), VIEW.indexOf("function applyLocks"));
+    const locks = LOCKS_SRC.slice(LOCKS_SRC.indexOf("const LOCKS"), LOCKS_SRC.indexOf("function apply(snap"));
     expect(locks).toMatch(/tip: \(_?s, locked\) =>/);
     // The reason shown while locked is a DIFFERENT key from the one in the markup: a card that
     // silently kept "Configure providers & models" on a disabled gear would be a half-truth.
     expect(locks).toContain('"locked.gear"');
     expect(locks).toContain('"locked.mcp"');
     // …and the table is what actually writes it: a rule without an applier is documentation.
-    expect(VIEW.slice(VIEW.indexOf("function applyLocks"), VIEW.indexOf("function applyWorkingLock"))).toContain(
-      "setTip(rule.el, rule.tip(snap, locked))",
-    );
+    expect(
+      LOCKS_SRC.slice(LOCKS_SRC.indexOf("function apply(snap"), LOCKS_SRC.indexOf("function showModeLock")),
+    ).toContain("tip(rule.el, rule.tip(snap, locked))");
   });
 
   it("the host's Restricted Mode hint and the card say the same sentence", () => {
