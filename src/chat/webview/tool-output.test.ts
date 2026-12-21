@@ -135,6 +135,24 @@ describe("the output itself", () => {
     expect(pre.innerHTML.endsWith("[Truncated: lines 1-5 of 40]")).toBe(true);
   });
 
+  it("the trailer is recognised whatever the size of its numbers", () => {
+    const { pre } = bubble({ path: "src/a.ts" });
+    const trailer = "[Truncated: lines 12-345 of 6789]";
+    out.renderToolOutput(pre, "const a = 1;\n\n" + trailer);
+    // A three-group pattern that only matched single digits would leave the note inside the
+    // tokens — where the last character of the HTML is a tag, not the note.
+    expect(pre.innerHTML.endsWith(trailer)).toBe(true);
+  });
+
+  it("only a trailer at the very END of the output is a trailer", () => {
+    const { pre } = bubble({ path: "src/a.ts" });
+    // Same text, mid-output: the note is ordinary output, and the renderer must hand back
+    // exactly the text it was given (slicing a match that is not the tail eats the end).
+    const text = "const a = 1;\n\n[Truncated: lines 1-5 of 40]\nafter";
+    out.renderToolOutput(pre, text);
+    expect(pre.textContent).toBe(text);
+  });
+
   it("JSON proves itself: an object with no file hint is still coloured", () => {
     const { pre } = bubble({ tool: "x" });
     out.renderToolOutput(pre, '{"a": 1}');

@@ -27,14 +27,9 @@ const ANCHORS: Record<string, string[]> = {
     "if (!currentRawText.trim()) break;",
     "settleThinkingBlock();",
     "const resultEl = ensureResult();",
-    // the STATIC switch-to-Build banner: one note for two opposite situations (previews waiting
-    // vs a step Analyze could not run), and the early return that keeps it off the screen when
-    // the switch is already pending
-    'function addSwitchToBuildBanner(reason: "preview" | "blocked"): void {',
-    'if (policy.mode() === "agent") return;',
-    'el.className = "build-cta build-cta-static";',
-    "el.appendChild(text);",
-    "messagesEl.appendChild(el);",
+    // (the STATIC switch-to-Build banner and the bubbles it sits among moved out whole: see
+    // bubbles.ts, whose own tests pin it — "Prepared as previews" vs "needs Build" and the early
+    // return that keeps it off the screen while the switch is pending)
     // the follow engine moved out (the switch, the ledger, the enforcement: see follow.ts below),
     // and what stays here is the every-moment half of its position rule: the way back from another
     // tab (position read on the way OUT, before the layout goes away), the run-end rebuild
@@ -206,6 +201,15 @@ const ANCHORS: Record<string, string[]> = {
     "void handleDrop(e);",
     'const fileItems = items.filter((i) => i.kind === "file");',
     'const rawText = data && typeof data.getData === "function" ? data.getData("text/plain") : "";',
+  ],
+  // the transcript bubbles, lifted out of view.ts: the Analyze→Build note is the one the ratchet
+  // measured there (its range moved with the function, not with the file)
+  "src/chat/webview/bubbles.ts": [
+    'function addSwitchToBuildBanner(reason: "preview" | "blocked"): void {',
+    'if (mode() === "agent") return;',
+    'el.className = "build-cta build-cta-static";',
+    '? "This step needs Build — Analyze can only read. Switch to Build and send the request again."',
+    "el.appendChild(text);",
   ],
 };
 

@@ -55,6 +55,7 @@ const MODULES = [
   "home-shell.ts",
   "view-memory.ts",
   "run-chrome.ts",
+  "bubbles.ts",
 ];
 const HTML = src("./view-html.ts");
 /**
