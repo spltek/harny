@@ -54,6 +54,7 @@ const WEBVIEW_MODULES = [
   "./webview/subagent-bubbles.ts",
   "./webview/clipboard.ts",
   "./webview/session-list.ts",
+  "./webview/tabs.ts",
 ];
 
 /** Every `type: "X"` inside an object passed to a posting call (`postMessage(...)`/`post(...)`). */
