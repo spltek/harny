@@ -35,7 +35,8 @@ import { createMcpToolsPopover } from "./mcp-tools-popover";
 import { createMcpEditor } from "./mcp-editor";
 import { createCompactionPolicy, type CompactionPreview } from "./compaction-policy";
 import { createGuardrails } from "./guardrails";
-import { createAttachments, type AttachedFile } from "./attachments";
+import { createAttachments } from "./attachments";
+import { createCompositions, draftKey } from "./composition";
 import { attachmentIcon, formatBytes } from "./attach-files";
 // The CHROME every bubble shares (escaping, JSON args, tool name/target, fold wiring, spinner):
 // shared with the sub-agent bubbles so the two headers cannot drift apart.
@@ -233,7 +234,7 @@ const pendingToolCalls = new Map<string, HTMLDivElement>();
 
 // ── Pending attachments: files picked via the "+" button, dropped or pasted and queued
 // for the next send. Per session (they belong to that session's draft) and PERSISTED across a
-// webview reload — see persistCompositions for the size budget. The queue, the chips and the
+// webview reload — see composition.ts for the size budget. The queue, the chips and the
 // three gestures live in attachments.ts. ──
 const attach = createAttachments({
   post: (message) => vscode.postMessage(message),
@@ -244,138 +245,23 @@ const attach = createAttachments({
 });
 
 // ── Per-session COMPOSITION: the prompt AND its attachments ──
-/**
- * What you have typed/picked belongs to the SESSION, not to the panel: switching
- * tab parks it and coming back brings it back, chips included. `""` is the slot
- * used while no session is open.
- */
-interface Composition {
-  text: string;
-  files: AttachedFile[];
-}
-const compositions = new Map<string, Composition>();
-
-function draftKey(id: string | undefined): string {
-  return id ?? "";
-}
-
-/** Park the current box under `id` (called right before switching away). */
-function stashComposition(id: string | undefined): void {
-  const key = draftKey(id);
-  const text = inputEl.value;
-  const files = attach.files();
-  if (!text && files.length === 0) compositions.delete(key);
-  else compositions.set(key, { text, files });
-  persistCompositions();
-}
-
-/** Put the composition of `id` back in the box (empty when there is none). */
-function restoreComposition(id: string | undefined): void {
-  const saved = compositions.get(draftKey(id));
-  inputEl.value = saved?.text ?? "";
-  attach.replace(saved ? saved.files.slice() : []);
-  resizeInput();
-}
-
-/**
- * A steer that the run could never apply comes BACK as text.
- *
- * It was parked for a turn boundary that will never come (the run stopped because the dry run was
- * ready, see `SessionEngine.send`), so the words return to the composer of THEIR session — right
- * where the user is about to write the request again — instead of being sent as a fresh run in the
- * mode they are leaving, or dropped. Session-scoped on purpose: a background tab gets its text
- * back too, which is why this runs BEFORE the visible-tab guard in the message listener.
- */
-function returnSteerToComposition(msg: { sessionId?: string; text?: string; attachments?: AttachedFile[] }): void {
-  const text = typeof msg.text === "string" ? msg.text : "";
-  const files = Array.isArray(msg.attachments) ? msg.attachments : [];
-  if (!text && files.length === 0) return;
-  // Append, never overwrite: something may already be drafted there, and a hand-back must not
-  // be the reason a draft disappears.
-  const append = (prev: string): string => (prev ? `${prev}\n\n${text}` : text);
-  if (msg.sessionId === activeId) {
-    // The live box IS this session's composition: the map is only written when switching away.
-    inputEl.value = append(inputEl.value);
-    if (files.length > 0) attach.append(files);
-    resizeInput();
-    focusPrompt();
-    return;
-  }
-  const key = draftKey(msg.sessionId);
-  const saved = compositions.get(key) ?? { text: "", files: [] };
-  compositions.set(key, { text: append(saved.text), files: saved.files.concat(files) });
-  persistCompositions();
-}
-
-/**
- * How much of an attachment's PAYLOAD may live in the webview state.
- *
- * `setState` keeps the value for the whole life of the panel, so it is not the place
- * for a pasted screenshot: 256KB per file is already generous, and the alternative —
- * keeping 15MB "just in case" — is exactly the kind of cost nobody can see in a
- * profile. Past the budget the file is still remembered (name, size, path) but marked
- * `needsReattach`, so nothing is silently sent as an empty attachment.
- */
-const MAX_PERSISTED_ATTACHMENT_BYTES = 256 * 1024;
-
-/**
- * Persist every session's draft — TEXT and ATTACHMENTS — so a webview reload (a VS
- * Code window reload, a view moved to another side bar) does not silently drop the
- * files you picked.
- *
- * Two shapes, and the split is deliberate:
- *  · `drafts` is the historical `{ key: text }` map, kept as-is so a state written by
- *    an older version still loads;
- *  · `draftFiles` carries the attachments, pruned by `forPersist` (see the budget).
- */
-function persistCompositions(): void {
-  const prev = (vscode.getState() as Record<string, unknown> | undefined) ?? {};
-  const drafts: Record<string, string> = {};
-  const draftFiles: Record<string, AttachedFile[]> = {};
-  for (const [key, c] of compositions) {
-    if (c.text) drafts[key] = c.text;
-    if (c.files.length > 0) draftFiles[key] = c.files.map(forPersist);
-  }
-  vscode.setState({ ...prev, drafts, draftFiles });
-}
-
-/** Metadata always; the payload only while it fits the budget. See above. */
-function forPersist(file: AttachedFile): AttachedFile {
-  const meta: AttachedFile = { name: file.name, path: file.path, size: file.size, isImage: file.isImage };
-  const payload = file.dataUri ?? file.content;
-  if (payload === undefined || payload.length <= MAX_PERSISTED_ATTACHMENT_BYTES) {
-    return {
-      ...meta,
-      ...(file.dataUri ? { dataUri: file.dataUri } : {}),
-      ...(file.content ? { content: file.content } : {}),
-    };
-  }
-  return { ...meta, needsReattach: true };
-}
-
-/** Rebuild an attachment from the persisted state, ignoring anything malformed (the
- * state is a JSON blob that a FUTURE or an OLDER version may have written). */
-function fromPersisted(raw: unknown): AttachedFile | undefined {
-  if (!raw || typeof raw !== "object") return undefined;
-  const f = raw as Partial<AttachedFile>;
-  if (typeof f.name !== "string") return undefined;
-  const file: AttachedFile = {
-    name: f.name,
-    path: typeof f.path === "string" ? f.path : "",
-    size: typeof f.size === "number" ? f.size : 0,
-    isImage: f.isImage === true,
-  };
-  if (typeof f.dataUri === "string") file.dataUri = f.dataUri;
-  if (typeof f.content === "string") file.content = f.content;
-  if (f.needsReattach === true) file.needsReattach = true;
-  return file;
-}
-
-/** The message was sent: the session's draft is consumed. */
-function clearComposition(id: string | undefined): void {
-  compositions.delete(draftKey(id));
-  persistCompositions();
-}
+// What you type belongs to the SESSION, not to the panel: parking, restoring, the steer that comes
+// back as text and the drafts that survive a webview reload live in `composition.ts`. Here is
+// only the box and the chip queue it reads and writes.
+const compositions = createCompositions({
+  activeId: () => activeId,
+  text: () => inputEl.value,
+  setText: (text) => {
+    inputEl.value = text;
+  },
+  files: () => attach.files(),
+  replaceFiles: (files) => attach.replace(files),
+  appendFiles: (files) => attach.append(files),
+  resized: resizeInput,
+  focus: focusPrompt,
+  state: () => vscode.getState() as Record<string, unknown> | undefined,
+  save: (state) => vscode.setState(state),
+});
 
 // ── Per-session VIEW MEMORY: what you had open ──
 /**
@@ -1949,7 +1835,7 @@ function send(): void {
   inputEl.value = "";
   inputEl.style.height = "auto"; // back to a single line for the next message
   attach.clear();
-  clearComposition(activeId);
+  compositions.clear(activeId);
   if (streamingActive) {
     // The session works: the message is pending. The HOST owns the bubble (it
     // re-pushes the list on reload), so do NOT append a user bubble here.
@@ -3124,7 +3010,7 @@ window.addEventListener("message", (e) => {
   // A hand-back is SESSION-SCOPED without being about the visible tab: the words go to the box of
   // the session they were typed in, so the guard below must not drop them.
   if (msg.type === "steerReturned") {
-    returnSteerToComposition(msg);
+    compositions.returnSteer(msg);
     return;
   }
   // STREAMED messages say WHICH session they belong to. A delta of the session you
@@ -4072,14 +3958,12 @@ function renderViewState(state: {
   // leaving, bring back the one you are entering. Nothing is thrown away, so a
   // half-written prompt (and the files picked for it) survives a tab switch.
   if (prevActiveId !== activeId) {
-    stashComposition(prevActiveId);
-    restoreComposition(activeId);
+    compositions.stash(prevActiveId);
+    compositions.restore(activeId);
     stashViewMemory(prevActiveId);
   }
   // A session that no longer exists (closed tab, deleted): free its draft.
-  for (const key of [...compositions.keys()]) {
-    if (key && !openIds.includes(key)) compositions.delete(key);
-  }
+  compositions.prune(openIds);
   for (const key of [...viewMemory.keys()]) {
     if (key && !openIds.includes(key)) viewMemory.delete(key);
   }
@@ -4293,21 +4177,9 @@ function replayLiveTurn(lt: SessionLiveProjection | undefined): void {
 // ── Initial render ──
 // Control stack: COLLAPSED by default; a previously chosen state wins.
 const savedCollapsed = (vscode.getState() as { controlsCollapsed?: boolean } | undefined)?.controlsCollapsed;
-// Drafts that survived a webview reload: their TEXT and their ATTACHMENTS (see
-// persistCompositions — the payload is bounded per file).
-const savedDrafts = (vscode.getState() as { drafts?: Record<string, string> } | undefined)?.drafts;
-if (savedDrafts) {
-  for (const [key, text] of Object.entries(savedDrafts)) compositions.set(key, { text, files: [] });
-}
-const savedDraftFiles = (vscode.getState() as { draftFiles?: Record<string, unknown> } | undefined)?.draftFiles;
-if (savedDraftFiles) {
-  for (const [key, rawList] of Object.entries(savedDraftFiles)) {
-    const files = (Array.isArray(rawList) ? rawList : []).map(fromPersisted).filter((f): f is AttachedFile => !!f);
-    if (files.length === 0) continue;
-    const existing = compositions.get(key) ?? { text: "", files: [] };
-    compositions.set(key, { text: existing.text, files });
-  }
-}
+// Drafts that survived a webview reload: their TEXT and their ATTACHMENTS (see composition.ts
+// — the payload is bounded per file).
+compositions.load();
 const collapsedDefault = savedCollapsed ?? true;
 document.body.classList.toggle("controls-collapsed", collapsedDefault);
 ctlToggle.setAttribute("aria-expanded", String(!collapsedDefault));
@@ -4335,7 +4207,7 @@ restoreLiveStream(init);
 if (init.compacting) ensureCompactionBubble();
 // The initial render did not switch session (prev === active), so the parked draft
 // of the session we are opening is restored HERE.
-restoreComposition(activeId);
+compositions.restore(activeId);
 setStreaming(!!init.streaming);
 pending.render(init.pending || []);
 if (activeId) vscode.postMessage({ type: "getConfig" });
