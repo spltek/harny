@@ -80,6 +80,18 @@ const ANCHORS: Record<string, string[]> = {
     "JSON.parse(text);",
     "const TRUNCATED_TRAILER = /\\n\\n\\[Truncated: lines \\d+-\\d+ of \\d+\\]$/;",
   ],
+  // THE RUN'S CHROME, lifted out of view.ts: the flag "a run is live" and the ONE beat every
+  // pulsing surface shares. What is measured here is the beat itself — the sweep that ADOPTS the
+  // page onto the absolute origin (and clears the offsets that would shift it again) and the
+  // write-only phase lock that places a surface the moment it is born.
+  "src/chat/webview/run-chrome.ts": [
+    "export function rebasePulse(): void {",
+    'if ((anim as CSSAnimation).animationName !== "harny-pulse") continue;',
+    'target.style.removeProperty("--pulse-delay");',
+    "anim.startTime = pulseClockStart;",
+    "export function phaseLockPulse(el: HTMLElement): void {",
+    'el.style.setProperty("--pulse-delay", "-" + elapsed + "ms");',
+  ],
   // THE TWO BEHAVIOUR PILLS, lifted out of view.ts whole: the choice on screen, the policy the run
   // in flight enforces, and the gap between them. What is measured here is that ONE predicate —
   // what policy a live run is pinned to — and the pending mark + tooltip sentence that read it:

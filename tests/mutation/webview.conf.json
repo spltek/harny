@@ -7,32 +7,29 @@
   },
   "tempDirName": ".cache/stryker-tmp",
   "mutate": [
-    "src/chat/webview/view.ts:2031-2040",
-    "src/chat/webview/view.ts:2044-2054",
-    "src/chat/webview/view.ts:616-633",
-    "src/chat/webview/view.ts:2316-2346",
+    "src/chat/webview/run-chrome.ts:89-98",
+    "src/chat/webview/run-chrome.ts:102-112",
+    "src/chat/webview/view.ts:619-636",
+    "src/chat/webview/view.ts:2185-2215",
     "src/chat/webview/follow.ts:107-198",
     "src/chat/webview/follow.ts:191-223",
     "src/chat/webview/follow.ts:234-357",
     "src/chat/webview/follow.ts:373-402",
     "src/chat/webview/tool-output.ts:95-127",
-    "src/chat/webview/view.ts:2086-2109",
+    "src/chat/webview/view.ts:2026-2049",
     "src/chat/webview/policy.ts:100-113",
-    "src/chat/webview/view.ts:2802-2816",
+    "src/chat/webview/view.ts:2671-2685",
     "src/chat/webview/locks.ts:109-112",
     "src/chat/webview/locks.ts:191-228",
     "src/chat/webview/follow.ts:421-431",
-    "src/chat/webview/view.ts:1250-1280",
-    "src/chat/webview/view.ts:1302-1320",
+    "src/chat/webview/view.ts:1253-1283",
+    "src/chat/webview/view.ts:1305-1323",
     "src/chat/webview/clipboard.ts:234-257",
-    "src/chat/webview/view.ts:1545-1566",
-    "src/chat/webview/view.ts:2643-2680"
+    "src/chat/webview/view.ts:1548-1569",
+    "src/chat/webview/view.ts:2512-2549"
   ],
   "coverageAnalysis": "perTest",
-  "reporters": [
-    "clear-text",
-    "json"
-  ],
+  "reporters": ["clear-text", "json"],
   "jsonReporter": {
     "fileName": ".cache/mutation/mutation.json"
   },

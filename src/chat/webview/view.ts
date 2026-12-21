@@ -44,6 +44,9 @@ import { createHomeShell } from "./home-shell";
 // What you had OPEN, per session: the sections memory, and the rule that a rewritten head
 // invalidates it (see view-memory.ts).
 import { createViewMemory } from "./view-memory";
+// The panel's own clock for "a run is live" and the ONE beat every pulsing surface shares:
+// `harny-pulse`, one origin, and the run's chrome (see run-chrome.ts).
+import { createRunChrome, phaseLockPulse } from "./run-chrome";
 import { attachmentIcon, formatBytes } from "./attach-files";
 // The CHROME every bubble shares (escaping, JSON args, tool name/target, fold wiring, spinner):
 // shared with the sub-agent bubbles so the two headers cannot drift apart.
@@ -1393,7 +1396,7 @@ const steer = createSteer({
   hint: insertHint,
   label: insertHintLabel,
   tip: setTip,
-  working: () => streamingActive,
+  working: () => runChrome.isActive(),
   hasSelection: () => clipboard.hasTextSelection(),
 });
 
@@ -1429,7 +1432,7 @@ function send(): void {
   inputEl.style.height = "auto"; // back to a single line for the next message
   attach.clear();
   compositions.clear(activeId);
-  if (streamingActive) {
+  if (runChrome.isActive()) {
     // The session works: the message is pending. The HOST owns the bubble (it
     // re-pushes the list on reload), so do NOT append a user bubble here.
     vscode.postMessage({
@@ -1461,7 +1464,7 @@ function send(): void {
   historyLength += 1;
   workingEl = addWorking();
   vscode.postMessage({ type: "send", text, ...(attachments.length > 0 ? { attachments } : {}) });
-  setStreaming(true); // the run starts where the reader is looking: the Follow grants itself
+  runChrome.setStreaming(true); // the run starts where the reader is looking: the Follow grants itself
 }
 
 // ── Custom hover tooltip removed: native title attributes are used instead ──
@@ -1796,7 +1799,7 @@ const guardrails = createGuardrails({
   setTip,
   label,
   activeId: () => activeId,
-  locked: () => streamingActive,
+  locked: () => runChrome.isActive(),
 });
 const skillsCard = document.getElementById("skills-card") as HTMLDivElement;
 const skillsList = document.getElementById("skills-list") as HTMLDivElement;
@@ -1917,7 +1920,7 @@ const mcpCardUi = createMcpCard({
  *  list without waiting for another config push (see applyToolScope). */
 function renderMcpCard(mcp: ConfigState["mcp"] | undefined): void {
   lastMcpConfig = mcp;
-  mcpCardUi.render(mcp, sessionToolScope, streamingActive);
+  mcpCardUi.render(mcp, sessionToolScope, runChrome.isActive());
 }
 
 /**
@@ -1931,7 +1934,7 @@ function renderMcpCard(mcp: ConfigState["mcp"] | undefined): void {
 const mcpTools = createMcpToolsPopover({
   popover: mcpToolsPopover,
   post: (message) => vscode.postMessage(message as never),
-  busy: () => streamingActive,
+  busy: () => runChrome.isActive(),
 });
 
 document.addEventListener("click", (e) => {
@@ -1987,71 +1990,8 @@ mcpConfigure.addEventListener("click", () => mcpEditor.open());
 // While the active session's LLM works (streaming OR compaction) everything
 // below the transcript is disabled except Stop; the sessions list / tabs stay
 // usable so you can open or switch to another session and work in parallel.
-let streamingActive = false;
+// The run's own chrome — the flag, the beat and `setStreaming` — lives in run-chrome.ts.
 let thinkingCapable = false; // provider declares thinking control (bool/effort)
-
-// THE ONE CLOCK. `harny-pulse` (1.2s, view.css) is the panel's only beat, and `pulseClockStart` is
-// the single reference every pulsing surface measures itself against. It is an ORIGIN, not a
-// per-run start, and it is `const` so that no edge can move it.
-//
-// An origin is only worth anything if it can be READ AGAIN, and that is the whole difference
-// between the two levers that exist for putting an animation in phase:
-//   · `animation-delay` is RELATIVE — a style WRITE, so it is free (no read, no forced recalc), and
-//     it places an animation correctly at the one moment it is created. It cannot fix anything
-//     later: the value that would put a surface back on the beat depends on when it started.
-//   · `Animation.startTime` is ABSOLUTE — where the animation sits on the document timeline, which
-//     is the clock the browser is already running. Pointing it at the origin puts a surface in
-//     phase BY CONSTRUCTION whatever it was doing before, and pointing it there twice changes
-//     nothing.
-//
-// Reading the absolute lever is what costs: `getAnimations()` updates style, and this panel renders
-// streaming deltas, so a read per pulsing surface would be a forced recalc per bubble. So the
-// cheap lever is used where the cheap lever is enough and the expensive one is used ONCE, on the
-// turn start: `rebasePulse` adopts every surface on the page onto the origin and clears the
-// relative offsets behind it, so nothing is ever shifted twice. There is no timer, no animation
-// frame loop and no observer anywhere in this: while the panel pulses, this code does NOTHING —
-// the compositor runs the beat — and a turn start costs exactly one style read.
-//
-// Re-dating the clock at each turn (what this used to do) needed every surface ALREADY pulsing to
-// be found and re-seeked in the same tick by a selector string — a memory, not a rule — and the
-// seek itself was a visible jump for everything that did not need moving.
-const PULSE_MS = 1200; // must match harny-pulse (1.2s) — the panel has ONE beat, see view.css
-const pulseClockStart = performance.now();
-
-/** ADOPT every pulsing surface onto the absolute clock — the attach, and the heal.
- *
- * The search is `document.getAnimations()` and not a selector: the engine already knows every
- * animation it is running, so a surface nobody remembered to list is still found, and one that
- * restarted (a bubble that settled and streamed again, a class toggled twice inside one style
- * update, an animation the engine started a frame late) is put back rather than left behind.
- *
- * The relative offsets written at birth are CLEARED here, per target, because a delay on top of an
- * anchor would shift the beat it was just pinned to — the fix turning into a second desync. After
- * this sweep the page is on the absolute lever only, and re-running it changes nothing. */
-function rebasePulse(): void {
-  if (typeof document.getAnimations !== "function") return;
-  for (const anim of document.getAnimations()) {
-    if ((anim as CSSAnimation).animationName !== "harny-pulse") continue;
-    const target = (anim.effect as KeyframeEffect | null)?.target;
-    if (target instanceof HTMLElement) {
-      target.style.animationDelay = "";
-      target.style.removeProperty("--pulse-delay");
-    }
-    anim.startTime = pulseClockStart;
-  }
-}
-
-function phaseLockPulse(el: HTMLElement): void {
-  const elapsed = (performance.now() - pulseClockStart) % PULSE_MS;
-  // Write-only, so it stays free: the OPACITY pulses (`.working`, the play key) animate the element
-  // itself and take the inline delay; the streaming HALO beats on the element's `::after`, and a
-  // pseudo-element cannot be given an inline style — so the same offset travels as a custom
-  // property the pseudo inherits (`animation-delay: var(--pulse-delay)` in view.css). Without this,
-  // every working area would drift out of phase with the button by up to a full cycle. Both go
-  // away at the next `rebasePulse`, which anchors instead of shifting.
-  el.style.animationDelay = "-" + elapsed + "ms";
-  el.style.setProperty("--pulse-delay", "-" + elapsed + "ms");
-}
 
 /** Return keyboard focus to the prompt after the agent finishes working. */
 function focusPrompt(): void {
@@ -2098,7 +2038,7 @@ function endTurn(): void {
   // the pin asked for here is the same question.
   follow.recoverPosition(follow.following());
   releaseActive();
-  setStreaming(false);
+  runChrome.setStreaming(false);
 }
 
 /** "The session on screen is not working" — the ONE sentence the whole panel says in three places
@@ -2106,95 +2046,6 @@ function endTurn(): void {
  * an id we do not have is not an error and not a case: the guard is for the type, not for a state. */
 function releaseActive(): void {
   if (activeId) workingIds.delete(activeId);
-}
-
-/** The panel's own clock for "a run is live". The Follow is NOT granted here: `syncFollowToWork`
- * owns that (via applyLocks, which this calls), because the working state has two sources — this
- * flag and the host's `workingIds` — and a grant per call site is exactly the class of bug the
- * switch exists to delete. */
-function setStreaming(active: boolean): void {
-  const rising = active && !streamingActive;
-  const falling = !active && streamingActive;
-  streamingActive = active;
-  // THE TURN ENDED, so the active session cannot still be in the working set — and this is not
-  // bookkeeping: `workingIds` is what every control in the panel is locked on (see LOCKS /
-  // sessionBusy). A terminal message — `done`, `interrupted`, `denied`, `error` — may arrive BEFORE
-  // the host's `status`, which is the post that normally brings the released set: between the two
-  // the panel knew the stream had stopped while the set still listed this session, so every control
-  // stayed inert with the Working bar already gone, until some other message happened to arrive.
-  // The set is the host's, but the one fact this transition proves is that the ACTIVE session is not
-  // working: drop it here, so the lock cannot outlive the turn it belongs to. Other sessions are
-  // left exactly as the host last said — a coarse "unlock everything" would let the user close a
-  // session that is still running in the background. Beware: only a TRANSITION releases. The first
-  // paint answers `setStreaming(false)` with a set that legitimately lists this session, because a
-  // run was already in flight (a send preamble) when the panel was built.
-  if (falling) releaseActive();
-  // ONE choke point for the locks that follow "this session streams": the optimistic send path
-  // (clicking Play) never passes through a `status` message, so calling the lock at that message
-  // only left the models gear clickable for a run started from this panel.
-  applyWorkingLock();
-  // The rows and tabs read the same set (a working session cannot be closed or deleted): they are
-  // re-patched from the same release, so no surface is left showing the turn that just ended.
-  if (falling) applyWorkingRows();
-  // The MCP switches dim the moment a run starts (a mid-run toggle only lands on the next
-  // turn) and come back when it stops: the guard is now VISIBLE, not just enforced.
-  mcpCardUi.refreshSwitches(active);
-  if (rising) {
-    policy.onRunStart();
-    // Nothing grants the Follow HERE any more: the grant belongs to `syncFollowToWork`, which sees
-    // the working state itself (this flag is only one of the two it reads, the other being the
-    // host's `workingIds`) and acts on its EDGES. One owner for "a run is live, so the Follow is
-    // on", instead of a grant per call site — the class of bug this rule exists to delete.
-  }
-  sendBtn.classList.toggle("blinking", active);
-  // The play key joins the ONE beat here, on this edge: its class above starts the animation, and
-  // `phaseLockPulse` places it — a delay is right at birth, and free, because writing a style is
-  // not reading one.
-  if (rising) phaseLockPulse(sendBtn);
-  // The prompt STAYS usable while working: Enter queues, Ctrl/Cmd+Enter steers.
-  sendBtn.disabled = !activeId;
-  abortBtn.disabled = !active;
-  attachBtn.disabled = !activeId;
-  inputEl.placeholder = active
-    ? "Enter to send · Ctrl/Cmd = Steer · Esc to stop"
-    : "Ask Harny... (Enter to send, Esc to abort)";
-  steer.render();
-  // A run that starts WITHOUT the optimistic send path (e.g. a queued message
-  // the host dispatched, or switching to a session that is working) must still
-  // show the working bar — it is the only progress indicator for those runs.
-  if (active && !workingEl) addWorking();
-  // Every `disabled` that follows "this session runs" belongs to the LOCK TABLE now (applyLocks,
-  // called at the top of this function): keeping a copy here is how the same bug landed four times.
-  // What stays here is what the table cannot own — the compound Loop Guard state, which also
-  // depends on the LEVEL, not just on the run.
-  guardrails.syncEnabled(active);
-  inputEl.disabled = false;
-  // Mode and Parallel change policy, not request size: Parallel is decided once per run and a
-  // run that ORCHESTRATES keeps its mode to its last tool result, so with Parallel ON the mode
-  // is locked exactly like the request parameters — offering a switch would promise something
-  // that does not happen. With Parallel OFF the switch DOES happen, at the next turn boundary
-  // (see Agent.turnMode), so the mode stays free and the pill says where the click will land
-  // (see refreshPolicyHints). Neither is ever locked SILENTLY: the tooltip names the policy the
-  // run is using and says when a change would land. A dropdown left open is closed, so the
-  // label on screen is never the one that already went out.
-  if (active && policy.menuOpen()) policy.closeMenu();
-  // The run is over: what the panel holds is this session's policy again.
-  if (!active) policy.onRunEnd();
-  policy.refreshHints();
-  // The ACTION key of every bubble pill follows the same lock. The copy key beside it
-  // deliberately does NOT: it changes nothing, and a run is exactly when you want the reply
-  // on the clipboard.
-  for (const b of document.querySelectorAll<HTMLButtonElement>(".branch-at, .truncate-at")) {
-    b.disabled = active;
-  }
-  // ONE SWEEP, LAST — after every surface this turn start has created or toggled (the play key, the
-  // working bar, the locks, the pill) is in the DOM. It is the single style READ the beat costs,
-  // per turn: it adopts them all onto the absolute clock and drops the offsets they were born with
-  // (a delay on top of an anchor would shift the beat it was just pinned to), and it picks up
-  // anything that restarted unnoticed since the last turn — a bubble that settled and streamed
-  // again, a class toggled twice inside one style update, a surface the stylesheet alone added.
-  // Nothing per frame, nothing on a delta, and nothing at all while the panel pulses.
-  if (rising) rebasePulse();
 }
 
 // ── Mode + Parallel: the two behaviour pills, and what the run in flight enforces ──
@@ -2221,10 +2072,28 @@ const policy = createPolicy({
   post: (message) => vscode.postMessage(message),
   setTip,
   focusPrompt,
-  streaming: () => streamingActive,
+  streaming: () => runChrome.isActive(),
   locks: applyLocks,
   onOutsideClick: (handler) => document.addEventListener("click", handler),
   onKeydown: (handler) => window.addEventListener("keydown", handler),
+});
+
+// The run's chrome: what the panel disables and what it beats while the session on screen works
+// (see run-chrome.ts). It is built AFTER `policy` because a run start and a run end are its two
+// sentences, and every reader of `isActive()` above is a closure that runs later.
+const runChrome = createRunChrome({
+  els: { sendBtn, abortBtn, attachBtn, inputEl },
+  activeSession: () => activeId,
+  releaseActive,
+  applyWorkingLock,
+  applyWorkingRows,
+  refreshMcpSwitches: (busy) => mcpCardUi.refreshSwitches(busy),
+  ensureWorking: () => {
+    if (!workingEl) addWorking();
+  },
+  policy,
+  steer,
+  guardrails,
 });
 
 // ── Model dropdown (all providers, declared or detected from the host) ──
@@ -2241,7 +2110,7 @@ function renderThinkingSelect(c: ConfigState): void {
   thinkingCapable = enabled;
   const level = c.thinkingLevel && isThinkingLevel(c.thinkingLevel) ? c.thinkingLevel : "off";
   for (const r of thinkingRadios) {
-    r.disabled = streamingActive || !enabled;
+    r.disabled = runChrome.isActive() || !enabled;
     r.checked = r.value === level;
     // The card sits on the LABEL (the radio itself has no box to hover) and says WHY it is dead
     // when the provider declares no thinking control.
@@ -2806,7 +2675,7 @@ window.addEventListener("message", (e) => {
       // The streaming flag LAST and ALONE: it is the choke point the whole panel derives from, and
       // it already re-patches the locks (see applyLocks), so a second call here was a no-op — the
       // mutation run said so ("call removed: survived"). One state, one pass, in flow order.
-      setStreaming(!!msg.active);
+      runChrome.setStreaming(!!msg.active);
       break;
     case "switching":
       // The host is loading/activating a session right now. The name is resolved from
@@ -2847,7 +2716,7 @@ window.addEventListener("message", (e) => {
       // A compaction that was running when you left must come back too: the bubble
       // is DOM-only, so without this the session looks idle until it finishes.
       if (msg.compacting) ensureCompactionBubble();
-      setStreaming(!!msg.streaming);
+      runChrome.setStreaming(!!msg.streaming);
       // …and the run we are now following has ITS OWN policies: a marker taken for the
       // previous session would be a lie about this one (see applyRunPolicy).
       policy.applyRunPolicy(
@@ -2911,7 +2780,7 @@ window.addEventListener("message", (e) => {
       // refused → the `denied` below). Without this the panel would paint a mode over a run that
       // is still enforcing the old one.
       policy.applyRunPolicy({
-        streaming: streamingActive,
+        streaming: runChrome.isActive(),
         runMode: msg.config?.runMode,
         runParallel: msg.config?.runParallel,
       });
@@ -2953,7 +2822,7 @@ window.addEventListener("message", (e) => {
 // "is this session running" they are fed with, and the pass every path to a run goes through.
 /** Is the session ON SCREEN streaming? The one reading the per-session locks use. */
 function sessionBusy(): boolean {
-  return streamingActive || (!!activeId && workingIds.has(activeId));
+  return runChrome.isActive() || (!!activeId && workingIds.has(activeId));
 }
 
 const locks = createLockTable({
@@ -3004,7 +2873,7 @@ function applyLocks(): void {
   // the worst one, since a send is when a reload costs a run.
   const snap: LockSnapshot = {
     activeBusy: sessionBusy(),
-    anyBusy: workingIds.size > 0 || streamingActive,
+    anyBusy: workingIds.size > 0 || runChrome.isActive(),
     thinkingCapable,
   };
   locks.apply(snap);
@@ -3316,7 +3185,7 @@ if (init.compacting) ensureCompactionBubble();
 // The initial render did not switch session (prev === active), so the parked draft
 // of the session we are opening is restored HERE.
 compositions.restore(activeId);
-setStreaming(!!init.streaming);
+runChrome.setStreaming(!!init.streaming);
 pending.render(init.pending || []);
 if (activeId) vscode.postMessage({ type: "getConfig" });
 // Opening the panel on a session lands the caret in the prompt.

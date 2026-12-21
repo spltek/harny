@@ -64,6 +64,7 @@ function declaredIn(source: string, into: Set<string>): Set<string> {
 const CONFIG = read("src/chat/view-config.ts");
 const PAGE = read("src/chat/view-html.ts");
 const VIEW_TS = read("src/chat/webview/view.ts");
+const RUN_CHROME_TS = read("src/chat/webview/run-chrome.ts");
 const SHEET = read("media/view.css");
 
 /** Sources 1–2: the config module, by import — a renamed role cannot drift past TypeScript. */
@@ -82,8 +83,11 @@ function fromText(): Set<string> {
   const declared = new Set<string>(fromConfig());
   declaredIn(SHEET, declared);
   declaredIn(PAGE, declared);
-  // `el.style.setProperty("--fill", …)` in the view: the panel's own runtime tokens.
-  for (const match of VIEW_TS.matchAll(/setProperty\(\s*"(--[a-z0-9-]+)"/g)) declared.add(match[1]);
+  // `el.style.setProperty("--fill", …)` in the view and `"--pulse-delay"` in the run chrome's beat:
+  // the panel's own runtime tokens.
+  for (const source of [VIEW_TS, RUN_CHROME_TS]) {
+    for (const match of source.matchAll(/setProperty\(\s*"(--[a-z0-9-]+)"/g)) declared.add(match[1]);
+  }
   return declared;
 }
 
@@ -116,7 +120,7 @@ describe("css tokens", () => {
     expect(PAGE).toContain("--fs-${name}");
     expect(PAGE).toContain("--${theme}-${role}");
     expect(VIEW_TS).toContain('setProperty("--fill"');
-    expect(VIEW_TS).toContain('setProperty("--pulse-delay"');
+    expect(RUN_CHROME_TS).toContain('setProperty("--pulse-delay"');
     // The scale is emitted from FAMILIES, so its names ARE the config's keys: a family renamed
     // there is a token renamed in the page, with nothing to edit in the stylesheet.
     expect(Object.keys(FAMILIES)).toContain("xs");
@@ -177,18 +181,22 @@ describe("css tokens", () => {
     // Three ways to check this by eye and none of them visible in a diff; one assertion is.
     it("reads the clock in ONE place, once per turn — never on a timer or a frame", () => {
       const view = read("src/chat/webview/view.ts");
+      // The beat moved to its own module (run-chrome.ts): the sweep, the phase lock and the ONE
+      // caller of the sweep. The view only CALLS the phase lock, at the moment a surface is born.
+      const beatFile = read("src/chat/webview/run-chrome.ts");
       // The read site: the sweep's loop header, and no other call anywhere in the panel.
-      expect(view.match(/for \(const anim of document\.getAnimations\(\)\)/g)?.length).toBe(1);
+      expect(beatFile.match(/for \(const anim of document\.getAnimations\(\)\)/g)?.length).toBe(1);
+      expect(view.match(/document\.getAnimations\(\)/g), "the beat is the only reader of the clock").toBeNull();
       // …and one caller: the turn start.
-      expect(view.match(/rebasePulse\(\);/g)?.length).toBe(1);
+      expect(beatFile.match(/rebasePulse\(\);/g)?.length).toBe(1);
       // The beat's own machinery, from its comment block to the end of `phaseLockPulse`: nothing in
       // it may schedule work. (The panel DOES use rAF elsewhere, for paint scheduling, which is why
       // this is scoped to the block and not to the file.)
-      const start = view.indexOf("// THE ONE CLOCK.");
-      const end = view.indexOf("/** Return keyboard focus to the prompt");
+      const start = beatFile.indexOf("// THE ONE CLOCK.");
+      const end = beatFile.indexOf("export function createRunChrome(");
       expect(start).toBeGreaterThan(-1);
       expect(end).toBeGreaterThan(start);
-      const beat = view.slice(start, end);
+      const beat = beatFile.slice(start, end);
       for (const scheduling of ["setTimeout", "setInterval", "requestAnimationFrame", "MutationObserver"]) {
         expect(beat, `${scheduling} would make the beat a poller`).not.toContain(scheduling);
       }

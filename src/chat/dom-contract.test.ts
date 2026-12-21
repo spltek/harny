@@ -54,6 +54,7 @@ const MODULES = [
   "tool-output.ts",
   "home-shell.ts",
   "view-memory.ts",
+  "run-chrome.ts",
 ];
 const HTML = src("./view-html.ts");
 /**
