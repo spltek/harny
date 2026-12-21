@@ -37,6 +37,7 @@ import { createCompactionPolicy, type CompactionPreview } from "./compaction-pol
 import { createGuardrails } from "./guardrails";
 import { createAttachments } from "./attachments";
 import { createCompositions, draftKey } from "./composition";
+import { createPolicy, isChatMode } from "./policy";
 import { attachmentIcon, formatBytes } from "./attach-files";
 // The CHROME every bubble shares (escaping, JSON args, tool name/target, fold wiring, spinner):
 // shared with the sub-agent bubbles so the two headers cannot drift apart.
@@ -661,7 +662,7 @@ function addSwitchToBuildBanner(reason: "preview" | "blocked"): void {
   // The user may have switched to Build WHILE this run worked: the switch is PENDING (it
   // lands on the next run), so the previews are still not on disk — but "switch to Build"
   // would name a step they have already taken, and the pill already says Build.
-  if (currentMode === "agent") return;
+  if (policy.mode() === "agent") return;
   const el = document.createElement("div");
   el.className = "build-cta build-cta-static";
   const text = document.createElement("span");
@@ -2671,13 +2672,7 @@ function setStreaming(active: boolean): void {
   // turn) and come back when it stops: the guard is now VISIBLE, not just enforced.
   mcpCardUi.refreshSwitches(active);
   if (rising) {
-    // The policies of THIS run are what the HOST says it is enforcing (see Agent.runMode), and
-    // they are the only source: `runModeAtStart = currentMode` was the lie itself — a switch
-    // accepted mid-run repainted the pill over a turn still reading only. The fallback below
-    // covers the one case where the host has not spoken yet (a run started from this panel, our
-    // own click): the choice on screen, which IS what the host will use on its first turn.
-    runModeAtStart = runModeAtStart ?? currentMode;
-    runParallelAtStart = runParallelAtStart ?? parallelOn;
+    policy.onRunStart();
     // Nothing grants the Follow HERE any more: the grant belongs to `syncFollowToWork`, which sees
     // the working state itself (this flag is only one of the two it reads, the other being the
     // host's `workingIds`) and acts on its EDGES. One owner for "a run is live, so the Follow is
@@ -2714,13 +2709,10 @@ function setStreaming(active: boolean): void {
   // (see refreshPolicyHints). Neither is ever locked SILENTLY: the tooltip names the policy the
   // run is using and says when a change would land. A dropdown left open is closed, so the
   // label on screen is never the one that already went out.
-  if (active && !modeMenu.classList.contains("hidden")) closeModeMenu();
-  if (!active) {
-    // The run is over: what the panel holds is this session's policy again.
-    runModeAtStart = null;
-    runParallelAtStart = null;
-  }
-  refreshPolicyHints();
+  if (active && policy.menuOpen()) policy.closeMenu();
+  // The run is over: what the panel holds is this session's policy again.
+  if (!active) policy.onRunEnd();
+  policy.refreshHints();
   // The ACTION key of every bubble pill follows the same lock. The copy key beside it
   // deliberately does NOT: it changes nothing, and a run is exactly when you want the reply
   // on the clipboard.
@@ -2737,223 +2729,34 @@ function setStreaming(active: boolean): void {
   if (rising) rebasePulse();
 }
 
-// ── Mode button + dropdown (Analyze / Agent) ──
-// Default Analyze. The host holds the per-session truth (rt.mode via the
-// config push); before a session provides one, this panel remembers the last
-// picked mode in its persistent webview state (still Analyze by default, so a
-// first run always lands on "Analyze"). The button is painted in the mode
-// accent with a WHITE icon/label; clicking it opens the vertical dropdown.
-type ChatMode = "analyze" | "agent";
-const DEFAULT_MODE: ChatMode = "analyze";
-let currentMode: ChatMode = DEFAULT_MODE;
-/** Is this folder TRUSTED (VS Code Workspace Trust)? False = Restricted Mode, where the host runs
- *  every session as Analyze (see ChatViewProvider.effectiveMode). The panel does NOT invent that
- *  rule — the host's config already carries the effective mode — it only refuses to OFFER what the
- *  host will not run, and says why where the choice is made. Absent = trusted. */
-let workspaceTrusted = true;
-/** The policies the RUN IN FLIGHT is actually enforcing (null = no run running), as the HOST
- * reports them (`Agent.runMode` / `Agent.runParallel`) — never inferred from the pills.
- *
- * The distinction is the point: a click is ACCEPTED immediately (swallowing it is how the panel
- * used to lie) and lands at the next boundary free to take it — the next TURN of a run that does
- * not orchestrate, the next RUN of one that does. So the pill shows this, and the gap between it
- * and `currentMode` is the pending mark plus the tooltip that says when the click will land. */
-let runModeAtStart: ChatMode | null = null;
-let runParallelAtStart: boolean | null = null;
-/** The policy the LIVE run is pinned to: Parallel's answer while a run lasts, the switch itself when there
- *  is no run to be pinned. ONE expression with two readers — the mode pill's lock, and the sentence
- *  `refreshPolicyHints` tells a reader whose switch is pending — because a second copy is how the grey and
- *  the card could start explaining two different runs. */
-function runPinnedPolicy(): boolean {
-  return runParallelAtStart ?? parallelOn;
-}
+// ── Mode + Parallel: the two behaviour pills, and what the run in flight enforces ──
+// The CHOICE on screen, the policy the run is actually using, what a click would do to it, what
+// Restricted Mode refuses to offer and the dropdown's own gestures all live in `policy.ts`. Here
+// is the state it reads that the panel owns (a run is live) and the lock table it re-patches.
 /** Highest config sequence applied: older async config pushes are IGNORED, so a
  * slow response can never clobber the current mode/controls with a stale one. */
 let lastConfigSeq = -1;
 /** Last `switchView` applied (see the stale-switch guard). */
 let lastSwitchSeq = 0;
 
-function isChatMode(v: unknown): v is ChatMode {
-  return v === "analyze" || v === "agent";
-}
-
-/** Render the active state: button accent + label/icon, dropdown selection.
- * `notify` tells the host to store it on the session runtime. The mode is NOT
- * persisted in the panel: every load starts from Analyze. */
-function applyMode(mode: ChatMode, opts?: { notify?: boolean }): void {
-  if (!isChatMode(mode)) mode = DEFAULT_MODE;
-  // Restricted Mode can never resolve to Build, so a stale "agent" (a push from another window, a
-  // reload mid-grant) is shown as what the agent is actually doing: Analyze.
-  if (!workspaceTrusted && mode === "agent") mode = DEFAULT_MODE;
-  currentMode = mode;
-  modeBtn.classList.toggle("is-agent", mode === "agent");
-  modeBtnLabel.textContent = mode === "agent" ? "Build" : "Analyze";
-  modeBtnIconAnalyze.classList.toggle("hidden", mode !== "analyze");
-  modeBtnIconAgent.classList.toggle("hidden", mode !== "agent");
-  for (const item of modeItems) {
-    const on = item.dataset.mode === mode;
-    item.classList.toggle("is-active", on);
-    item.setAttribute("aria-selected", String(on));
-  }
-  // The Build CHOICE itself says it is unavailable (a disabled button, the reason in its card):
-  // the pill alone would look like the click did nothing. The generic explanation is a catalog key
-  // on each item, so the reason REPLACES it rather than stacking a second tooltip on top.
-  for (const item of modeItems) {
-    setTip(item, item.dataset.mode === "agent" ? "mode.build" : "mode.analyze");
-    if (item.dataset.mode !== "agent") continue;
-    item.disabled = !workspaceTrusted;
-    if (!workspaceTrusted) setTip(item, "mode.untrusted");
-  }
-  if (opts?.notify) vscode.postMessage({ type: "setMode", mode });
-  refreshPolicyHints();
-}
-
-function closeModeMenu(): void {
-  modeSelectEl.classList.remove("open");
-  modeMenu.classList.add("hidden");
-  modeBtn.setAttribute("aria-expanded", "false");
-}
-
-function toggleModeMenu(): void {
-  const opening = modeMenu.classList.contains("hidden");
-  modeSelectEl.classList.toggle("open", opening);
-  modeMenu.classList.toggle("hidden", !opening);
-  modeBtn.setAttribute("aria-expanded", String(opening));
-}
-
-modeBtn.addEventListener("click", () => {
-  if (modeBtn.disabled) return;
-  toggleModeMenu();
-});
-
-for (const item of modeItems) {
-  item.addEventListener("click", () => {
-    closeModeMenu();
-    // The dropdown is opened by the button and closed the moment the run starts (see
-    // setStreaming), but a click can still be in flight from a KEYS-only path: the lock lives on
-    // the BUTTON (see LOCKS), so the items have to ask it — otherwise a switch the host is not
-    // offering would be posted by a surface that merely LOOKS free.
-    if (modeBtn.disabled) return;
-    const m = item.dataset.mode as ChatMode | undefined;
-    if (!isChatMode(m)) return;
-    if (m === currentMode) return;
-    applyMode(m, { notify: true });
-    focusPrompt();
-  });
-}
-
-// A click anywhere outside the dropdown closes it (the button itself is
-// inside #mode-select, so its own clicks keep it open / toggle it).
-document.addEventListener("click", (e) => {
-  if (!modeMenu.classList.contains("hidden") && !modeSelectEl.contains(e.target as Node)) {
-    closeModeMenu();
-    focusPrompt();
-  }
-});
-// Esc closes the dropdown and returns focus to the prompt.
-window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !modeMenu.classList.contains("hidden")) {
-    e.preventDefault();
-    closeModeMenu();
-    focusPrompt();
-  }
-});
-
-// ── Parallel toggle (orchestration / sub-agents) ──
-// Press/release switch right after the mode button: blue when pressed. The
-// host keeps it as a global master switch; the panel re-asserts it on load.
-let parallelOn = false;
-
-/** Render the pressed state. `notify` tells the host (global switch). */
-function applyParallel(on: boolean, opts?: { notify?: boolean }): void {
-  parallelOn = on;
-  parallelBtn.classList.toggle("is-on", on);
-  parallelBtn.setAttribute("aria-pressed", String(on));
-  if (opts?.notify) vscode.postMessage({ type: "setParallel", parallel: on });
-  refreshPolicyHints();
-}
-
-/** Take the policies the run in flight is ACTUALLY enforcing from what the host just said about
- * it (`Agent.runMode` / `Agent.runParallel`), and repaint the pill from those.
- *
- * `reset` is for a panel that now follows a DIFFERENT run (a session switch, a rebuilt view): a
- * snapshot taken for the previous one cannot describe this one, so it is dropped first. Without
- * the reset the missing fields below would keep the previous session's answer alive — the very
- * kind of stale-by-one-tab value this whole mechanism exists to delete.
- *
- * A host that says nothing about the run leaves the pill on the CHOICE on screen: that is what
- * the host will use on its first turn, so it is the true thing to say until corrected. */
-function applyRunPolicy(
-  source?: { streaming?: boolean; runMode?: unknown; runParallel?: unknown },
-  opts?: { reset?: boolean },
-): void {
-  if (opts?.reset) {
-    runModeAtStart = null;
-    runParallelAtStart = null;
-  }
-  const live = source?.streaming ?? streamingActive;
-  if (!live) {
-    // No run to describe: the pills are choices again.
-    runModeAtStart = null;
-    runParallelAtStart = null;
-  } else {
-    if (isChatMode(source?.runMode)) runModeAtStart = source.runMode;
-    else if (runModeAtStart === null) runModeAtStart = currentMode;
-    if (typeof source?.runParallel === "boolean") runParallelAtStart = source.runParallel;
-    else if (runParallelAtStart === null) runParallelAtStart = parallelOn;
-  }
-  refreshPolicyHints();
-  // The mode is only locked while the run can be BROKEN by a switch (see LOCKS): that decision is
-  // read from the same snapshot, so it is re-applied with it.
-  applyLocks();
-}
-
-/** What the two behaviour pills say while a run works — the ONLY feedback they can give, since
- * they are otherwise inert (see setStreaming). A disabled control is not a SILENT one only if it
- * explains itself, so the tooltip names the policy the run is locked to and the one way to stop
- * now (Stop). The wording follows what the RUN can actually do with a click, which is not the same
- * with Parallel ON and OFF: with Parallel ON the run keeps its policy to its last tool result and
- * the click lands on the NEXT RUN; with Parallel OFF a run that does not orchestrate re-reads the
- * mode at every turn boundary and the click lands on the NEXT TURN. Colours carry none of this. */
-function refreshPolicyHints(): void {
-  const runMode = runModeAtStart;
-  const modePending = runMode !== null && currentMode !== runMode;
-  modeBtn.classList.toggle("is-pending", modePending);
-  // A switch can only reach the NEXT turn when the run is free to take it (no sub-agent in flight
-  // to break); `parallelOn` when idle, because there is no run to be pinned.
-  const modePinned = runPinnedPolicy();
-  if (modePending) {
-    const wanted = currentMode === "agent" ? "Build" : "Analyze";
-    const running = runMode === "agent" ? "Build" : "Analyze";
-    setTip(modeBtn, modePinned ? "mode.locked" : "mode.nextTurn", { wanted, running });
-  } else if (runMode !== null) {
-    const running = runMode === "agent" ? "Build" : "Analyze";
-    setTip(modeBtn, modePinned ? "mode.lockedRun" : "mode.nextTurnFree", { running });
-  } else if (!workspaceTrusted) {
-    // No run to explain: the one fact about this pill is that Build is not on offer here.
-    setTip(modeBtn, "mode.untrusted");
-  } else {
-    setTip(modeBtn, "mode.summary");
-  }
-  const runParallel = runParallelAtStart;
-  const parallelPending = runParallel !== null && parallelOn !== runParallel;
-  parallelBtn.classList.toggle("is-pending", parallelPending);
-  if (parallelPending) {
-    const wanted = parallelOn ? "ON" : "OFF";
-    const running = runParallel ? "ON" : "OFF";
-    setTip(parallelBtn, "parallel.locked", { wanted, running });
-  } else if (runParallel !== null) {
-    const running = runParallel ? "ON" : "OFF";
-    setTip(parallelBtn, "parallel.lockedRun", { running });
-  } else {
-    setTip(parallelBtn, "parallel.toggle");
-  }
-}
-
-parallelBtn.addEventListener("click", () => {
-  if (parallelBtn.disabled) return;
-  applyParallel(!parallelOn, { notify: true });
-  focusPrompt();
+const policy = createPolicy({
+  els: {
+    modeSelect: modeSelectEl,
+    modeBtn,
+    modeBtnLabel,
+    modeBtnIconAnalyze,
+    modeBtnIconAgent,
+    modeMenu,
+    modeItems,
+    parallelBtn,
+  },
+  post: (message) => vscode.postMessage(message),
+  setTip,
+  focusPrompt,
+  streaming: () => streamingActive,
+  locks: applyLocks,
+  onOutsideClick: (handler) => document.addEventListener("click", handler),
+  onKeydown: (handler) => window.addEventListener("keydown", handler),
 });
 
 // ── Model dropdown (all providers, declared or detected from the host) ──
@@ -3257,7 +3060,7 @@ window.addEventListener("message", (e) => {
       // The policies the RUN is enforcing changed (a turn boundary took the switch, or the run
       // just started): repaint the pill from them — this is what keeps it from claiming a mode
       // the current turn does not enforce, and what clears the pending mark when the click lands.
-      applyRunPolicy({ streaming: true, runMode: msg.mode, runParallel: msg.parallel });
+      policy.applyRunPolicy({ streaming: true, runMode: msg.mode, runParallel: msg.parallel });
       break;
     }
     case "loopIntervention": {
@@ -3395,7 +3198,7 @@ window.addEventListener("message", (e) => {
       restoreLiveStream(msg);
       // …and the policies it streams under, for the same reason: the pill is rebuilt from
       // nothing, and the choice on screen is not what the run is enforcing.
-      applyRunPolicy(
+      policy.applyRunPolicy(
         { streaming: !!msg.streaming, runMode: msg.runMode, runParallel: msg.runParallel },
         { reset: true },
       );
@@ -3579,7 +3382,7 @@ window.addEventListener("message", (e) => {
       setStreaming(!!msg.streaming);
       // …and the run we are now following has ITS OWN policies: a marker taken for the
       // previous session would be a lie about this one (see applyRunPolicy).
-      applyRunPolicy(
+      policy.applyRunPolicy(
         { streaming: !!msg.streaming, runMode: msg.config?.runMode, runParallel: msg.config?.runParallel },
         { reset: true },
       );
@@ -3622,24 +3425,24 @@ window.addEventListener("message", (e) => {
       renderThinkingSelect(msg.config || {});
       // Trust BEFORE the mode: applyMode decides what the menu may offer.
       if (msg.config && typeof msg.config.workspaceTrusted === "boolean") {
-        workspaceTrusted = msg.config.workspaceTrusted;
+        policy.setTrusted(msg.config.workspaceTrusted);
       }
       if (msg.config && isChatMode(msg.config.mode)) {
-        applyMode(msg.config.mode);
+        policy.applyMode(msg.config.mode);
       } else {
         // A push without a mode (a partial config, another window's) still has to re-render the
         // TRUST GATE: otherwise "Build" would stay clickable until the next full push, and the
         // one message that says the folder is untrusted would be the one that changes nothing.
-        applyMode(currentMode);
+        policy.applyMode(policy.mode());
       }
       if (msg.config && typeof msg.config.parallel === "boolean") {
-        applyParallel(msg.config.parallel);
+        policy.applyParallel(msg.config.parallel);
       }
       // The pill keeps telling the truth while the run works: the host says which policies the RUN
       // is using, and the config push is its answer to a click (accepted → the choice it carries;
       // refused → the `denied` below). Without this the panel would paint a mode over a run that
       // is still enforcing the old one.
-      applyRunPolicy({
+      policy.applyRunPolicy({
         streaming: streamingActive,
         runMode: msg.config?.runMode,
         runParallel: msg.config?.runParallel,
@@ -3723,7 +3526,7 @@ const whenActive = (s: LockSnapshot): boolean => s.activeBusy;
  *  the pill and its padlock are consulted from one expression, never from a copy. */
 const modeLock: LockRule = {
   el: modeBtn,
-  lock: (s) => s.activeBusy && runPinnedPolicy(),
+  lock: (s) => s.activeBusy && policy.pinned(),
 };
 
 /**
@@ -3786,7 +3589,7 @@ const LOCKS: readonly LockRule[] = [
   // broken by the switch — with Parallel OFF the run re-reads the mode at every turn boundary, so
   // the click lands on the next turn and the pill says so; with Parallel ON there is a sub-agent in
   // flight whose contract would stop being true, so the click can only land on the NEXT run.
-  // `parallelOn` is the fallback for the very first lock (setStreaming(true) applies the table
+  // `policy.parallel()` is the fallback for the very first lock (setStreaming(true) applies the table
   // before the snapshot is read): at the instant a run starts, the choice IS what the run uses.
   // Named above (`modeLock`) because it is the one row that also has a face to keep in step.
   modeLock,
@@ -3996,12 +3799,12 @@ function renderViewState(state: {
   renderThinkingSelect(state.config || {});
   // Trust BEFORE the mode: applyMode decides what the menu may offer.
   if (state.config && typeof state.config.workspaceTrusted === "boolean") {
-    workspaceTrusted = state.config.workspaceTrusted;
+    policy.setTrusted(state.config.workspaceTrusted);
   }
   // Always: the gate is rendered even when the state carries no mode (see the config handler).
-  applyMode(isChatMode(state.config?.mode) ? state.config.mode : currentMode);
+  policy.applyMode(isChatMode(state.config?.mode) ? state.config.mode : policy.mode());
   if (state.config && typeof state.config.parallel === "boolean") {
-    applyParallel(state.config.parallel);
+    policy.applyParallel(state.config.parallel);
   }
   renderContextWindow(state.config || {});
   renderOutputTokens(state.config || {});
@@ -4232,7 +4035,7 @@ function anyOverlayVisible(): boolean {
     !mcpModal.classList.contains("hidden") ||
     modelController.isOpen() ||
     sessionsManager.isOpen() ||
-    !modeMenu.classList.contains("hidden") ||
+    policy.menuOpen() ||
     (lightboxEl !== null && !lightboxEl.classList.contains("hidden"))
   );
 }

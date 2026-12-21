@@ -31,7 +31,7 @@ const ANCHORS: Record<string, string[]> = {
     // vs a step Analyze could not run), and the early return that keeps it off the screen when
     // the switch is already pending
     'function addSwitchToBuildBanner(reason: "preview" | "blocked"): void {',
-    'if (currentMode === "agent") return;',
+    'if (policy.mode() === "agent") return;',
     'el.className = "build-cta build-cta-static";',
     "el.appendChild(text);",
     "messagesEl.appendChild(el);",
@@ -46,9 +46,8 @@ const ANCHORS: Record<string, string[]> = {
     // the MODE's padlock: the verdict is handed over, never re-derived, and the two faces of one
     // slot are the whole visible answer to "why can I not switch mode". The row is NAMED so the
     // face can be reconciled on every pass; its predicate is the ONE expression that says what
-    // policy a live run is pinned to, shared with the sentence the tooltip tells.
+    // policy a live run is pinned to, which now lives in policy.ts (anchored below).
     "const modeLock: LockRule = {",
-    "return runParallelAtStart ?? parallelOn;",
     "showModeLock(modeLock.lock(snap));",
     "function showModeLock(locked: boolean): void {",
     'modeBtn.classList.toggle("is-locked", locked);',
@@ -73,6 +72,17 @@ const ANCHORS: Record<string, string[]> = {
     'function attachBubbleActions(el: HTMLElement, index: number, text: string, kind: "branch" | "cut"): void {',
     'setTip(b, kind === "branch" ? "message.branch" : "message.cut");',
     'b.innerHTML = icon(kind === "branch" ? "branch" : "scissors", 12);',
+  ],
+  // THE TWO BEHAVIOUR PILLS, lifted out of view.ts whole: the choice on screen, the policy the run
+  // in flight enforces, and the gap between them. What is measured here is that ONE predicate —
+  // what policy a live run is pinned to — and the pending mark + tooltip sentence that read it:
+  // the grey pill and the card must never explain two different runs.
+  "src/chat/webview/policy.ts": [
+    "function pinned(): boolean {",
+    "return runParallelAtStart ?? parallelOn;",
+    "const modePending = runMode !== null && currentMode !== runMode;",
+    'els.modeBtn.classList.toggle("is-pending", modePending);',
+    "const modePinned = pinned();",
   ],
   // FOLLOWING THE LIVE EDGE, lifted out of view.ts whole: the switch and the reader's own hand,
   // the ledger that is the only thing allowed to tell a hand from a reflow, the enforcement that

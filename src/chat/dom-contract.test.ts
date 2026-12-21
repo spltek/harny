@@ -47,6 +47,7 @@ const MODULES = [
   "fold.ts",
   "switch.ts",
   "tips.ts",
+  "policy.ts",
 ];
 const HTML = src("./view-html.ts");
 /**
