@@ -39,6 +39,7 @@ import { createAttachments } from "./attachments";
 import { createCompositions, draftKey } from "./composition";
 import { createPolicy, isChatMode } from "./policy";
 import { createSlashMenu } from "./slash-menu";
+import { createSteer, isMacPlatform } from "./steer";
 import { attachmentIcon, formatBytes } from "./attach-files";
 // The CHROME every bubble shares (escaping, JSON args, tool name/target, fold wiring, spinner):
 // shared with the sub-agent bubbles so the two headers cannot drift apart.
@@ -1713,94 +1714,16 @@ const pending = createPendingSection({
  *  converted — can be told from the initial push the host sends on reload. */
 let pendingSnapshot: string | null = null;
 
-/**
- * The insert-in hint ("Insert prompt in Queue" / "Insert prompt in Steer") is a pure INDICATOR
- * (never clicked): it shows Steer ONLY while a run is active AND Ctrl/Cmd is held,
- * and Queue otherwise. Releasing the key (or the run ending) returns it to Queue; a
- * sent message leaves it as-is (still Steer while the key is down, Queue once
- * released). It replaced the Queue/Steer pill that used to sit in the model row.
- */
-let steerModifierHeld = false;
-
-/** The mode a new message will use right now. */
-function effectiveSendMode(): "queue" | "steer" {
-  return streamingActive && steerModifierHeld ? "steer" : "queue";
-}
-
-/** Paint the hint: word + the toned "Steer" pill + dim when idle (quiet grey = Queue, raised = Steer). */
-function renderSteerMode(): void {
-  const isSteer = effectiveSendMode() === "steer";
-  insertHint.classList.toggle("is-steer", isSteer);
-  // Idle has no meaningful choice: dim the line exactly like the old disabled pill.
-  insertHint.classList.toggle("is-idle", !streamingActive);
-  insertHintLabel.textContent = isSteer ? "Steer" : "Queue";
-  // Three states, three catalog keys — the sentence never lives in the view, and the hint is a
-  // pure INDICATOR, so the card is the only place it can explain itself.
-  setTip(insertHint, isSteer ? "insert.steer" : streamingActive ? "insert.queueActive" : "insert.queue");
-  // Switching Queue <-> Steer is a decision about the run in progress, but this function also
-  // runs for the INDICATOR — and holding Ctrl/Cmd (⌘C, a copy!) switches the mode on every key
-  // press. It must never move the viewport nor steal focus: it used to call `followAndFocus()`,
-  // so a reader parked above the bottom was yanked to the last message and lost the selection
-  // they were about to copy, on the very keystroke that was meant to copy it.
-}
-
-/**
- * Release the Steer indicator when the event's OWN modifier state says the key is not held.
- *
- * A `keyup` is not guaranteed to arrive here: on macOS ⌘⇧4 / ⌘⇧5 (screenshot, screen recording)
- * take Cmd's keyup for the system overlay, and the VS Code window is never deactivated — so `blur`
- * does not fire either — leaving the pill on "Steer" until the next Ctrl/Cmd press (reported: "every now
- * and then the steer state gets stuck"). It is not cosmetic: `effectiveSendMode()` reads the same flag,
- * so the next plain ⏎ would have STEERED instead of queued.
- *
- * The state is therefore re-derived from any event that carries the truth, the way a browser
- * corrects a stuck key. Two rules keep it safe on EVERY platform:
- *   · this only ever CLEARS. Setting stays the business of a bare modifier keydown, so no mouse
- *     move, focus change or keystroke can light the pill on its own;
- *   · it asks the SAME provider the pill uses (`holdsSteerModifier`: ⌘ or Ctrl on macOS, Ctrl on
- *     Windows and Linux), so it can never disagree with what the hint shows — and off macOS, where
- *     Meta is the Super/Windows key, a tap of it still does nothing.
- */
-function releaseSteerModifier(): void {
-  if (!steerModifierHeld) return;
-  steerModifierHeld = false;
-  renderSteerMode();
-}
-
-/** Clear a stuck modifier using an event's own `metaKey`/`ctrlKey` (see above). */
-function syncSteerModifier(e: Event): void {
-  if (!steerModifierHeld) return;
-  if (holdsSteerModifier(e as MouseEvent)) return;
-  releaseSteerModifier();
-}
-
-/**
- * macOS-only gestures. Two things genuinely differ, and the rest of the UI is deliberately the
- * same on every OS:
- *
- *  · the PRIMARY modifier is ⌘ (Ctrl is accepted as an alias, because the hint says "Ctrl/Cmd");
- *  · Ctrl+click IS a secondary click, so the context menu would pop from a Ctrl+click over a
- *    control — that is the only reason that menu was ever suppressed.
- *
- * Read lazily (never at module scope), so a test can stub the platform per case.
- */
-function isMacPlatform(): boolean {
-  const ua = typeof navigator === "undefined" ? "" : (navigator.userAgent ?? "");
-  // `darwin` is what a bare JS runtime (jsdom, a headless harness) reports instead of
-  // `Macintosh`; real Chromium in a webview always says Macintosh.
-  return /Macintosh|Mac OS X|iPhone|iPad|darwin/i.test(ua);
-}
-
-/** Does this KEY EVENT hold the modifier that forces Steer? Meta is the Windows/Super key off macOS,
- * so a bare tap of it must not light the pill and hijack the next message. */
-function holdsSteerModifier(e: KeyboardEvent | MouseEvent): boolean {
-  return isMacPlatform() ? e.metaKey || e.ctrlKey : e.ctrlKey;
-}
-
-/** The same question for a bare modifier keydown (no other key involved yet). */
-function isSteerModifierKey(e: KeyboardEvent): boolean {
-  return isMacPlatform() ? e.key === "Meta" || e.key === "Control" : e.key === "Control";
-}
+// ── The insert hint (Queue vs Steer) and the modifier that chooses between them ──
+// The module owns the flag, the macOS key rule, the paint and the recovery when the keyup is lost
+// (see steer.ts); the panel owns the hint's elements and the two facts it reads.
+const steer = createSteer({
+  hint: insertHint,
+  label: insertHintLabel,
+  tip: setTip,
+  working: () => streamingActive,
+  hasSelection: () => clipboard.hasTextSelection(),
+});
 
 function send(): void {
   if (!activeId) return;
@@ -1829,7 +1752,7 @@ function send(): void {
     return;
   }
   if (!text && attachments.length === 0) return;
-  const effectiveMode: "queue" | "steer" = effectiveSendMode();
+  const effectiveMode: "queue" | "steer" = steer.mode();
   inputEl.value = "";
   inputEl.style.height = "auto"; // back to a single line for the next message
   attach.clear();
@@ -1844,7 +1767,7 @@ function send(): void {
       text,
       ...(attachments.length > 0 ? { attachments } : {}),
     });
-    renderSteerMode();
+    steer.render();
     return;
   }
   clearStreamingBubble();
@@ -1873,7 +1796,7 @@ function send(): void {
 
 // The play key uses the SAME mode as Enter (toggle state, Ctrl/Cmd override).
 sendBtn.addEventListener("click", (e) => {
-  steerModifierHeld = steerModifierHeld || holdsSteerModifier(e);
+  steer.holdIfModifier(e);
   send();
 });
 attachBtn.addEventListener("click", () => {
@@ -1881,42 +1804,9 @@ attachBtn.addEventListener("click", () => {
   attach.clearNotice();
   vscode.postMessage({ type: "pickFiles" });
 });
-// The insert-in hint is an INDICATOR only (no click handler); its state is
-// driven purely by Ctrl/Cmd below. Ctrl/Cmd forces Steer while held; keyup may
-// be missed when the
-// window loses focus with the key down, so blur releases it too.
-window.addEventListener("keydown", (e) => {
-  if (!isSteerModifierKey(e)) return;
-  // With a selection in the transcript the modifier belongs to the COPY (⌘C / Ctrl+C), not to
-  // Steer: lighting the pill there reads as "your copy was taken as a command".
-  if (clipboard.hasTextSelection()) return;
-  steerModifierHeld = true;
-  renderSteerMode();
-});
-window.addEventListener("keyup", (e) => {
-  if (!isSteerModifierKey(e)) return;
-  steerModifierHeld = false;
-  renderSteerMode();
-});
-window.addEventListener("blur", () => {
-  steerModifierHeld = false;
-  renderSteerMode();
-});
-// ── Stuck-modifier recovery (see releaseSteerModifier) ──
-// CAPTURE, and that is the whole point: the key's OWN handler decides with this flag (Enter picks
-// Queue vs Steer), so the correction has to happen BEFORE it. A bubble listener on window runs
-// after the textarea's handler — one event too late to matter.
-window.addEventListener("keydown", (e) => syncSteerModifier(e), { capture: true });
-// The mouse is the cheapest truth there is: coming back to the panel means moving or clicking, and
-// both carry the real modifier state. Passive — they never influence the event.
-window.addEventListener("mousemove", syncSteerModifier, { passive: true });
-window.addEventListener("mousedown", syncSteerModifier, { passive: true });
-// Back from another app: the keyup went there, so the state is UNKNOWABLE — start clean and let the
-// next key say otherwise. Companion of `blur`, which covers the way out.
-window.addEventListener("focus", releaseSteerModifier);
-document.addEventListener("visibilitychange", () => {
-  if (document.hidden) releaseSteerModifier();
-});
+// The hint's listeners: the modifier keydown/keyup, blur, and the stuck-modifier recovery
+// (capture keydown, mouse moves, focus, tab visibility) — all of them in ./steer.
+steer.install(window, document);
 // Ctrl+click IS a secondary click on macOS: over a control it would pop the native
 // cut/copy/paste menu and swallow the Ctrl+click. That ambiguity exists ONLY there — on
 // Windows/Linux Ctrl+click is nothing special, so the menu is never suppressed. And a text
@@ -2008,7 +1898,7 @@ inputEl.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
     // The OS's own modifier is a momentary override to Steer; otherwise the toggle decides.
-    steerModifierHeld = steerModifierHeld || holdsSteerModifier(e);
+    steer.holdIfModifier(e);
     send();
   }
   if (e.key === "Escape") {
@@ -2596,7 +2486,7 @@ function setStreaming(active: boolean): void {
   inputEl.placeholder = active
     ? "Enter to send · Ctrl/Cmd = Steer · Esc to stop"
     : "Ask Harny... (Enter to send, Esc to abort)";
-  renderSteerMode();
+  steer.render();
   // A run that starts WITHOUT the optimistic send path (e.g. a queued message
   // the host dispatched, or switching to a session that is working) must still
   // show the working bar — it is the only progress indicator for those runs.

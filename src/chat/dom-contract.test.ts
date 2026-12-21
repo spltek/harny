@@ -49,6 +49,7 @@ const MODULES = [
   "tips.ts",
   "policy.ts",
   "slash-menu.ts",
+  "steer.ts",
 ];
 const HTML = src("./view-html.ts");
 /**
