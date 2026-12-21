@@ -1,13 +1,7 @@
 import { vscode } from "./bootstrap";
 import type { ChatMsg, ConfigState, InitState, SessionInfo, ViewAttachment } from "./state";
 import { formatContext } from "./model-state";
-import {
-  autoTargetFor,
-  clampAutoTarget,
-  clampCompactionTarget,
-  clampCompactionThreshold,
-  compactionPolicyFromConfig,
-} from "./compaction-state";
+import { compactionPolicyFromConfig } from "./compaction-state";
 import { createModelController } from "./model-controller";
 import { createAlertModal, createNameModal } from "./modals";
 import { createDbVacuum, type DbVacuumResult } from "./db-vacuum";
@@ -45,6 +39,8 @@ import { createMcpCard } from "./mcp-card";
 import { createMcpToolsPopover } from "./mcp-tools-popover";
 import { createMcpEditor } from "./mcp-editor";
 import { createNumberField, type NumberBounds, type NumberField } from "./num-field";
+import { createCompactionPolicy, type CompactionPreview } from "./compaction-policy";
+import { rafThrottle } from "./raf-throttle";
 // The one hover-explanation mechanism for the whole panel, and the catalog it reads its text
 // from: no prose lives in this file any more (see src/i18n/).
 import { clearTip, installTips, setHelpEnabled, setTip } from "./tips";
@@ -167,18 +163,9 @@ const metCache = document.getElementById("met-cache") as HTMLSpanElement;
 const ctxBar = document.getElementById("ctx-bar") as HTMLDivElement;
 const compactBtn = document.getElementById("compact-btn") as HTMLButtonElement;
 const compactThresholdLabel = document.getElementById("compact-threshold-label") as HTMLSpanElement;
+// The gear and its label stay here: the lock table below puts a tooltip on the button, and the
+// policy card (`compaction-policy.ts`) only writes the text between Compact and the gear.
 const compactSettingsBtn = document.getElementById("compact-settings-btn") as HTMLButtonElement;
-const compactSettingsModal = document.getElementById("compact-settings-modal") as HTMLDivElement;
-const compactThresholdInput = document.getElementById("compact-threshold-input") as HTMLInputElement;
-const compactSettingsCancel = document.getElementById("compact-settings-cancel") as HTMLButtonElement;
-const compactSettingsSave = document.getElementById("compact-settings-save") as HTMLButtonElement;
-const compactTargetInput = document.getElementById("compact-target-input") as HTMLInputElement;
-const compactTargetAuto = document.getElementById("compact-target-auto") as HTMLButtonElement;
-const compactPreview = document.getElementById("compact-preview") as HTMLPreElement;
-const compactNote = document.getElementById("compact-note") as HTMLParagraphElement;
-const compactThresholdValue = document.getElementById("compact-threshold-value") as HTMLInputElement;
-const compactTargetValue = document.getElementById("compact-target-value") as HTMLInputElement;
-const compactKeepTranscript = document.getElementById("compact-keep-transcript") as HTMLInputElement;
 
 const init = JSON.parse(
   (document.getElementById("harny-view-init") as HTMLScriptElement).textContent ?? "{}",
@@ -194,26 +181,6 @@ let workspaceFolder: string | undefined = init.config?.workspaceFolder;
 /** No single folder open: the HOME state, where a list row chooses a WORKSPACE. */
 let homeMode = init.config?.workspaceReady === false;
 let workingIds = new Set<string>(init.workingIds || []);
-/** Current auto-compaction threshold % of the context window (updated from config pushes). */
-let compactionThresholdPct = 80;
-/** Landing % shown in the settings modal: the session's own, or the derived AUTO. */
-let compactionTargetPct = autoTargetFor(80);
-/** True while the landing % is AUTO (no session override). */
-let compactionTargetIsAuto = true;
-/** Whether a compaction KEEPS the transcript above the summary (host-confirmed; false = prune,
- * the default). Seeded from the same config push as the two numbers above. */
-let compactionKeepsTranscript = false;
-/** The DERIVED floor for an explicit landing % (from the host preview): below it there is
- * nothing left to free, so the smallest explicit value is the floor. */
-let compactionTargetFloorPct = 1;
-// The modal edits a DRAFT. The three variables above are what the HOST has confirmed, and they
-// are what the footer label and the request read: nothing may change there before Save, or
-// Cancel becomes a lie. Sliding used to mutate them straight away, so cancelling left the
-// unsaved trigger behind (reopening showed it) and a config push could snap it back — the same
-// click looked broken in one session and fine in the next.
-let draftThresholdPct = compactionThresholdPct;
-let draftTargetPct = compactionTargetPct;
-let draftTargetIsAuto = compactionTargetIsAuto;
 
 // ── Streaming session state (chronological, per active chat) ──
 let currentResultEl: HTMLDivElement | null = null;
@@ -5766,19 +5733,6 @@ for (const r of thinkingRadios) {
 }
 
 // ── Slider helpers ──
-/** Coalesce a burst of `input` events (a slider drag) into one call per frame. */
-function rafThrottle(fn: () => void): () => void {
-  let pending = false;
-  return () => {
-    if (pending) return;
-    pending = true;
-    requestAnimationFrame(() => {
-      pending = false;
-      fn();
-    });
-  };
-}
-
 // Context-window slider ──
 // The slider MAXIMUM follows the model: its DETECTED window when known, else the
 // global ceiling — so you can only DECREASE the value, never exceed the model.
@@ -6083,272 +6037,17 @@ function renderMetrics(c: ConfigState): void {
 
 compactBtn.addEventListener("click", () => vscode.postMessage({ type: "compact" }));
 
-/** Keep the label between Compact and the gear in sync. "Auto" is the TRIGGER (the automatic
- * compaction), never the landing point: that one is just how much survives the cut. */
-function renderCompactionThreshold(): void {
-  compactThresholdLabel.textContent = "Auto " + compactionThresholdPct + "% ctx · keep " + compactionTargetPct + "%";
-}
-
-// ── Compaction policy (gear next to Compact): trigger % + landing point ──
-/** Ask the host for the plan its OWN functions produce (the preview must not guess). */
-const sendCompactionPreview = rafThrottle(() => {
-  const threshold = clampCompactionThreshold(compactThresholdInput.value);
-  vscode.postMessage({
-    type: "previewCompaction",
-    thresholdPercent: threshold,
-    targetPercent: draftTargetIsAuto ? clampAutoTarget(threshold) : effectiveDraftTarget(),
-  });
-});
-
-/** Render the plan the host computed: counts and tokens, never a promise it cannot keep. */
-function renderCompactionPreview(p: {
-  thresholdPercent?: number;
-  targetPercent?: number;
-  minTargetPercent?: number;
-  autoTargetPercent?: number;
-  usableTokens?: number;
-  targetTokens?: number;
-  fillTokens?: number;
-  fillPercent?: number;
-  aboveThreshold?: boolean;
-  summarizeCount?: number;
-  summarizeTokens?: number;
-  keepCount?: number;
-  keepTokens?: number;
-  summaryBudgetTokens?: number;
-  unreadableCount?: number;
-}): void {
-  // The DERIVED floor travels with every answer: it is what the form must mark as the
-  // smallest explicit value, and it moves with the session's own work.
-  if (typeof p?.minTargetPercent === "number") {
-    compactionTargetFloorPct = Math.max(1, p.minTargetPercent);
-    // No bounds to re-derive here: the knobs are independent, and a host preview must never move
-    // the widget the user is holding.
-    renderCompactionValues();
-  }
-  const fmt = (n?: number): string => {
-    const v = typeof n === "number" ? n : 0;
-    return v >= 1000 ? Math.round(v / 1000) + "k" : String(v);
-  };
-  if (!p?.aboveThreshold) {
-    compactPreview.textContent =
-      "Nothing to compact yet: " +
-      (p?.fillPercent ?? 0) +
-      "% of " +
-      fmt(p?.usableTokens) +
-      " usable (trigger " +
-      (p?.thresholdPercent ?? 0) +
-      "%).";
-    return;
-  }
-  const lines = [
-    "Next compaction · now " + (p.fillPercent ?? 0) + "% (" + fmt(p.fillTokens) + " of " + fmt(p.usableTokens) + ")",
-    (p.summarizeCount ?? 0) +
-      " message(s) → summary (reads " +
-      fmt(p.summarizeTokens) +
-      ", writes ≤" +
-      fmt(p.summaryBudgetTokens) +
-      ")",
-    (p.keepCount ?? 0) + " kept verbatim (~" + fmt(p.keepTokens) + ")",
-    "Lands at ~" + fmt(p.targetTokens) + " (" + (p.targetPercent ?? 0) + "% of the usable context)",
-  ];
-  if ((p.unreadableCount ?? 0) > 0) {
-    lines.push(
-      (p.unreadableCount ?? 0) +
-        " message(s) exceed what this model can read in one request: the compaction will be REFUSED — use a bigger model or context, compact, then reduce",
-    );
-  }
-  lines.push(
-    "Auto = " +
-      (p.autoTargetPercent ?? autoTargetFor(p.thresholdPercent ?? compactionThresholdPct)) +
-      "% · smallest explicit = " +
-      (p.minTargetPercent ?? compactionTargetFloorPct) +
-      "%",
-  );
-  compactPreview.textContent = lines.join("\n");
-}
-
-/**
- * Push the DRAFT onto the landing slider.
- *
- * The landing slider no longer derives anything from the trigger: two INDEPENDENT knobs (1..100 and
- * 0..100). That dependency was the bug — shrinking `max` made the browser clamp the WIDGET while
- * the draft kept the old number, so the label and the knob disagreed, and every later write put the
- * knob where the stale draft pointed (clamped again). A value the user can see, a widget that lies.
- */
-function showDraftTarget(): void {
-  const threshold = clampCompactionThreshold(compactThresholdInput.value);
-  compactTargetInput.value = String(draftTargetIsAuto ? clampAutoTarget(threshold) : draftTargetPct);
-}
-
-/** The landing point that will actually be SAVED: the ONE place that knows the rule. */
-function effectiveDraftTarget(): number {
-  const threshold = clampCompactionThreshold(compactThresholdInput.value);
-  return draftTargetIsAuto
-    ? clampAutoTarget(threshold)
-    : clampCompactionTarget(draftTargetPct, threshold, compactionTargetFloorPct);
-}
-
-/**
- * The line under the knobs: what the PAIR you picked actually does.
- *
- * The sliders are free (nothing constrains them while you drag), so the consequences live here,
- * and they follow the drafts in real time — including the two limits: landing at or above the
- * trigger frees nothing, and landing below the floor (what the summary plus the last turn already
- * occupy) frees nothing either. Both are still SAVED as their effective value; this line is where
- * you find that out, before pressing Save rather than after.
- */
-function renderCompactionNote(): void {
-  const threshold = clampCompactionThreshold(compactThresholdInput.value);
-  const effective = effectiveDraftTarget();
-  const atOrAbove = !draftTargetIsAuto && draftTargetPct >= threshold;
-  const belowFloor = !draftTargetIsAuto && draftTargetPct < compactionTargetFloorPct && draftTargetPct > 0;
-  if (!atOrAbove && !belowFloor) {
-    compactNote.textContent = "";
-    return;
-  }
-  compactNote.textContent = atOrAbove
-    ? `Landing at ${draftTargetPct}% with the trigger at ${threshold}% would free nothing: it is saved as ` +
-      `${effective}%, the highest value below the trigger.`
-    : `Below ${compactionTargetFloorPct}% there is nothing left to free — the summary and the last turn ` +
-      `already occupy that much. It is saved as ${effective}% (only the summary remains).`;
-}
-
-/** Keep the number boxes in sync with the drafts (a slider carries no text of its own).
- *
- * Just the NUMBER: the unit is markup inside the number's area (`media/view.css`, `.num-slot`), so
- * "10" and "10%" are the same value written once, and the consequence of a pair that disagrees is
- * the note under the knobs — `renderCompactionNote` — not an annotation crowding the field. */
-function renderCompactionValues(): void {
-  compactThresholdField.render(draftThresholdPct);
-  renderCompactionNote();
-  // In AUTO the box shows the number that will be stored (an eighth of the trigger): the Default
-  // key carries the mode, the box carries the value.
-  compactTargetField.render(draftTargetIsAuto ? clampAutoTarget(draftThresholdPct) : draftTargetPct);
-}
-
-/** The trigger box: a number 1..100, the same draft the slider moves. An emptied box is not an
- *  answer (there is no "trigger at nothing"), so committing one puts the current value back. */
-const compactThresholdField: NumberField = createNumberField({
-  input: compactThresholdValue,
-  range: compactThresholdInput,
-  bounds: { min: 1, max: 100, step: 1, integer: true },
-  commit: (value) => {
-    if (value === null) return;
-    draftThresholdPct = clampCompactionThreshold(String(value));
-    // AUTO is the one case where the landing point DOES follow the trigger — that is what the mode
-    // means (an eighth of it). An EXPLICIT value never moves.
-    if (draftTargetIsAuto) showDraftTarget();
-    renderCompactionValues();
-    sendCompactionPreview();
+// Compaction policy card (the gear next to Compact): the two knobs, the transcript switch, the
+// host's preview and the label between Compact and the gear (see compaction-policy.ts). "Auto" in
+// that label is the TRIGGER (the automatic compaction), never the landing point: that one is just
+// how much survives the cut.
+const compactionCard = createCompactionPolicy({
+  post: (m) => vscode.postMessage(m),
+  setLabel: (text) => {
+    compactThresholdLabel.textContent = text;
   },
 });
 
-/** The landing box: 0..100, holding the number that will be saved — an eighth of the trigger while
- *  the Default key is on, an explicit choice otherwise. An emptied box is not an answer, so
- *  committing one puts the current value back: the mode belongs to the Default key. */
-const compactTargetField: NumberField = createNumberField({
-  input: compactTargetValue,
-  range: compactTargetInput,
-  bounds: { min: 0, max: 100, step: 1, integer: true },
-  commit: (value) => {
-    if (value === null) return;
-    draftTargetIsAuto = false;
-    draftTargetPct = Math.max(0, Math.min(100, Math.round(value)));
-    compactTargetAuto.classList.remove("is-on");
-    showDraftTarget();
-    renderCompactionValues();
-    sendCompactionPreview();
-  },
-});
-
-function openCompactionSettings(): void {
-  // A FRESH draft from what the host confirmed: the modal always opens on the STORED policy,
-  // never on the leftovers of a Cancel.
-  draftThresholdPct = compactionThresholdPct;
-  draftTargetPct = compactionTargetPct;
-  draftTargetIsAuto = compactionTargetIsAuto;
-  compactThresholdInput.value = String(draftThresholdPct);
-  // The switch is not a DRAFT: it is a boolean with no derived value and no rule to apply, and
-  // the modal already keeps every other change pending until Save — so the box simply shows
-  // what the session stores, and Save sends it only if it moved.
-  compactKeepTranscript.checked = compactionKeepsTranscript;
-  showDraftTarget();
-  renderCompactionValues();
-  compactTargetAuto.classList.toggle("is-on", draftTargetIsAuto);
-  compactPreview.textContent = "";
-  compactSettingsModal.classList.remove("hidden");
-  // The preview is the HOST's plan — and it carries the derived floor with it.
-  sendCompactionPreview();
-  compactThresholdInput.focus();
-}
-
-/** Hide the modal. This is ALL Cancel does: nothing was written, so nothing has to be undone —
- * the draft is simply dropped and the next open takes a fresh copy of the stored policy. */
-function closeCompactionSettings(): void {
-  compactSettingsModal.classList.add("hidden");
-}
-
-compactSettingsBtn.addEventListener("click", openCompactionSettings);
-compactSettingsCancel.addEventListener("click", closeCompactionSettings);
-compactSettingsModal.querySelector(".cs-backdrop")?.addEventListener("click", closeCompactionSettings);
-// Moving the trigger changes the TRIGGER and nothing else: the landing knob is independent, and
-// the one rule between the two (landing < trigger) is applied when you save and SAID in the label.
-// Everything here mutates the DRAFT: the stored policy does not move until Save.
-compactThresholdInput.addEventListener("input", () => {
-  draftThresholdPct = clampCompactionThreshold(compactThresholdInput.value);
-  // AUTO is the one case where the landing point DOES follow the trigger — that is what the mode
-  // means (an eighth of it), and the label says "(default)". An EXPLICIT value never moves.
-  if (draftTargetIsAuto) showDraftTarget();
-  renderCompactionValues();
-  sendCompactionPreview();
-});
-// The landing slider: every position is a decision, and 0 IS a position (the minimum).
-compactTargetInput.addEventListener("input", () => {
-  draftTargetIsAuto = false;
-  draftTargetPct = Math.max(0, Math.min(100, Number(compactTargetInput.value) || 0));
-  compactTargetAuto.classList.remove("is-on");
-  renderCompactionValues();
-  sendCompactionPreview();
-});
-compactTargetAuto.addEventListener("click", () => {
-  draftTargetIsAuto = true;
-  draftTargetPct = clampAutoTarget(clampCompactionThreshold(compactThresholdInput.value));
-  compactTargetAuto.classList.add("is-on");
-  showDraftTarget();
-  renderCompactionValues();
-  sendCompactionPreview();
-});
-compactSettingsSave.addEventListener("click", () => {
-  const threshold = clampCompactionThreshold(compactThresholdInput.value);
-  // From the DRAFT, never from the widget: reading the widget is how an auto value got stored as
-  // an explicit choice once the old code had rewritten the slider behind the draft.
-  const target = effectiveDraftTarget();
-  // What actually MOVED, decided before the drafts overwrite the live policy. Save writes the
-  // differences and nothing else: opening the card and pressing Save used to store an explicit
-  // "80" (and a landing point) on a session that had no override at all — the same promise the
-  // transcript switch already keeps.
-  const movedTrigger = threshold !== compactionThresholdPct;
-  const movedLanding =
-    draftTargetIsAuto !== compactionTargetIsAuto || (!draftTargetIsAuto && target !== compactionTargetPct);
-  // THE COMMIT: the draft becomes the live policy — the footer label, the next open and the
-  // payload the host stores all read these three from here on.
-  compactionThresholdPct = threshold;
-  compactionTargetPct = target;
-  compactionTargetIsAuto = draftTargetIsAuto;
-  renderCompactionThreshold();
-  if (movedTrigger) vscode.postMessage({ type: "setCompactionThreshold", value: threshold });
-  // A MISSING value is what CLEARS the override (Auto); 0 is an explicit "only the summary".
-  // A trigger that moved DOWN already carries the landing point down with it on the host
-  // (`clampTargetPercent` against the new trigger), so nothing needs to be sent for it here.
-  if (movedLanding)
-    vscode.postMessage({ type: "setCompactionTarget", value: compactionTargetIsAuto ? undefined : target });
-  if (compactKeepTranscript.checked !== compactionKeepsTranscript) {
-    compactionKeepsTranscript = compactKeepTranscript.checked;
-    vscode.postMessage({ type: "setKeepTranscript", value: compactionKeepsTranscript });
-  }
-  closeCompactionSettings();
-});
 const sendContextThrottled = rafThrottle(() => sendContextWindow(Number(ctxRange.value)));
 const sendOutputThrottled = rafThrottle(() => sendOutputTokens(Number(outRange.value)));
 ctxRange.addEventListener("input", () => {
@@ -6907,7 +6606,7 @@ window.addEventListener("message", (e) => {
     case "compactionPreview":
       // The host's OWN plan for the values currently in the form (same functions the
       // compaction runs): the strip is a fact, not an estimate made up here.
-      renderCompactionPreview(msg as Parameters<typeof renderCompactionPreview>[0]);
+      compactionCard.renderPreview(msg as CompactionPreview);
       break;
     case "sessionsSearchResult": {
       // Full-text matches from the host (SQLite FTS5). Ignore a STALE reply: the
@@ -7050,13 +6749,7 @@ window.addEventListener("message", (e) => {
       renderControl((msg.config || {}) as ConfigState);
       presenceControl.render(msg.config && msg.config.presencePenalty);
       freqControl.render(msg.config && msg.config.frequencyPenalty);
-      const policy = compactionPolicyFromConfig(msg.config);
-      compactionThresholdPct = policy.threshold;
-      compactionTargetIsAuto = policy.targetAuto;
-      compactionTargetPct = policy.target;
-      compactionKeepsTranscript = policy.keepTranscript;
-      renderCompactionThreshold();
-      renderCompactionValues();
+      compactionCard.applyPolicy(compactionPolicyFromConfig(msg.config));
       renderMetrics(msg.config || {});
       break;
     case "providersEditor":
@@ -7446,13 +7139,7 @@ function renderViewState(state: {
   renderControl(state.config || {});
   presenceControl.render(state.config && state.config.presencePenalty);
   freqControl.render(state.config && state.config.frequencyPenalty);
-  const compactionPolicy = compactionPolicyFromConfig(state.config);
-  compactionThresholdPct = compactionPolicy.threshold;
-  compactionTargetIsAuto = compactionPolicy.targetAuto;
-  compactionTargetPct = compactionPolicy.target;
-  compactionKeepsTranscript = compactionPolicy.keepTranscript;
-  renderCompactionThreshold();
-  renderCompactionValues();
+  compactionCard.applyPolicy(compactionPolicyFromConfig(state.config));
   renderMetrics(state.config || {});
   // The HOME class is a STATE, not a one-way latch: a session can follow it (a refresh,
   // a folder opened while this page is alive), and a body class that is only ever ADDED
@@ -7682,7 +7369,7 @@ function anyOverlayVisible(): boolean {
     nameDialog.isOpen() ||
     alertDialog.isOpen() ||
     dbVacuum.isOpen() ||
-    !compactSettingsModal.classList.contains("hidden") ||
+    compactionCard.isOpen() ||
     providersController.isOpen() ||
     !mcpModal.classList.contains("hidden") ||
     modelController.isOpen() ||
@@ -7697,7 +7384,7 @@ const ESC_OVERLAYS: { visible: () => boolean; close: () => void }[] = [
   { visible: () => alertDialog.isOpen(), close: () => alertDialog.close(false) },
   { visible: () => nameDialog.isOpen(), close: () => nameDialog.cancel() },
   { visible: () => dbVacuum.isOpen(), close: () => dbVacuum.close() },
-  { visible: () => !compactSettingsModal.classList.contains("hidden"), close: () => closeCompactionSettings() },
+  { visible: () => compactionCard.isOpen(), close: () => compactionCard.close() },
   { visible: () => providersController.isOpen(), close: () => providersController.close() },
   { visible: () => !mcpModal.classList.contains("hidden"), close: () => mcpEditor.close() },
   {

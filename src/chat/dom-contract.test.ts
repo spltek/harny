@@ -35,6 +35,7 @@ const MODULES = [
   "db-vacuum.ts",
   "sessions-manager.ts",
   "modals.ts",
+  "compaction-policy.ts",
   "fold.ts",
   "switch.ts",
   "tips.ts",
