@@ -5,13 +5,6 @@ import { workspaceGoneToolRefusal } from "./workspace-gone";
 import type { EventBus } from "../events/event-bus";
 import type { ChatHistory } from "../history/chat-history";
 import type { ChatMessage, MessageMeta } from "../history/types";
-import {
-  isContextOverflowError,
-  isRequestRejection,
-  matchedOverflowSignature,
-  overflowLimitFromError,
-} from "../llm/context-overflow";
-import { estimateTokens, messageTokens } from "../sessions/compactor";
 import { type ImageFacts } from "./tool-images";
 import type { LLMProviderFactory, Usage } from "../llm/types";
 import type { Tool, ToolCall, ToolRegistry, ToolResult } from "../tools";
@@ -40,6 +33,9 @@ import type { AgentEvent } from "./types";
 import { PreviewRunState } from "./preview-run-state";
 import { projectLlmConversation } from "./llm-conversation";
 import { isSyntheticToolSummary, runStreamingLlmTurn, type LlmTurnOutcome } from "./llm-turn";
+import { estimateRequestTokens, runTurnWithOverflowRecovery, type ContextOverflowEvidence } from "./overflow-recovery";
+
+export type { ContextOverflowEvidence };
 
 /** Default cap on concurrently-running sub-agents when neither the session nor
  * the config sets one (the "Parallel sub-agents" control defaults to ON/4). */
@@ -106,7 +102,7 @@ export interface AgentDeps {
    * the host compacts the session in place and answers whether anything changed.
    * When it did, the agent sends the SAME turn again — the safety net under every
    * budget calculation, since our estimate is a heuristic and the declared window
-   * can be wrong. See {@link Agent.runLlmTurnWithOverflowRecovery}.
+   * can be wrong. See {@link runTurnWithOverflowRecovery}.
    * `evidence` carries what the rejection revealed: the provider's own wording
    * family, and the context LIMIT when it stated one (let the host adopt it). */
   onContextOverflow?: (signal: AbortSignal, evidence: ContextOverflowEvidence) => Promise<boolean> | boolean;
@@ -166,16 +162,6 @@ export interface AgentDeps {
   /** Called when a tool ACTUALLY changed a file (Build mode, not a preview):
    * lets the parent track what a run/sub-agent touched. */
   onFileChanged?: (change: PreparedChange) => void;
-}
-
-/** What a context-overflow rejection revealed. */
-export interface ContextOverflowEvidence {
-  /** Which provider family's wording matched (for the dev log). */
-  signature?: string;
-  /** The context limit the provider STATED, when its message carried one. The
-   * caller should adopt it: it is the model's real window, where the configured
-   * one may be a guess (see context-overflow.ts: overflowLimitFromError). */
-  limitTokens?: number;
 }
 
 /**
@@ -1001,80 +987,36 @@ export class Agent implements ChatController {
   }
 
   /**
-   * A turn, with recovery from a context overflow: when the provider rejects the
-   * request because the input is too big, compact the session and send the SAME
-   * turn again (bounded). For the user this is the difference between a session
-   * that dies and one that keeps working.
-   *
-   * Only reachable BEFORE a token is streamed: an overflow is a 4xx on the POST,
-   * so nothing was emitted and the retry cannot duplicate output.
+   * A turn, with recovery from a context overflow (see overflow-recovery.ts): the loop,
+   * the two ways a rejection is read as size, and the retry live there, so they can be
+   * driven without an Agent — this is only the agent's half of it.
    */
   private async runLlmTurnWithOverflowRecovery(
     toolDefinitionsOverride?: ToolDefinition[],
   ): Promise<Awaited<ReturnType<Agent["runLlmTurn"]>>> {
-    const maxRecoveries = 2;
-    for (let attempt = 0; ; attempt++) {
-      try {
-        return await this.runLlmTurn(toolDefinitionsOverride);
-      } catch (err) {
-        const signal = this.abortController?.signal;
-        if (attempt >= maxRecoveries || !signal || signal.aborted || !this.deps.onContextOverflow) throw err;
-        if (!this.isOverflowRejection(err)) throw err;
-        const signature = matchedOverflowSignature(err);
-        const limitTokens = overflowLimitFromError(err);
-        this.log(
-          `context overflow (${signature ?? "wording not recognised"}${
-            limitTokens ? `, provider states ${limitTokens} tokens` : ""
-          }) -> compacting and retrying the turn (${attempt + 1}/${maxRecoveries})`,
-        );
-        const compacted = await this.deps.onContextOverflow(signal, {
-          ...(signature ? { signature } : {}),
-          ...(limitTokens ? { limitTokens } : {}),
-        });
-        // Nothing to compact (or it failed): do not retry the same request twice.
-        if (!compacted) throw err;
-      }
-    }
+    return runTurnWithOverflowRecovery(
+      {
+        runTurn: (override) => this.runLlmTurn(override),
+        abortSignal: () => this.abortController?.signal,
+        ...(this.deps.onContextOverflow ? { onContextOverflow: this.deps.onContextOverflow } : {}),
+        ...(this.deps.contextBudget ? { contextBudget: this.deps.contextBudget } : {}),
+        estimatedRequestTokens: () => this.estimatedRequestTokens(),
+        log: (message) => this.log(message),
+      },
+      toolDefinitionsOverride,
+    );
   }
 
   /**
-   * True when a failure is (or very likely is) a context overflow.
-   *
-   * Two independent legs, on purpose: a provider's WORDING (see
-   * context-overflow.ts for the families) or — when we cannot read it — its own
-   * status plus OUR estimate of the request we just sent. Without the second leg,
-   * any backend that phrases the limit differently would still kill the session;
-   * with it, an unreadable 4xx sent at the ceiling is treated as size, and the
-   * cost of being wrong is one compaction.
-   */
-  private isOverflowRejection(err: unknown): boolean {
-    if (isContextOverflowError(err)) return true;
-    if (!isRequestRejection(err)) return false;
-    const budget = this.deps.contextBudget?.() ?? 0;
-    if (budget <= 0) return false;
-    return this.estimatedRequestTokens() >= budget * 0.9;
-  }
-
-  /**
-   * Size of the request this turn sends, by the same estimate the footer uses.
-   * Deliberately independent of the provider: it is what makes the second leg of
-   * {@link Agent.isOverflowRejection} work for any backend.
+   * Size of the request this turn sends. Built from the TURN's mode, like the request it
+   * estimates (see turnMode): an estimate that used a different mode than the request would
+   * be off by the whole write-tool set, and this is the leg that decides whether a
+   * rejection was size.
    */
   private estimatedRequestTokens(): number {
-    // Built from the TURN's mode, like the request it estimates (see turnMode): an
-    // estimate that used a different mode than the request would be off by the whole
-    // write-tool set, and this is the leg that decides whether a rejection was size.
     const definitions = this.deps.tools.definitions();
     const system = this.deps.systemPrompt.build(this.turnMode, definitions);
-    // Everything the request actually CARRIES (see toOpenAIMessages) — not just its
-    // text: the tool ARGUMENTS, the images, the reasoning passed back, and the tool
-    // SCHEMAS, which every request pays for and nothing counted. An estimate that
-    // misses a whole payload under-reports the fill, and under-reporting here means a
-    // size rejection goes unrecognised and the session dies instead of recovering.
-    return this.llmConversation().reduce(
-      (total, m) => total + messageTokens(m),
-      estimateTokens(system) + estimateTokens(JSON.stringify(definitions)),
-    );
+    return estimateRequestTokens(system, definitions, this.llmConversation());
   }
 
   private async runLlmTurn(toolDefinitionsOverride?: ToolDefinition[]): Promise<LlmTurnOutcome> {
