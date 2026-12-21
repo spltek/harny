@@ -44,6 +44,7 @@ const WEBVIEW_MODULES = [
   "./webview/model-controller.ts",
   "./webview/providers-controller.ts",
   "./webview/db-vacuum.ts",
+  "./webview/sessions-manager.ts",
   "./webview/modals.ts",
 ];
 

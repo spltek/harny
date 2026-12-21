@@ -10,7 +10,8 @@ import {
 } from "./compaction-state";
 import { createModelController } from "./model-controller";
 import { createAlertModal, createNameModal } from "./modals";
-import { createDbVacuum, type DbVacuumResult, type VacuumStats } from "./db-vacuum";
+import { createDbVacuum, type DbVacuumResult } from "./db-vacuum";
+import { createSessionsManager, fmtDate } from "./sessions-manager";
 import { createProvidersController } from "./providers-controller";
 import { MAX_ATTACHMENT_CHARS, MAX_IMAGE_BYTES } from "../attachment-limits";
 import { renderMarkdown } from "./markdown";
@@ -38,8 +39,7 @@ import { clampTemperature, clampTopP, TEMPERATURE_MAX, TEMPERATURE_MIN, TEMPERAT
 // src/chat/icons.ts): this module only names the icon and its size.
 import { icon, toolIcon, fileBadgeIcon } from "../icons";
 import { setFold, toggleMarkup } from "./fold";
-import { folderAction, folderActionLabel, folderMoveLabel, showsMove } from "./session-folder";
-import { sameFolder } from "../folder-path";
+import { folderAction, folderActionLabel } from "./session-folder";
 import { createFind } from "./find";
 import { createMcpCard } from "./mcp-card";
 import { createMcpToolsPopover } from "./mcp-tools-popover";
@@ -1014,12 +1014,22 @@ function renderHomeRow(s: SessionInfo): HTMLDivElement {
   return row;
 }
 
-/** Compact date+time: dd/mm hh:mm (local time). */
-function fmtDate(ts: number): string {
-  const d = new Date(ts);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return pad(d.getDate()) + "/" + pad(d.getMonth() + 1) + " " + pad(d.getHours()) + ":" + pad(d.getMinutes());
-}
+// Full-text search over the MAIN list (SQLite FTS5), debounced. The same query field exists in the
+// all-sessions window with its own `scope` (see sessions-manager.ts): the reply is routed by it.
+let sessionSearchTimer: number | undefined;
+sessionSearchInput.addEventListener("input", () => {
+  const q = sessionSearchInput.value.trim();
+  window.clearTimeout(sessionSearchTimer);
+  if (!q) {
+    sessionSearchIds = null;
+    renderSessions(currentSessions);
+    return;
+  }
+  sessionSearchTimer = window.setTimeout(
+    () => vscode.postMessage({ type: "searchSessions", query: q, scope: "main" }),
+    180,
+  );
+});
 
 // ── Tabs ──
 function renderTabs(sessions: SessionInfo[]): void {
@@ -4708,186 +4718,14 @@ sessionHead.addEventListener("click", () => {
 const alertDialog = createAlertModal({ post: (m) => vscode.postMessage(m) });
 const nameDialog = createNameModal({ post: (m) => vscode.postMessage(m), sessions: () => currentSessions });
 
-// ── All-sessions manager (gear next to New session) ──
-const sessionsModal = document.getElementById("sessions-modal") as HTMLDivElement;
-const sessionsManagerList = document.getElementById("sessions-manager-list") as HTMLDivElement;
-const sessionsCloseBtn = document.getElementById("sessions-close") as HTMLButtonElement;
-const sessionsSearchInput = document.getElementById("sessions-search") as HTMLInputElement;
 // DB compaction (VACUUM): the modal, the report and the "All sessions" knobs live in db-vacuum.ts.
 const dbVacuum = createDbVacuum({ post: (m) => vscode.postMessage(m) });
-
-/** The last full list pushed by the host (unfiltered), plus the search filter. */
-let smSessions: SessionInfo[] = [];
-let smCurrentFolder: string | undefined;
-/** Matching session ids for the active search (null = no filter). */
-let smSearchIds: Set<string> | null = null;
-/** Best matching snippet per session (FTS5, `[...]` around the terms). */
-let smSnippets = new Map<string, string>();
-
-/** Renders the manage-form rows (keeps the modal's current shown/hidden state). */
-function renderSessionsManagerData(data: {
-  sessions: SessionInfo[];
-  currentFolder?: string;
-  vacuum?: { stats: VacuumStats; threshold: number; minFreeMB: number };
-}): void {
-  smSessions = data.sessions || [];
-  smCurrentFolder = data.currentFolder;
-  if (data.vacuum) dbVacuum.renderManage(data.vacuum.stats, data.vacuum.threshold, data.vacuum.minFreeMB);
-  renderSessionsManager();
-}
-
-function closeSessionsManager(): void {
-  sessionsModal.classList.add("hidden");
-  sessionsManagerList.innerHTML = "";
-  // Reset the search so reopening the form starts from the full list.
-  sessionsSearchInput.value = "";
-  smSearchIds = null;
-  smSnippets = new Map();
-}
-
-/**
- * Rows for the manage form: every session of every folder, most recent first
- * (the host sorts — `SessionManager.list()`). Red rows = folder unavailable; per-row
- * actions: open the SESSION (this window switches to its folder first) or re-point the
- * folder pointer / delete. A missing or unset folder offers the picker instead of Open,
- * so the session can be re-pointed before it is opened.
- */
-function renderSessionsManager(): void {
-  const visible = smSearchIds ? smSessions.filter((s) => smSearchIds!.has(s.id)) : smSessions;
-  sessionsManagerList.innerHTML = "";
-  if (visible.length === 0) {
-    const p = document.createElement("div");
-    p.className = "sm-empty";
-    p.textContent = smSearchIds ? "No session matches the search." : "No sessions yet.";
-    sessionsManagerList.appendChild(p);
-    return;
-  }
-  for (const s of visible) {
-    const row = document.createElement("div");
-    row.className = "sm-row";
-    row.dataset.id = s.id;
-
-    const main = document.createElement("div");
-    main.className = "sm-main";
-    const nameLine = document.createElement("div");
-    nameLine.className = "sm-name";
-    const nameSpan = document.createElement("span");
-    nameSpan.textContent = s.name || "Session";
-    nameLine.appendChild(nameSpan);
-    if (sameFolder(s.folder, smCurrentFolder)) {
-      const tag = document.createElement("span");
-      tag.className = "sm-tag";
-      tag.textContent = "this folder";
-      nameLine.appendChild(tag);
-    }
-    const meta = document.createElement("div");
-    meta.className = "sm-meta";
-    meta.textContent =
-      "created " + fmtDate(s.createdAt) + " · updated " + fmtDate(s.updatedAt) + " · " + s.messageCount + " msg";
-    const folder = document.createElement("div");
-    const folderKnown = !!s.folder;
-    folder.className = "sm-folder" + (folderKnown && s.folderMissing ? " missing" : folderKnown ? "" : " unset");
-    folder.textContent = folderKnown ? s.folder + (s.folderMissing ? " — missing" : "") : "(folder not set)";
-    folder.title = s.folderMissing ? "" : s.folder || "";
-    main.appendChild(nameLine);
-    main.appendChild(meta);
-    main.appendChild(folder);
-    // Why this session matched: the FTS5 snippet, matched terms in bold.
-    const snippet = smSnippets.get(s.id);
-    if (snippet) {
-      const sn = document.createElement("div");
-      sn.className = "sm-snippet";
-      for (const part of snippet.split(/(\[[^\]]*\])/g)) {
-        if (part.startsWith("[") && part.endsWith("]")) {
-          const b = document.createElement("b");
-          b.textContent = part.slice(1, -1);
-          sn.appendChild(b);
-        } else if (part) {
-          sn.appendChild(document.createTextNode(part));
-        }
-      }
-      main.appendChild(sn);
-    }
-
-    const actions = document.createElement("span");
-    actions.className = "sm-actions";
-    const folderBtn = document.createElement("button");
-    folderBtn.className = "secondary-ghost folder-btn";
-    // The rule AND its wording are shared with the home list (see session-folder.ts).
-    const action = folderAction(s, smCurrentFolder);
-    folderBtn.textContent = folderActionLabel(action);
-    if (action === "pick") {
-      setTip(folderBtn, "sessionEditor.pickFolder");
-      folderBtn.addEventListener("click", () => vscode.postMessage({ type: "sessionsManagerChangeFolder", id: s.id }));
-    } else {
-      setTip(folderBtn, action === "here" ? "sessionEditor.openHere" : "sessionEditor.openOther");
-      folderBtn.addEventListener("click", () => vscode.postMessage({ type: "sessionsManagerOpenFolder", id: s.id }));
-    }
-    const del = document.createElement("button");
-    del.className = "secondary-ghost del-btn";
-    setTip(del, "sessions.delete");
-    del.innerHTML = icon("trash", 13, 'stroke-width="2"');
-    del.addEventListener("click", () => vscode.postMessage({ type: "deleteSession", id: s.id }));
-    actions.appendChild(folderBtn);
-    if (showsMove(action)) {
-      // A SECOND gesture, and a different one: on a session that already lives HERE the picker is
-      // not how you open it (that is the button above) — it is how you take it to ANOTHER folder.
-      // The pointer moves, the transcript stays where it is, and the session opens where it now
-      // points. It used to be the row's ONLY action, which is why the two had to be separated.
-      const move = document.createElement("button");
-      move.className = "secondary-ghost move-btn";
-      move.textContent = folderMoveLabel();
-      setTip(move, "sessionEditor.move");
-      move.addEventListener("click", () => vscode.postMessage({ type: "sessionsManagerChangeFolder", id: s.id }));
-      actions.appendChild(move);
-    }
-    actions.appendChild(del);
-
-    row.appendChild(main);
-    row.appendChild(actions);
-    sessionsManagerList.appendChild(row);
-  }
-}
-
-sessionsGearBtn.addEventListener("click", () => {
-  vscode.postMessage({ type: "getAllSessions" });
+// The all-sessions window (gear next to New session): rows, search and the VACUUM report (see
+// sessions-manager.ts).
+const sessionsManager = createSessionsManager({
+  post: (m) => vscode.postMessage(m),
+  renderVacuum: (stats, threshold, minFreeMB) => dbVacuum.renderManage(stats, threshold, minFreeMB),
 });
-// Full-text search (SQLite FTS5 over messages), debounced. TWO independent
-// fields: the MAIN sessions list (filtered to the current folder's sessions)
-// and the all-sessions modal. `scope` routes the reply to the right one.
-let smSearchTimer: number | undefined;
-sessionsSearchInput.addEventListener("input", () => {
-  const q = sessionsSearchInput.value.trim();
-  window.clearTimeout(smSearchTimer);
-  if (!q) {
-    smSearchIds = null;
-    smSnippets = new Map();
-    renderSessionsManager();
-    return;
-  }
-  smSearchTimer = window.setTimeout(
-    () => vscode.postMessage({ type: "searchSessions", query: q, scope: "modal" }),
-    180,
-  );
-});
-
-let sessionSearchTimer: number | undefined;
-sessionSearchInput.addEventListener("input", () => {
-  const q = sessionSearchInput.value.trim();
-  window.clearTimeout(sessionSearchTimer);
-  if (!q) {
-    sessionSearchIds = null;
-    renderSessions(currentSessions);
-    return;
-  }
-  sessionSearchTimer = window.setTimeout(
-    () => vscode.postMessage({ type: "searchSessions", query: q, scope: "main" }),
-    180,
-  );
-});
-
-sessionsCloseBtn.addEventListener("click", closeSessionsManager);
-sessionsModal.querySelector(".sm-backdrop")?.addEventListener("click", closeSessionsManager);
 
 // ── Providers & Models editor (gear button) ──
 const providersController = createProvidersController({
@@ -7052,15 +6890,19 @@ window.addEventListener("message", (e) => {
     case "sessionsManager":
       // Re-render the rows. The modal only OPENS when the host says so (gear
       // click); silent refreshes after open/close/delete never pop the form.
-      renderSessionsManagerData({ sessions: msg.sessions || [], currentFolder: msg.currentFolder, vacuum: msg.vacuum });
-      if (msg.show) sessionsModal.classList.remove("hidden");
+      sessionsManager.renderData({
+        sessions: msg.sessions || [],
+        currentFolder: msg.currentFolder,
+        vacuum: msg.vacuum,
+      });
+      if (msg.show) sessionsManager.show();
       break;
     case "sessionsManagerClose":
       // The open was LAUNCHED (the host says this only once the gesture really went through — a
       // cancelled picker never gets here), so the list has done its job and steps aside. It must
       // never POP the form: the home list opens sessions with the same host path and has no form
       // to close, so silence when it is not up is the whole contract.
-      if (!sessionsModal.classList.contains("hidden")) closeSessionsManager();
+      if (sessionsManager.isOpen()) sessionsManager.close();
       break;
     case "compactionPreview":
       // The host's OWN plan for the values currently in the form (same functions the
@@ -7077,10 +6919,7 @@ window.addEventListener("message", (e) => {
         renderSessions(currentSessions);
         break;
       }
-      if (String(msg.query ?? "") !== sessionsSearchInput.value.trim()) break;
-      smSearchIds = new Set(matches.map((m) => m.sessionId));
-      smSnippets = new Map(matches.map((m) => [m.sessionId, m.snippet]));
-      renderSessionsManager();
+      sessionsManager.applySearch(String(msg.query ?? ""), matches);
       break;
     }
     case "status":
@@ -7847,7 +7686,7 @@ function anyOverlayVisible(): boolean {
     providersController.isOpen() ||
     !mcpModal.classList.contains("hidden") ||
     modelController.isOpen() ||
-    !sessionsModal.classList.contains("hidden") ||
+    sessionsManager.isOpen() ||
     !modeMenu.classList.contains("hidden") ||
     (lightboxEl !== null && !lightboxEl.classList.contains("hidden"))
   );
@@ -7868,7 +7707,7 @@ const ESC_OVERLAYS: { visible: () => boolean; close: () => void }[] = [
       focusPrompt();
     },
   },
-  { visible: () => !sessionsModal.classList.contains("hidden"), close: () => closeSessionsManager() },
+  { visible: () => sessionsManager.isOpen(), close: () => sessionsManager.close() },
 ];
 window.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
