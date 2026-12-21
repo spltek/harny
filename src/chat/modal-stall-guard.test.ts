@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { describe, it, expect, vi, afterEach, type Mock } from "vitest";
 import { MODAL_STALL_MS, ModalStallGuard, type ModalStallGuardDeps } from "./modal-stall-guard";
 
 /**
@@ -6,13 +6,16 @@ import { MODAL_STALL_MS, ModalStallGuard, type ModalStallGuardDeps } from "./mod
  * deadline. Everything else — a dialog simply left open — must be left alone.
  */
 
+/** The real deps, with the two spies keeping their mock type so assertions can see them. */
+type SpyDeps = ModalStallGuardDeps & { recover: Mock<() => void>; log: Mock<(message: string) => void> };
+
 function deps(stalled: boolean): {
-  deps: Omit<ModalStallGuardDeps, "recover"> & { recover: ReturnType<typeof vi.fn> };
+  deps: SpyDeps;
   setStalled: (next: boolean) => void;
 } {
   let value = stalled;
-  const recover = vi.fn();
-  const log = vi.fn();
+  const recover = vi.fn<() => void>();
+  const log = vi.fn<(message: string) => void>();
   return {
     deps: { stalled: () => value, recover, log },
     setStalled: (next) => {

@@ -226,7 +226,8 @@ describe("checkpointStart — the ONE point the context window starts from", () 
   it("accepts a LONE synthetic message as its own boundary", () => {
     // carriedState tolerates an assistant-only head; the boundary follows it
     // instead of looking for a label that is not there.
-    expect(checkpointStart([{ role: "system", content: "s" }, state("head"), user("q")])).toBe(1);
+    const head: ChatMessage[] = [{ role: "system", content: "s", timestamp: 1 }, state("head"), user("q")];
+    expect(checkpointStart(head)).toBe(1);
     expect(checkpointStart([label(), user("q")])).toBe(0);
     expect(checkpointStart([user("old"), answer("old"), state("head"), user("q")])).toBe(2);
   });

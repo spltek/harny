@@ -90,7 +90,7 @@ describe("SessionEngine", () => {
 
     // The post-run compaction is summarizing: the session is busy, so the message waits.
     engine.beginCompaction();
-    await engine.send({ text: "and one more thing", mode: "send" } as SendIntent, port);
+    await engine.send({ text: "and one more thing" }, port);
     expect(parked.map((i) => i.text)).toEqual(["and one more thing"]);
     expect(dispatched).toBe(0); // nothing ran: no history rewrite under a live turn
 
@@ -135,7 +135,7 @@ describe("SessionEngine", () => {
       onRunFinished: () => {},
     } as never;
 
-    await engine.send({ text: "go", mode: "send" } as SendIntent, port);
+    await engine.send({ text: "go" }, port);
 
     expect(drained).toBe(0);
     expect(handedBack).toBe(1);
@@ -167,7 +167,7 @@ describe("SessionEngine", () => {
       onRunFinished: () => {},
     } as never;
 
-    await engine.send({ text: "go", mode: "send" } as SendIntent, port);
+    await engine.send({ text: "go" }, port);
 
     expect(drained).toBe(1);
     expect(handedBack).toBe(0);
@@ -203,7 +203,7 @@ describe("SessionEngine", () => {
         while (parked.length > 0) {
           const next = parked.shift() as string;
           dispatched.push(next);
-          if (!(await dispatch({ text: next, mode: "send" } as SendIntent))) return;
+          if (!(await dispatch({ text: next }))) return;
         }
       },
       // The FIRST run ends normally; every later one ends where the reader has to act.
@@ -217,7 +217,7 @@ describe("SessionEngine", () => {
       onRunFinished: () => {},
     } as never;
 
-    await engine.send({ text: "go", mode: "send" } as SendIntent, port);
+    await engine.send({ text: "go" }, port);
 
     expect(dispatched).toEqual(["queued-one"]); // the second stays for after the switch
     expect(parked).toEqual(["queued-two"]);
@@ -253,7 +253,7 @@ describe("SessionEngine", () => {
       onRunFinished: () => {},
     } as never;
 
-    await engine.send({ text: "/skills", mode: "send" } as SendIntent, port);
+    await engine.send({ text: "/skills" }, port);
 
     expect(drained).toBe(1);
     expect(handedBack).toBe(0);

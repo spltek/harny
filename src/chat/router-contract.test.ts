@@ -25,8 +25,6 @@ import { readFileSync, readdirSync } from "node:fs";
 const HERE = new URL(".", import.meta.url);
 const source = (path: string): string => readFileSync(new URL(path, HERE), "utf8");
 
-const VIEW = "./webview/view.ts";
-const PENDING = "./webview/pending-section.ts";
 const ROUTER_MODULES = readdirSync(new URL("./message-handlers/", HERE))
   .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"))
   .map((file) => `./message-handlers/${file}`)

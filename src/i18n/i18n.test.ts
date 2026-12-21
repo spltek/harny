@@ -83,6 +83,10 @@ describe("the English bundle itself", () => {
 
   it("gives every labelled Loop Guard field an explanation under the SAME key", () => {
     // The field is built from one key per parameter: the label names it, the tip explains it.
-    for (const key of keys("labels")) expect(en.tips[key], `no tip for ${key}`).toBeTruthy();
+    // The label key IS a tips key or the claim fails: typing it that way is the same assertion the
+    // lookup makes at runtime, and it keeps the index off `any`.
+    for (const key of keys("labels") as Array<keyof typeof en.tips>) {
+      expect(en.tips[key], `no tip for ${key}`).toBeTruthy();
+    }
   });
 });

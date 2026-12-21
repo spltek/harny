@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { MODAL_STALL_MS } from "./modal-stall-guard";
 import { memoryStore } from "../../tests/helpers/webview-bridge.test-utils";
 import type { ConfigProvider, HarnyConfig, ProviderCatalog } from "../core/config/types";
-import { MemoryOverrideConfigProvider } from "../core/config/memory-override-config-provider";
 import { CompositeConfigProvider } from "../core/config/composite-config-provider";
+import type { WebviewView } from "vscode";
 import type { ModelListProvider } from "../core/llm/model-list";
 import type { AttachmentService } from "./attachment-service";
 import { SessionManager } from "../core/sessions/session-manager";
@@ -161,7 +161,10 @@ function makeView() {
       }
     }
   });
-  const view: any = {
+  // Deliberately typed, not `any`: the 250-odd assertions below read `postMessage.mock.calls`
+  // and walk the payloads, and an untyped view turns every one of those callbacks into an
+  // implicit `any`. The payloads stay `any` — the host posts untyped messages on purpose.
+  const view = {
     webview: {
       html: "",
       cspSource: "vscode-webview://test",
@@ -176,6 +179,9 @@ function makeView() {
   };
   return { view, onDidReceiveMessage, postMessage };
 }
+
+/** The fake view {@link makeView} builds: only `webview.{html,onDidReceiveMessage,postMessage}`. */
+type FakeView = ReturnType<typeof makeView>["view"];
 
 /** Stub SkillRegistry for the manual-activation tests. */
 function fakeSkillRegistry(skills: { name: string; description: string; body?: string }[] = []) {
@@ -274,7 +280,7 @@ function buildHarness(opts: Record<string, unknown> = {}) {
       saveMcpServers: vi.fn(() => (opts.mcpSaveOk as boolean | undefined) ?? true),
     } as unknown as ProviderCatalog);
   const modelList = {
-    fetchModels: vi.fn(opts.fetchModels ?? (async () => [])),
+    fetchModels: vi.fn((opts.fetchModels as (() => Promise<unknown[]>) | undefined) ?? (async () => [])),
     ...(opts.fetchModelInfos ? { fetchModelInfos: vi.fn(opts.fetchModelInfos as () => Promise<unknown[]>) } : {}),
   } as unknown as ModelListProvider;
 
@@ -293,9 +299,14 @@ function buildHarness(opts: Record<string, unknown> = {}) {
   return { store, sessions, registry, createAgent, histories, provider, agentConfig };
 }
 
-function resolveWith(provider: ChatViewProvider): { view: any; handler: (msg: any) => Promise<void> } {
+function resolveWith(provider: ChatViewProvider): {
+  view: FakeView;
+  handler: (msg: any) => Promise<void>;
+} {
   const { view } = makeView();
-  provider.resolveWebviewView(view, {} as any, {});
+  // Only the three members the panel touches are faked; the rest of the VS Code view is absent
+  // by design, so the cast is the boundary between the fake and the real interface.
+  provider.resolveWebviewView(view as unknown as WebviewView, {} as any, {});
   return { view, handler: view.webview.onDidReceiveMessage.mock.calls[0][0] as (m: any) => Promise<void> };
 }
 
@@ -384,7 +395,7 @@ describe("ChatViewProvider", () => {
 
   it("createNew asks for a name via the in-panel modal (New Session default)", async () => {
     const { provider } = buildHarness();
-    const { handler, view } = resolveWith(provider);
+    const { view } = resolveWith(provider);
     await provider.createNew();
     expect(view.webview.postMessage).toHaveBeenCalledWith(
       expect.objectContaining({ type: "modal", kind: "name", mode: "create", current: undefined }),
@@ -1297,7 +1308,7 @@ describe("ChatViewProvider", () => {
     resolveWith(provider);
     await provider.createNew(); // s1
     await provider.createNew(); // s2
-    const msgs = [
+    const msgs: ChatMessage[] = [
       { role: "user", content: "a", timestamp: 1 },
       { role: "assistant", content: "b", timestamp: 2 },
       { role: "user", content: "c", timestamp: 3 },
@@ -1883,7 +1894,7 @@ describe("ChatViewProvider", () => {
   // ── The 🗑 question: delete / rewind / empty ──
   // The trash asks ONE question with three answers. These tests answer it by hand
   // (`state.noAutoAlert`) because the auto-reply can only say true/false.
-  const cleanupModal = (view: any) =>
+  const cleanupModal = (view: FakeView) =>
     view.webview.postMessage.mock.calls
       .map((c: any[]) => c[0] as any)
       .filter((m) => m.type === "modal" && m.kind === "alert")
@@ -1964,7 +1975,7 @@ describe("ChatViewProvider", () => {
     await provider.createNew();
     const rt = registry.get(sessionId)!;
     rt.history.replace([
-      { role: "user", content: "old", timestamp: 1, attachments: [{ name: "shot.png", path: shot }] },
+      { role: "user", content: "old", timestamp: 1, attachments: [{ name: "shot.png", path: shot, size: 2 }] },
       { role: "user", content: "Summary of past interactions", timestamp: 2, synthetic: true },
       { role: "assistant", content: "## Goal\nship", timestamp: 3, synthetic: true },
       { role: "user", content: "after", timestamp: 4 },
@@ -2002,11 +2013,11 @@ describe("ChatViewProvider", () => {
     const { handler, view } = resolveWith(provider);
     await provider.createNew(); // s1
     const rt = registry.get("s1")!;
-    const pair = [
+    const pair: ChatMessage[] = [
       { role: "user", content: "Summary of past interactions", timestamp: 3, synthetic: true },
       { role: "assistant", content: "## Goal\nship it", timestamp: 4, synthetic: true },
     ];
-    const msgs = [
+    const msgs: ChatMessage[] = [
       { role: "user", content: "q", timestamp: 1 },
       { role: "assistant", content: "a", timestamp: 2 },
       ...pair,
@@ -2042,7 +2053,7 @@ describe("ChatViewProvider", () => {
     const { store, registry, provider } = buildHarness();
     const { handler, view } = resolveWith(provider);
     await provider.createNew(); // s1: never compacted
-    const msgs = [
+    const msgs: ChatMessage[] = [
       { role: "user", content: "q", timestamp: 1 },
       { role: "assistant", content: "a", timestamp: 2 },
     ];
@@ -2066,7 +2077,7 @@ describe("ChatViewProvider", () => {
     const { store, registry, provider } = buildHarness();
     const { handler, view } = resolveWith(provider);
     await provider.createNew(); // s1
-    const msgs = [
+    const msgs: ChatMessage[] = [
       { role: "user", content: "q", timestamp: 1 },
       { role: "assistant", content: "a", timestamp: 2 },
     ];
@@ -2133,7 +2144,7 @@ describe("ChatViewProvider", () => {
 
   it("refuses to delete a session that is still working", async () => {
     const { store, registry, provider } = buildHarness();
-    const { handler, view } = resolveWith(provider);
+    const { handler } = resolveWith(provider);
     await provider.createNew(); // s1
     const rt = registry.get("s1")!;
     (rt.agent as { streaming: boolean }).streaming = true;
@@ -2489,9 +2500,9 @@ describe("ChatViewProvider", () => {
     // NOTHING is written: no per-session settings, no config file, no globalState. The panel is
     // destroyed every time it is hidden, so the answer has to live in memory here — and nowhere
     // else, because it is a decision about how this run reads, not a preference to keep.
-    const writes = store.saveSettings.mock.calls.length;
+    const writes = vi.mocked(store.saveSettings).mock.calls.length;
     await handler({ type: "setInteractiveHelp", on: true });
-    expect(store.saveSettings.mock.calls.length).toBe(writes);
+    expect(vi.mocked(store.saveSettings).mock.calls.length).toBe(writes);
     // The switch does not re-push anything (the page already applied it optimistically): the flag
     // travels with the NEXT config, which is what a recreated page reads at boot.
     await handler({ type: "setModel", model: "gpt-4o", provider: undefined });
@@ -2751,11 +2762,11 @@ describe("ChatViewProvider", () => {
     const { handler } = resolveWith(provider);
     await provider.createNew();
     const rt = registry.get("s1")!;
-    rt.toolScope = { mcp: [], off: ["Shell"] };
+    rt.toolScope = { mcp: [], off: ["Shell"], analyze: [] };
 
     for (const payload of [{}, { scope: null }, { scope: "nope" }, { scope: 42 }]) {
       await handler({ type: "setToolScope", ...payload });
-      expect(rt.toolScope).toEqual({ mcp: [], off: ["Shell"] }); // untouched
+      expect(rt.toolScope).toEqual({ mcp: [], off: ["Shell"], analyze: [] }); // untouched
     }
   });
 
@@ -2777,7 +2788,7 @@ describe("ChatViewProvider", () => {
     const { handler, view } = resolveWith(provider);
     await provider.createNew(); // s1
     const rt = registry.get("s1")!;
-    rt.toolScope = { mcp: ["used"], off: [] };
+    rt.toolScope = { mcp: ["used"], off: [], analyze: [] };
     const working = vi.spyOn(provider as unknown as { isWorking: (id: string) => boolean }, "isWorking");
     working.mockReturnValue(true);
     (rt.agent as any).streaming = true;
@@ -3491,7 +3502,7 @@ describe("ChatViewProvider", () => {
     const { store, registry, provider } = buildHarness();
     const { handler, view } = resolveWith(provider);
     await provider.createNew(); // s1 (active)
-    const msgs = [
+    const msgs: ChatMessage[] = [
       { role: "user", content: "q1", timestamp: 1 },
       { role: "assistant", content: "a1", timestamp: 2 },
       { role: "user", content: "q2", timestamp: 3 },
@@ -3565,7 +3576,7 @@ describe("ChatViewProvider", () => {
     const { handler } = resolveWith(provider);
     await provider.createNew(); // s1
     const rt = registry.get("s1")!;
-    const kept = [
+    const kept: ChatMessage[] = [
       { role: "user", content: "q1", timestamp: 1 },
       { role: "assistant", content: "a1", timestamp: 2 },
     ];
@@ -3606,7 +3617,7 @@ describe("ChatViewProvider", () => {
     const { store, registry, provider } = buildHarness();
     const { handler, view } = resolveWith(provider);
     await provider.createNew(); // s1
-    const msgs = [
+    const msgs: ChatMessage[] = [
       { role: "user", content: "q", timestamp: 1 },
       { role: "assistant", content: "a", timestamp: 2 },
     ];
@@ -3782,9 +3793,10 @@ describe("ChatViewProvider", () => {
     const { store, registry, provider } = buildHarness({ emitEvents: true });
     void resolveWith(provider);
     await provider.createNew(); // s1
-    store.saveSettings.mockClear();
+    vi.mocked(store.saveSettings).mockClear();
     const rt = registry.get("s1")!;
-    const tokenWrites = () => store.saveSettings.mock.calls.filter(([, patch]) => "contextTokens" in (patch as object));
+    const tokenWrites = () =>
+      vi.mocked(store.saveSettings).mock.calls.filter(([, patch]) => "contextTokens" in (patch as object));
 
     for (const input of [100, 200, 300]) {
       (rt.agent as any).emit({ type: "usage", usage: { input, output: 1, total: input + 1 } });
@@ -3799,7 +3811,7 @@ describe("ChatViewProvider", () => {
     const { store, registry, provider } = buildHarness({ emitEvents: true });
     void resolveWith(provider);
     await provider.createNew(); // s1
-    store.saveSettings.mockClear();
+    vi.mocked(store.saveSettings).mockClear();
     const rt = registry.get("s1")!;
     (rt.agent as any).emit({ type: "usage", usage: { input: 77, output: 2, total: 79 } });
 
@@ -4268,7 +4280,7 @@ describe("ChatViewProvider per-session model", () => {
   });
 
   it("opening a NEW session never touches an OPEN session's request identity (the MissingSessionID bug)", async () => {
-    const { registry, provider, agentConfig } = buildHarness({
+    const { provider, agentConfig } = buildHarness({
       providerEntry: {
         name: "opencode-go",
         baseUrl: "https://opencode.ai/go/v1",
@@ -4299,7 +4311,7 @@ describe("ChatViewProvider per-session model", () => {
   });
 
   it("keeps two sessions' models apart, whichever tab is visible", async () => {
-    const { registry, provider, agentConfig } = buildHarness({
+    const { provider, agentConfig } = buildHarness({
       providerEntry: { name: "p", baseUrl: "https://x/v1", models: [{ id: "m1" }, { id: "m2" }] },
     });
     const { handler } = resolveWith(provider);
@@ -5359,7 +5371,7 @@ describe("ChatViewProvider compaction", () => {
         this.messages = next;
       },
     };
-    store.saveMessages.mockClear();
+    vi.mocked(store.saveMessages).mockClear();
 
     const compacted = await provider.compactSubAgentHistory(subHistory as never, "s1", undefined, {
       limitTokens: 32_000,
@@ -6342,7 +6354,7 @@ describe("ChatViewProvider compaction", () => {
     // replaces (10:1), vetoed by the room the post-compaction window leaves. Asserted as
     // a RELATIONSHIP: pinning the exact number would just re-state the formula.
     expect(summarize).toHaveBeenCalledTimes(1);
-    const budget = (summarize.mock.calls[0] as unknown[])[3] as { maxSummaryTokens?: number };
+    const budget = (summarize.mock.calls[0] as unknown[])[3] as { maxSummaryTokens?: number; keptPreview?: string };
     expect(budget?.maxSummaryTokens).toBeGreaterThanOrEqual(512);
     expect(budget?.maxSummaryTokens).toBeLessThan(40_000);
     // …and the summarizer is told what the session still has in full, so the
@@ -7542,7 +7554,7 @@ describe("ChatViewProvider soft steering + queue", () => {
 
     await provider.compactForOverflow("s1", undefined, { limitTokens: 200000 });
     expect(rt.contextWindow).toBe(200000); // the model really is bigger: use it
-    store.saveSettings.mockClear();
+    vi.mocked(store.saveSettings).mockClear();
 
     await provider.compactForOverflow("s1", undefined, { limitTokens: 200000 });
     expect(store.saveSettings).not.toHaveBeenCalled(); // no redundant write
@@ -7556,7 +7568,7 @@ describe("ChatViewProvider soft steering + queue", () => {
     await provider.createNew();
     await handler({ type: "setModel", model: "m1", provider: "p" });
     const rt = registry.get("s1")!;
-    store.saveSettings.mockClear();
+    vi.mocked(store.saveSettings).mockClear();
 
     // Unrecognised wording: we compact (the caller decided it was an overflow) but we
     // do not invent a window we were not told.
@@ -7769,7 +7781,7 @@ describe("ChatViewProvider soft steering + queue", () => {
     const attachments = {
       pick: vi.fn(async () => []),
       buildContext: vi.fn(async () => {
-        rt.agent.streaming = false; // the run ended mid-build
+        (rt.agent as { streaming: boolean }).streaming = false; // the run ended mid-build
         return { text: "ctx", images: [] };
       }),
     } as unknown as AttachmentService;

@@ -14,7 +14,7 @@
 import { describe, it, expect } from "vitest";
 import path from "node:path";
 import { GitTool } from "./git-tool";
-import type { CommandResult, CommandRunner, RunOptions } from "./command-runner";
+import type { CommandResult, CommandRunner, CommandRunOptions } from "./command-runner";
 import type { ToolResult } from "./tool";
 
 const REPO = path.resolve("/repo");
@@ -22,23 +22,20 @@ const APP = path.resolve("/repo/packages/app");
 
 /** A runner that replays a scripted answer per git subcommand, and records what it was asked. */
 function fakeRunner(
-  answer: (argv: readonly string[], cwd: string, opts: RunOptions) => Partial<CommandResult>,
-): CommandRunner & { calls: string[][]; sent: RunOptions[] } {
+  answer: (argv: readonly string[], cwd: string, opts: CommandRunOptions) => Partial<CommandResult>,
+): CommandRunner & { calls: string[][]; sent: CommandRunOptions[] } {
   const calls: string[][] = [];
-  const sent: RunOptions[] = [];
-  return {
-    calls,
-    sent,
-    async runArgv(_command: string, argv: readonly string[], opts: RunOptions): Promise<CommandResult> {
-      calls.push([...argv]);
-      sent.push(opts);
-      const partial = answer(argv, opts.cwd ?? "", opts);
-      return { stdout: "", stderr: "", code: 0, timedOut: false, ...partial };
-    },
-    async run(): Promise<CommandResult> {
-      throw new Error("git must never go through a shell");
-    },
-  } as unknown as CommandRunner & { calls: string[][]; sent: RunOptions[] };
+  const sent: CommandRunOptions[] = [];
+  const runArgv: CommandRunner["runArgv"] = async (_command, argv, opts) => {
+    calls.push([...argv]);
+    sent.push(opts);
+    const partial = answer(argv, opts.cwd, opts);
+    return { stdout: "", stderr: "", code: 0, timedOut: false, ...partial };
+  };
+  const run: CommandRunner["run"] = async () => {
+    throw new Error("git must never go through a shell");
+  };
+  return { calls, sent, run, runArgv };
 }
 
 /** The happy probe: the workspace IS the repository. */

@@ -242,7 +242,12 @@ describe("renderViewHtml", () => {
           models: [],
           providerModels: [],
           contextWindow: 128000,
+          outputTokens: 16384,
         },
+        workingIds: [],
+        streaming: false,
+        liveThinking: "",
+        liveAnswer: "",
       },
     });
     const label = (id: string) => new RegExp(`id="${id}"[^>]*>([^<]*)<`).exec(html)?.[1]?.replace(/&amp;/g, "&").trim();
@@ -291,7 +296,12 @@ describe("renderViewHtml", () => {
           models: [],
           providerModels: [],
           contextWindow: 128000,
+          outputTokens: 16384,
         },
+        workingIds: [],
+        streaming: false,
+        liveThinking: "",
+        liveAnswer: "",
       },
     });
     expect(html).toContain('<div id="alert-fields" class="alert-fields hidden"></div>');
@@ -314,7 +324,12 @@ describe("renderViewHtml", () => {
           models: [],
           providerModels: [],
           contextWindow: 128000,
+          outputTokens: 16384,
         },
+        workingIds: [],
+        streaming: false,
+        liveThinking: "",
+        liveAnswer: "",
       },
     });
     // The rem base is the editor font (13px by default), so the old 2.4rem was
@@ -343,7 +358,12 @@ describe("renderViewHtml", () => {
           models: [],
           providerModels: [],
           contextWindow: 128000,
+          outputTokens: 16384,
         },
+        workingIds: [],
+        streaming: false,
+        liveThinking: "",
+        liveAnswer: "",
       },
     });
     // Wrapping replaces the old one-line ellipsis: the user's own line breaks are
@@ -423,7 +443,12 @@ describe("renderViewHtml", () => {
           models: [],
           providerModels: [],
           contextWindow: 128000,
+          outputTokens: 16384,
         },
+        workingIds: [],
+        streaming: false,
+        liveThinking: "",
+        liveAnswer: "",
       },
     });
     // The header is a row like the sessions one: arrow + label, whole row clickable.
@@ -457,7 +482,12 @@ describe("renderViewHtml", () => {
           models: [],
           providerModels: [],
           contextWindow: 128000,
+          outputTokens: 16384,
         },
+        workingIds: [],
+        streaming: false,
+        liveThinking: "",
+        liveAnswer: "",
       },
     });
     // No lower bound: it may shrink to nothing, and the ellipsis travels left with
@@ -491,7 +521,12 @@ describe("renderViewHtml", () => {
           models: [],
           providerModels: [],
           contextWindow: 128000,
+          outputTokens: 16384,
         },
+        workingIds: [],
+        streaming: false,
+        liveThinking: "",
+        liveAnswer: "",
       },
     });
     // Measured in Chromium: with the inherited default line-height the pill came out
@@ -535,7 +570,12 @@ describe("renderViewHtml", () => {
           models: [],
           providerModels: [],
           contextWindow: 128000,
+          outputTokens: 16384,
         },
+        workingIds: [],
+        streaming: false,
+        liveThinking: "",
+        liveAnswer: "",
       },
     });
     expect(html).toContain('id="sessions"');
@@ -693,7 +733,12 @@ describe("renderViewHtml", () => {
           models: [],
           providerModels: [],
           contextWindow: 128000,
+          outputTokens: 16384,
         },
+        workingIds: [],
+        streaming: false,
+        liveThinking: "",
+        liveAnswer: "",
       },
     });
     expect(html).toContain('id="model-btn"');
@@ -737,7 +782,12 @@ describe("renderViewHtml", () => {
           models: [],
           providerModels: [],
           contextWindow: 128000,
+          outputTokens: 16384,
         },
+        workingIds: [],
+        streaming: false,
+        liveThinking: "",
+        liveAnswer: "",
       },
     });
     // Masked by default (password), with the eye button beside it.
@@ -763,7 +813,12 @@ describe("renderViewHtml", () => {
           models: [],
           providerModels: [],
           contextWindow: 128000,
+          outputTokens: 16384,
         },
+        workingIds: [],
+        streaming: false,
+        liveThinking: "",
+        liveAnswer: "",
       },
     });
     expect(html).toContain(">Export models configuration</button>");
@@ -784,7 +839,12 @@ describe("renderViewHtml", () => {
           models: [],
           providerModels: [],
           contextWindow: 128000,
+          outputTokens: 16384,
         },
+        workingIds: [],
+        streaming: false,
+        liveThinking: "",
+        liveAnswer: "",
       },
     });
     // Same slot geometry as #transcript-actions, but on the LEFT: the two pills rows sit at
@@ -836,7 +896,12 @@ describe("renderViewHtml", () => {
           models: [],
           providerModels: [],
           contextWindow: 128000,
+          outputTokens: 16384,
         },
+        workingIds: [],
+        streaming: false,
+        liveThinking: "",
+        liveAnswer: "",
       } as never,
     });
     for (const sel of ['input[type="range"]::-webkit-slider-thumb', 'input[type="range"]::-moz-range-thumb']) {
@@ -875,7 +940,12 @@ describe("renderViewHtml", () => {
           models: [],
           providerModels: [],
           contextWindow: 128000,
+          outputTokens: 16384,
         },
+        workingIds: [],
+        streaming: false,
+        liveThinking: "",
+        liveAnswer: "",
       } as never,
     });
     const track = cssRule(html, ".harny-switch");
@@ -936,7 +1006,12 @@ describe("renderViewHtml", () => {
           models: [],
           providerModels: [],
           contextWindow: 128000,
+          outputTokens: 16384,
         },
+        workingIds: [],
+        streaming: false,
+        liveThinking: "",
+        liveAnswer: "",
       } as never,
     });
     const detail = cssRule(html, ".mcp-status .mcp-detail");
@@ -960,7 +1035,12 @@ describe("renderViewHtml", () => {
           models: [],
           providerModels: [],
           contextWindow: 128000,
+          outputTokens: 16384,
         },
+        workingIds: [],
+        streaming: false,
+        liveThinking: "",
+        liveAnswer: "",
       },
     });
     expect(html).toContain(".msg-meta {");
@@ -991,7 +1071,12 @@ describe("renderViewHtml", () => {
           models: [],
           providerModels: [],
           contextWindow: 128000,
+          outputTokens: 16384,
         },
+        workingIds: [],
+        streaming: false,
+        liveThinking: "",
+        liveAnswer: "",
       },
     });
     // view.ts resolves these ONCE at load with `as HTMLSpanElement` and writes to
@@ -1033,7 +1118,12 @@ describe("renderViewHtml", () => {
           models: [],
           providerModels: [],
           contextWindow: 128000,
+          outputTokens: 16384,
         },
+        workingIds: [],
+        streaming: false,
+        liveThinking: "",
+        liveAnswer: "",
       },
     });
     // Horizontal scroll only (no vertical bar on a single-row strip).
@@ -1070,7 +1160,12 @@ describe("renderViewHtml", () => {
           models: [],
           providerModels: [],
           contextWindow: 128000,
+          outputTokens: 16384,
         },
+        workingIds: [],
+        streaming: false,
+        liveThinking: "",
+        liveAnswer: "",
       },
     });
     expect(html).not.toContain('id="steer-target"');
@@ -1089,7 +1184,12 @@ describe("renderViewHtml", () => {
         models: [],
         providerModels: [],
         contextWindow: 128000,
+        outputTokens: 16384,
       },
+      workingIds: [],
+      streaming: false,
+      liveThinking: "",
+      liveAnswer: "",
     };
     const withV = renderViewHtml({ ...base, state: { ...state, version: "0.1.0" } });
     expect(withV).not.toContain("harny-version");
@@ -1111,7 +1211,12 @@ describe("renderViewHtml", () => {
           models: [],
           providerModels: [],
           contextWindow: 128000,
+          outputTokens: 16384,
         },
+        workingIds: [],
+        streaming: false,
+        liveThinking: "",
+        liveAnswer: "",
       },
     });
     // All four gear keys share the class and the SAME 14×14 icon.
@@ -1140,7 +1245,12 @@ describe("renderViewHtml", () => {
           models: [],
           providerModels: [],
           contextWindow: 128000,
+          outputTokens: 16384,
         },
+        workingIds: [],
+        streaming: false,
+        liveThinking: "",
+        liveAnswer: "",
       },
     });
     const block = html.match(/\.subagent-abort\s*\{([^}]*)\}/s);
@@ -1170,7 +1280,12 @@ describe("renderViewHtml", () => {
           models: [],
           providerModels: [],
           contextWindow: 128000,
+          outputTokens: 16384,
         },
+        workingIds: [],
+        streaming: false,
+        liveThinking: "",
+        liveAnswer: "",
       },
     });
     expect(html).toContain('"activeId":"a"');
@@ -1193,7 +1308,12 @@ describe("renderViewHtml", () => {
           models: [],
           providerModels: [],
           contextWindow: 128000,
+          outputTokens: 16384,
         },
+        workingIds: [],
+        streaming: false,
+        liveThinking: "",
+        liveAnswer: "",
       },
     });
     expect(html).toMatch(/--font-size: 16px;/);
@@ -1212,7 +1332,12 @@ describe("renderViewHtml", () => {
           models: [],
           providerModels: [],
           contextWindow: 128000,
+          outputTokens: 16384,
         },
+        workingIds: [],
+        streaming: false,
+        liveThinking: "",
+        liveAnswer: "",
       },
     });
     expect(fallback).toMatch(/--font-size: var\(--vscode-font-size, 13px\);/);
@@ -1233,7 +1358,12 @@ describe("renderViewHtml", () => {
           models: [],
           providerModels: [],
           contextWindow: 128000,
+          outputTokens: 16384,
         },
+        workingIds: [],
+        streaming: false,
+        liveThinking: "",
+        liveAnswer: "",
       },
     });
     // Active areas (answer bubble + live thinking block) beat on the SAME 1.2s ease-in-out
@@ -1325,7 +1455,12 @@ describe("renderViewHtml", () => {
           models: [],
           providerModels: [],
           contextWindow: 128000,
+          outputTokens: 16384,
         },
+        workingIds: [],
+        streaming: false,
+        liveThinking: "",
+        liveAnswer: "",
       },
     });
     // ANALYZE (the quiet default): both icons in the row's muted gray, hover brightens
@@ -1385,7 +1520,12 @@ describe("renderViewHtml", () => {
           models: [],
           providerModels: [],
           contextWindow: 128000,
+          outputTokens: 16384,
         },
+        workingIds: [],
+        streaming: false,
+        liveThinking: "",
+        liveAnswer: "",
       },
     });
     // Both faces live in ONE wrapper, at the SAME size, and the padlock is born hidden: `applyLocks`
@@ -1434,7 +1574,12 @@ describe("renderViewHtml", () => {
           models: [],
           providerModels: [],
           contextWindow: 128000,
+          outputTokens: 16384,
         },
+        workingIds: [],
+        streaming: false,
+        liveThinking: "",
+        liveAnswer: "",
       },
     });
     expect(html).toMatch(/\.msg\.tool\.subagent\s*\{/);
@@ -1479,7 +1624,12 @@ describe("renderViewHtml", () => {
           models: [],
           providerModels: [],
           contextWindow: 128000,
+          outputTokens: 16384,
         },
+        workingIds: [],
+        streaming: false,
+        liveThinking: "",
+        liveAnswer: "",
       },
     });
     // TWO equal cards, side by side (each one grid column, NOT full width).
@@ -1641,7 +1791,12 @@ describe("renderViewHtml", () => {
           models: [],
           providerModels: [],
           contextWindow: 128000,
+          outputTokens: 16384,
         },
+        workingIds: [],
+        streaming: false,
+        liveThinking: "",
+        liveAnswer: "",
       },
     });
     // The collapsible container exists and is the only thing hidden on collapse.
@@ -1726,7 +1881,12 @@ describe("renderViewHtml", () => {
         models: [],
         providerModels: [],
         contextWindow: 128000,
+        outputTokens: 16384,
       },
+      workingIds: [],
+      streaming: false,
+      liveThinking: "",
+      liveAnswer: "",
     };
     const html = renderViewHtml({ ...base, state });
 

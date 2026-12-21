@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { describe, it, expect, vi, afterEach, type Mock } from "vitest";
 import { ROOT_WATCH_INTERVAL_MS, WorkspaceRootWatch, type RootWatchDeps } from "./workspace-watch";
 
 /**
@@ -7,16 +7,19 @@ import { ROOT_WATCH_INTERVAL_MS, WorkspaceRootWatch, type RootWatchDeps } from "
  * twice), and only one test looks at the clock at all.
  */
 
+/** The real deps, with the change spy keeping its mock type so assertions can see it. */
+type SpyDeps = RootWatchDeps & { onChange: Mock<(path: string, exists: boolean) => void> };
+
 /** A fake filesystem: a set of paths that "exist", and a movable root. */
 function fakeFs(root: string | undefined): {
-  deps: Omit<RootWatchDeps, "onChange"> & { onChange: ReturnType<typeof vi.fn> };
+  deps: SpyDeps;
   setRoot: (next: string | undefined) => void;
   onDisk: Set<string>;
 } {
   const onDisk = new Set<string>();
   let current = root;
   if (root) onDisk.add(root);
-  const onChange = vi.fn();
+  const onChange = vi.fn<(path: string, exists: boolean) => void>();
   return {
     deps: { root: () => current, exists: (p) => onDisk.has(p), onChange },
     setRoot: (next) => {

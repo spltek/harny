@@ -13,6 +13,7 @@ const fakeFs: FileSystem = {
   exists: () => false,
   isDirectory: () => false,
   realpath: (p) => p,
+  list: () => [],
   size: () => 0,
   mtimeMs: () => 0,
   mkdirRecursive: () => {},

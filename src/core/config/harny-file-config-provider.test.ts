@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { chmodSync, mkdirSync, rmSync, statSync, writeFileSync, readFileSync, mkdtempSync } from "node:fs";
+import { chmodSync, rmSync, statSync, writeFileSync, readFileSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HarnyFileConfigProvider } from "./harny-file-config-provider";
@@ -241,6 +241,9 @@ describe("HarnyFileConfigProvider multi-provider format", () => {
       }),
     );
     const provider = new HarnyFileConfigProvider(tmp, nodeFileSystem);
+    // `api` is a marker, not a switch: chat-completions is the only protocol, so whatever the
+    // file declares the resolved runtime provider stays "openai-compatible".
+    expect(provider.read().provider).toBe("openai-compatible");
   });
 
   it("selects the configured model", () => {

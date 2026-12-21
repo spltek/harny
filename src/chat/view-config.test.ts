@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PALETTES } from "./view-config";
+import { PALETTES, type Palette } from "./view-config";
 
 /**
  * The palette's ROLES, as relationships instead of values.
@@ -26,7 +26,7 @@ function lum(hex: string): number {
 }
 
 /** How far a surface is from the page, unsigned: "how much it stands out". */
-function separation(p: (typeof PALETTES)["dark"], role: "tool-bg" | "assistant-msg" | "surface-2"): number {
+function separation(p: Palette, role: "tool-bg" | "assistant-msg" | "surface-2"): number {
   return Math.abs(lum(p[role]) - lum(p.bg));
 }
 

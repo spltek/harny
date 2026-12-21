@@ -55,7 +55,7 @@ describe("regex worker (anti-ReDoS)", () => {
     const evil = "a".repeat(120) + "!";
     let outcome: "timeout" | "error" | "resolved";
     try {
-      const res = await matchAll("(a+)+$", "", false, [{ path: "x", text: evil }], 400);
+      const res = await matchAll("(a+)+$", "", "lines", [{ path: "x", text: evil }], 400);
       outcome = res.error ? "error" : "resolved";
     } catch (e) {
       outcome = e instanceof RegexTimeoutError ? "timeout" : "resolved";
@@ -69,7 +69,7 @@ describe("regex worker (anti-ReDoS)", () => {
 
   it("recovers after a timeout (worker is recreated)", async () => {
     // Previous test killed the worker; a normal call must still work.
-    const res = await matchAll("bar", "", false, [{ path: "a", text: "foo\nbar\n" }], 1000);
+    const res = await matchAll("bar", "", "lines", [{ path: "a", text: "foo\nbar\n" }], 1000);
     expect(res.results?.[0]?.hit).toEqual([1]);
   });
 });

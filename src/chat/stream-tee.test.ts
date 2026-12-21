@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
-import { StreamTee } from "./stream-tee";
+import { StreamTee, type StreamTeeDeps } from "./stream-tee";
 import { SessionEngine } from "./session-engine";
+import type { Usage } from "../core/llm/types";
 import type { SessionRuntime } from "./session-registry";
 import type { ChatController } from "../core/agent/chat-controller";
 import type { AgentEvent } from "../core/agent/types";
@@ -26,13 +27,15 @@ function fakeRuntime(id: string): { rt: SessionRuntime; emit: (e: AgentEvent) =>
 }
 
 function makeTee() {
+  // `satisfies` is the guard: the spies must match the deps the router declares, while
+  // keeping their mock type so the assertions can read the calls back.
   const deps = {
-    isActive: vi.fn(() => true),
-    onPost: vi.fn(),
-    onUsage: vi.fn(),
-    onSteerApplied: vi.fn(),
-    onPreviewReady: vi.fn(),
-  };
+    isActive: vi.fn<(sessionId: string) => boolean>(() => true),
+    onPost: vi.fn<(message: unknown) => void>(),
+    onUsage: vi.fn<(sessionId: string, usage: Usage) => void>(),
+    onSteerApplied: vi.fn<(sessionId: string, ids: string[]) => void>(),
+    onPreviewReady: vi.fn<(sessionId: string, reason?: "preview" | "blocked") => void>(),
+  } satisfies StreamTeeDeps;
   const tee = new StreamTee(deps);
   return { tee, deps };
 }

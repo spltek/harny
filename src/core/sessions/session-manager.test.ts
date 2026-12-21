@@ -11,6 +11,13 @@ function makeStore(): SessionStore {
       idc++;
       return { id: `s${idc}`, name: name?.trim() || "New Session", createdAt: 1, updatedAt: 1, messageCount: 0 };
     }),
+    summary: vi.fn((id: string): SessionSummary | undefined => ({
+      id,
+      name: "S",
+      createdAt: 1,
+      updatedAt: 1,
+      messageCount: 1,
+    })),
     load: vi.fn((id: string): LoadedSession => ({
       summary: { id, name: "S", createdAt: 1, updatedAt: 1, messageCount: 1 },
       messages: [{ role: "user", content: "x", timestamp: 1 }],

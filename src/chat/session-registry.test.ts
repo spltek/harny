@@ -199,8 +199,9 @@ describe("SessionRegistry", () => {
     const { registry } = build();
     const rt = registry.createWithMessage("Explain this code");
 
-    const agent = rt.agent as { addUserMessage: ReturnType<typeof vi.fn> };
-    expect(agent.addUserMessage).toHaveBeenCalledWith("Explain this code");
+    // `build()` seeded a spy: `vi.mocked` says so on the TYPE, no cast needed.
+    const addUserMessage = vi.mocked(rt.agent.addUserMessage);
+    expect(addUserMessage).toHaveBeenCalledWith("Explain this code");
     expect(registry.isOpen(rt.sessionId)).toBe(true);
   });
 
@@ -301,7 +302,7 @@ describe("SessionRegistry per-session model", () => {
       store,
       configFor: () => ({ get: () => ({}) as never }),
       createAgent: vi.fn(
-        (h) => ({ addUserMessage: vi.fn(), setMode: vi.fn(), setDelegation: vi.fn() }) as unknown as ChatController,
+        () => ({ addUserMessage: vi.fn(), setMode: vi.fn(), setDelegation: vi.fn() }) as unknown as ChatController,
       ),
     });
 
@@ -429,7 +430,7 @@ describe("SessionRegistry per-session model", () => {
       store,
       configFor: () => ({ get: () => ({}) as never }),
       createAgent: vi.fn(
-        (h) => ({ addUserMessage: vi.fn(), setMode: vi.fn(), setDelegation: vi.fn() }) as unknown as ChatController,
+        () => ({ addUserMessage: vi.fn(), setMode: vi.fn(), setDelegation: vi.fn() }) as unknown as ChatController,
       ),
     });
 
@@ -458,7 +459,7 @@ describe("SessionRegistry per-session model", () => {
       store,
       configFor: () => ({ get: () => ({}) as never }),
       createAgent: vi.fn(
-        (h) => ({ addUserMessage: vi.fn(), setMode: vi.fn(), setDelegation: vi.fn() }) as unknown as ChatController,
+        () => ({ addUserMessage: vi.fn(), setMode: vi.fn(), setDelegation: vi.fn() }) as unknown as ChatController,
       ),
     });
 
@@ -487,7 +488,7 @@ describe("SessionRegistry per-session model", () => {
       store,
       configFor: () => ({ get: () => ({}) as never }),
       createAgent: vi.fn(
-        (h) => ({ addUserMessage: vi.fn(), setMode: vi.fn(), setDelegation: vi.fn() }) as unknown as ChatController,
+        () => ({ addUserMessage: vi.fn(), setMode: vi.fn(), setDelegation: vi.fn() }) as unknown as ChatController,
       ),
     });
 
@@ -517,7 +518,7 @@ describe("SessionRegistry per-session model", () => {
       store,
       configFor: () => ({ get: () => ({}) as never }),
       createAgent: vi.fn(
-        (h) => ({ addUserMessage: vi.fn(), setMode: vi.fn(), setDelegation: vi.fn() }) as unknown as ChatController,
+        () => ({ addUserMessage: vi.fn(), setMode: vi.fn(), setDelegation: vi.fn() }) as unknown as ChatController,
       ),
     });
 
@@ -548,7 +549,7 @@ describe("SessionRegistry per-session model", () => {
       store,
       configFor: () => ({ get: () => ({}) as never }),
       createAgent: vi.fn(
-        (h) => ({ addUserMessage: vi.fn(), setMode: vi.fn(), setDelegation: vi.fn() }) as unknown as ChatController,
+        () => ({ addUserMessage: vi.fn(), setMode: vi.fn(), setDelegation: vi.fn() }) as unknown as ChatController,
       ),
     });
 
@@ -580,7 +581,7 @@ describe("SessionRegistry per-session model", () => {
       store,
       configFor: () => ({ get: () => ({}) as never }),
       createAgent: vi.fn(
-        (h) => ({ addUserMessage: vi.fn(), setMode: vi.fn(), setDelegation: vi.fn() }) as unknown as ChatController,
+        () => ({ addUserMessage: vi.fn(), setMode: vi.fn(), setDelegation: vi.fn() }) as unknown as ChatController,
       ),
     });
 

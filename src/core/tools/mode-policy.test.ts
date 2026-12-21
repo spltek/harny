@@ -133,20 +133,23 @@ describe("a session's scope composes with the mode's own exclusion", () => {
   const all = [tool("Read"), tool("Shell"), tool("Delegate"), tool("mcp__files__read"), tool("mcp__git__log")];
 
   it("shows exactly what the session allows, and nothing else", () => {
-    const names = toolsForMode(all, "agent", { scope: { mcp: ["files"], off: ["Shell"] } }).map((t) => t.name);
+    const names = toolsForMode(all, "agent", { scope: { mcp: ["files"], off: ["Shell"], analyze: [] } }).map(
+      (t) => t.name,
+    );
     expect(names).toEqual(["Read", "Delegate", "mcp__files__read"]);
   });
 
   it("an EMPTY scope keeps every built-in and hides every MCP tool", () => {
-    const names = toolsForMode(all, "agent", { scope: { mcp: [], off: [] } }).map((t) => t.name);
+    const names = toolsForMode(all, "agent", { scope: { mcp: [], off: [], analyze: [] } }).map((t) => t.name);
     expect(names).toEqual(["Read", "Shell", "Delegate"]);
   });
 
   it("applies the scope BEFORE the mode's own exclude (the two rules do not fight)", () => {
     // Sub-agents exclude Delegate; a session may also have Shell off. Both must hold.
-    const names = toolsForMode(all, "agent", { exclude: ["Delegate"], scope: { mcp: ["git"], off: ["Shell"] } }).map(
-      (t) => t.name,
-    );
+    const names = toolsForMode(all, "agent", {
+      exclude: ["Delegate"],
+      scope: { mcp: ["git"], off: ["Shell"], analyze: [] },
+    }).map((t) => t.name);
     expect(names).toEqual(["Read", "mcp__git__log"]);
   });
 

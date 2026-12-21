@@ -58,7 +58,7 @@ describe("withToolImagePixels (the picture behind the address)", () => {
 
   it("waits for the WHOLE run of tool results: never a message between a call and its answers", () => {
     // Two calls in one turn (Read + Shell): the injected user message must come after BOTH.
-    const messages = [
+    const messages: ChatMessage[] = [
       user("look"),
       {
         role: "assistant",

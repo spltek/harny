@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **The test suite typechecks clean, and the frozen debt is zero.** `tsconfig.tests.json` compiled 471 errors and `tests/guards/test-types-baseline.json` held that number as the line no commit could cross; the line now reads `0`. The config is why half of them were fictitious: the tests run in jsdom through esbuild, so `node16` resolution complained about `import.meta` and the extensionless specifiers the runner accepts, and the DOM lib was missing — `lib: ["ES2022","DOM","DOM.Iterable"]`, `module: esnext`, `moduleResolution: bundler` describe what actually executes, and `tests/types/test-env.d.ts` declares the handful of ambient globals the suite touches (`jsdom`, `prismjs`, `markdown-it-task-lists`, the webview hooks). The real errors were worth having: fakes that had stopped satisfying their interface (a `FileSystem` without `list`, a `CommandRunner` whose `RunOptions` no longer exists, a `MatchMode` passed as a boolean, `MessageAttachment` without `size`, a `ToolScope` without `analyze`), `store.saveSettings.mock` read off a method that is not a mock, and `chat-view.test.ts`'s `view` typed `any`, which turned every `postMessage.mock.calls` walk into an implicit `any` — it is typed now, and the payloads stay `any` on purpose. Source shapes the tests already wrote against are declared rather than forbidden (`CommandRunOptions` and `StreamTeeDeps` are exported, `PairingMessage.toolCalls` admits the `name` every producer carries), and `tests/helpers/async.test-utils.ts` gives the MCP suites one `rejection(promise)` instead of a hand-rolled try/catch.
+
 ## [2.3.4] - 2026-12-21
 
 ### Added

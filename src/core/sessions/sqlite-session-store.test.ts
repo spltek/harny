@@ -337,7 +337,7 @@ describe("SqliteSessionStore — per-session settings", () => {
       loopGuardParams: { maxNudges: 3 },
       mode: "agent",
       parallel: true,
-      toolScope: { mcp: ["files"], off: ["Shell"] },
+      toolScope: { mcp: ["files"], off: ["Shell"], analyze: [] },
       folder: "/proj/a",
     });
     store.saveMessages("s1", [msg("user", "hello")]);
@@ -361,7 +361,7 @@ describe("SqliteSessionStore — per-session settings", () => {
       loopGuardParams: { maxNudges: 3 },
       mode: "agent",
       parallel: true,
-      toolScope: { mcp: ["files"], off: ["Shell"] },
+      toolScope: { mcp: ["files"], off: ["Shell"], analyze: [] },
       folder: "/proj/a",
     });
   });
@@ -1311,7 +1311,7 @@ describe("SqliteSessionStore — load() salvages a damaged session instead of th
     store.create();
     store.saveMessages("s1", [
       msg("user", "ask"),
-      { role: "assistant", content: "", timestamp: 2, toolCalls: [{ id: "t1", name: "read_file", arguments: "{}" }] },
+      { role: "assistant", content: "", timestamp: 2, toolCalls: [{ id: "t1", name: "read_file", arguments: {} }] },
     ]);
     const loaded = store.load("s1");
     expect(loaded.messages.map((m) => m.role)).toEqual(["user"]);

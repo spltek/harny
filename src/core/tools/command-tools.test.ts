@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { CommandResult, CommandRunner } from "./command-runner";
+import type { CommandResult, CommandRunOptions, CommandRunner } from "./command-runner";
 import { NodeCommandRunner } from "./command-runner";
 import { ShellTool } from "./shell-tool";
 import { safeSlice } from "./output-budget";
@@ -11,15 +11,23 @@ import { ReadTool } from "./read-tool";
 import { GlobTool, globstarToRegex } from "./glob-tool";
 import { nodeFileSystem, type FileSystem } from "./file-system";
 
-function fakeRunner(results: CommandResult[]): CommandRunner {
-  const calls: Array<{ command: string; options: { cwd: string; timeoutMs: number } }> = [];
+/** What the fake ran, AND the runner contract: the recording is part of the returned type, so a
+ *  test can read `runner.calls` without a cast. */
+type RecordingRunner = CommandRunner & { calls: Array<{ command: string; options: CommandRunOptions }> };
+
+function fakeRunner(results: CommandResult[]): RecordingRunner {
+  const calls: Array<{ command: string; options: CommandRunOptions }> = [];
+  const run: CommandRunner["run"] = async (command, options) => {
+    calls.push({ command, options });
+    return results.shift() ?? { stdout: "", stderr: "", code: 0, timedOut: false };
+  };
   return {
     calls,
-    async run(command, options) {
-      calls.push({ command, options });
-      return results.shift() ?? { stdout: "", stderr: "", code: 0, timedOut: false };
-    },
-  } as CommandRunner & { calls: typeof calls };
+    run,
+    // No tool under test runs an argv: if one ever does, the test must hear it rather than get a
+    // plausible-looking result from a shell-joined line.
+    runArgv: (file, args) => Promise.reject(new Error(`unexpected argv run: ${file} ${args.join(" ")}`)),
+  };
 }
 
 const cwd = () => "/workspace";

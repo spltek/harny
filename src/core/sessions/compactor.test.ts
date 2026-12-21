@@ -424,7 +424,7 @@ describe("carriedState — the state a previous compaction left behind", () => {
   });
 
   it("prefers the NEWEST state (older pairs are already folded into it)", () => {
-    const messages = [
+    const messages: ChatMessage[] = [
       { role: "assistant", content: "old state", timestamp: 1, synthetic: true },
       u("work"),
       { role: "assistant", content: "new state", timestamp: 3, synthetic: true },
@@ -694,6 +694,7 @@ describe("Compactor", () => {
     const controller = new AbortController();
     await new Compactor(factory).summarize([u("x")], undefined, controller.signal, {
       maxReplyTokens: 8_192,
+      config: CONFIG,
     });
     expect(seen).toEqual([controller.signal]);
   });
@@ -775,6 +776,7 @@ describe("Compactor — squeezing an oversized summary", () => {
     const out = await c.summarize([u("work")], undefined, undefined, {
       maxSummaryTokens: 10_000,
       maxReplyTokens: 8_192,
+      config: CONFIG,
     });
     expect(factory.sent).toHaveLength(1);
     expect(out).toContain("short");

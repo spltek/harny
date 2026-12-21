@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { fileURLToPath } from "node:url";
 import { McpStdioClient, formatMcpContent } from "./mcp-client";
+import { rejection } from "../../../tests/helpers/async.test-utils";
 
 /** A tiny MCP server (stdio, newline JSON-RPC) spawned via `node -e`. */
 const SERVER = `
@@ -140,7 +141,7 @@ for (const l of lines) console.error(l);
 process.exit(190);
 `;
     const c = new McpStdioClient({ command: process.execPath, args: ["-e", noisy], timeoutMs: 5000 });
-    const err = await c.start().catch((e) => e as Error);
+    const err = await rejection(c.start());
     // The FIRST line survives: it is the only one that names the problem.
     expect(err.message).toContain("ENOTEMPTY");
     expect(err.message).toContain("code=190");
@@ -162,7 +163,7 @@ for (const l of ${JSON.stringify(lines)}) console.error(l);
 process.exit(1);
 `;
       const c = new McpStdioClient({ command: process.execPath, args: ["-e", script], timeoutMs: 5000 });
-      const err = await c.start().catch((e) => e as Error);
+      const err = await rejection(c.start());
       c.close();
       return err.message;
     };
@@ -180,7 +181,7 @@ process.exit(1);
 
   it("a clean exit keeps the message clean (no empty detail, no stray hint)", async () => {
     const c = new McpStdioClient({ command: process.execPath, args: ["-e", "process.exit(0)"], timeoutMs: 2000 });
-    const err = await c.start().catch((e) => e as Error);
+    const err = await rejection(c.start());
     expect(err.message).toBe("MCP server exited (code=0 signal=-)");
     c.close();
   });

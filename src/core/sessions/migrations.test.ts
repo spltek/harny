@@ -399,8 +399,14 @@ describe("migration 4 — invariants on RANDOM histories (the guarantees, not on
       while (i > 0 && isSyn(rows[i - 1].data)) i--;
       return i;
     };
-    const monotonic = (rows: { timestamp: number }[]): boolean =>
-      rows.every((r, i) => i === 0 || r.timestamp >= rows[i - 1].timestamp);
+    /** The stamp every generated row carries: a null here would be a bug in the GENERATOR, not a
+     *  case to compare, so it stops the test instead of being read as 0. */
+    const tsOf = (row: { timestamp: number | null }): number => {
+      if (row.timestamp === null) throw new Error("generated rows always carry a timestamp");
+      return row.timestamp;
+    };
+    const monotonic = (rows: { timestamp: number | null }[]): boolean =>
+      rows.every((r, i) => i === 0 || tsOf(r) >= tsOf(rows[i - 1]));
 
     let repaired = 0;
     for (let trial = 0; trial < 300; trial++) {

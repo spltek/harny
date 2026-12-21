@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { describe, it, expect, afterEach } from "vitest";
 import { McpHttpClient } from "./mcp-http-client";
+import { rejection } from "../../../tests/helpers/async.test-utils";
 
 type Handler = (msg: any, req: IncomingMessage, res: ServerResponse) => void;
 
@@ -132,7 +133,7 @@ describe("McpHttpClient (streamable HTTP)", () => {
       );
     });
     closers.push(s.close);
-    const err = await new McpHttpClient({ url: s.url }).start().catch((e) => e as Error);
+    const err = await rejection(new McpHttpClient({ url: s.url }).start());
     expect(err.message).toBe("HTTP 503: The mock is temporarily offline for maintenance.");
     expect(err.message).not.toContain("jsonrpc");
   });
@@ -140,7 +141,7 @@ describe("McpHttpClient (streamable HTTP)", () => {
   it("a 401 says what to do about it (credentials go in the headers)", async () => {
     const s = await serve((_m, _req, res) => res.writeHead(401, { "www-authenticate": "Bearer" }).end("unauthorized"));
     closers.push(s.close);
-    const err = await new McpHttpClient({ url: s.url }).start().catch((e) => e as Error);
+    const err = await rejection(new McpHttpClient({ url: s.url }).start());
     expect(err.message).toContain("HTTP 401");
     expect(err.message).toContain("Headers box");
     expect(err.message).toContain("Authorization");
@@ -151,7 +152,7 @@ describe("McpHttpClient (streamable HTTP)", () => {
       res.writeHead(404, { "content-type": "text/html" }).end("<!doctype html><h1>Not found</h1>"),
     );
     closers.push(s.close);
-    const err = await new McpHttpClient({ url: s.url }).start().catch((e) => e as Error);
+    const err = await rejection(new McpHttpClient({ url: s.url }).start());
     expect(err.message).toContain("HTTP 404");
     expect(err.message).toContain("not JSON-RPC");
     expect(err.message).toContain("check the URL");
@@ -161,7 +162,7 @@ describe("McpHttpClient (streamable HTTP)", () => {
   it("a 429 mentions the rate limit", async () => {
     const s = await serve((_m, _req, res) => res.writeHead(429).end(""));
     closers.push(s.close);
-    const err = await new McpHttpClient({ url: s.url }).start().catch((e) => e as Error);
+    const err = await rejection(new McpHttpClient({ url: s.url }).start());
     expect(err.message).toBe("HTTP 429 — rate limited: wait a moment and Test again");
   });
 

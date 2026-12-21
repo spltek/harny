@@ -53,7 +53,7 @@ function spec(partial: Partial<DelegateSpec>): DelegateSpec {
 function makeWriteTool(): Tool & { called: boolean; lastDryRun?: boolean } {
   const tool = {
     name: "Write",
-    definition: { name: "Write", description: "write", parameters: { type: "object", properties: {} } },
+    definition: { name: "Write", description: "write", parameters: { type: "object" as const, properties: {} } },
     analyzePolicy: "preview" as const, // the test asserts the dry-run preview
     called: false,
     lastDryRun: undefined as boolean | undefined,
@@ -95,7 +95,7 @@ function toolCallChunks(id: string, name: string, args: Record<string, unknown>)
 function makeReadTool(opts: { output?: string } = {}): Tool & { calls: number; budget?: number } {
   const tool = {
     name: "Read",
-    definition: { name: "Read", description: "read", parameters: { type: "object", properties: {} } },
+    definition: { name: "Read", description: "read", parameters: { type: "object" as const, properties: {} } },
     analyzePolicy: "read-only" as const,
     cacheable: true, // the dedup tests assert the loop-guard cache
     calls: 0,
@@ -168,14 +168,14 @@ describe("sub-agents inherit the session's tool scope", () => {
     };
     const tools = ["Read", "Shell", "mcp__files__read"].map((name) => ({
       name,
-      definition: { name, description: name, parameters: { type: "object", properties: {} } },
+      definition: { name, description: name, parameters: { type: "object" as const, properties: {} } },
     })) as unknown as Tool[];
     const runner = new SubAgentRunner({
       config: new StaticConfigProvider(CONFIG),
       llmFactory: llm,
       tools: new ToolRegistry(tools),
       cwd: () => "/workspace",
-      toolScope: () => ({ mcp: [], off: ["Shell"] }),
+      toolScope: () => ({ mcp: [], off: ["Shell"], analyze: [] }),
     });
     await runner.run(spec({ access: "read" }));
 
@@ -224,7 +224,7 @@ describe("sub-agents inherit the session's context discipline", () => {
     const base = factory([bigRead("c1", "a.ts"), bigRead("c2", "b.ts"), [{ type: "text", content: "done" }]]);
     const recording: LLMProviderFactory = {
       create: () => {
-        const inner = base.create();
+        const inner = base.create(CONFIG);
         return {
           protocol: "chat" as const,
           async *stream(messages: LLMMessage[], signal?: AbortSignal, tools?: never) {
@@ -491,7 +491,7 @@ describe("SubAgentRunner", () => {
     const toolCall = (): StreamChunk[] => toolCallChunks("c1", "Read", { path: "a.ts" });
     const read: Tool = {
       name: "Read",
-      definition: { name: "Read", description: "read", parameters: { type: "object", properties: {} } },
+      definition: { name: "Read", description: "read", parameters: { type: "object" as const, properties: {} } },
       analyzePolicy: "read-only", // a fixture stands in for a KNOWN tool
       cacheable: true,
       execute: (): ToolResult => ({ content: "data", isError: false }),
@@ -574,7 +574,7 @@ describe("SubAgentRunner", () => {
   it("does not append the Analyze preview footer to a sub-agent report", async () => {
     const write: Tool = {
       name: "Write",
-      definition: { name: "Write", description: "write", parameters: { type: "object", properties: {} } },
+      definition: { name: "Write", description: "write", parameters: { type: "object" as const, properties: {} } },
       execute: () => ({ content: "PROPOSED (preview — NOT written): x", isError: false }),
     };
     const runner = buildRunner(factory([writeCall(), [{ type: "text", content: "REPORT: done" }]]), [write]);
@@ -635,7 +635,7 @@ describe("SubAgentRunner", () => {
   it("recovers a sub-agent stuck repeating a tool call and returns its report", async () => {
     const read: Tool = {
       name: "Read",
-      definition: { name: "Read", description: "read", parameters: { type: "object", properties: {} } },
+      definition: { name: "Read", description: "read", parameters: { type: "object" as const, properties: {} } },
       analyzePolicy: "read-only", // a fixture stands in for a KNOWN tool
       cacheable: true,
       execute: (): ToolResult => ({ content: "data", isError: false }),
@@ -661,7 +661,7 @@ describe("SubAgentRunner", () => {
     const fetched: string[] = [];
     const web: Tool = {
       name: "WebFetch",
-      definition: { name: "WebFetch", description: "fetch", parameters: { type: "object", properties: {} } },
+      definition: { name: "WebFetch", description: "fetch", parameters: { type: "object" as const, properties: {} } },
       analyzePolicy: "read-only", // reads the web, changes nothing here
       execute: (args: Record<string, unknown>): ToolResult => {
         const url = String(args.url);
@@ -792,7 +792,7 @@ describe("SubAgentRunner", () => {
       },
     };
     const runner = buildRunner(hanging);
-    const pending = runner.run(spec());
+    const pending = runner.run(spec({}));
     // Give the run a tick to register as active, then abort everything.
     await Promise.resolve();
     expect(runner.activeCount).toBe(1);
@@ -824,7 +824,7 @@ describe("SubAgentRunner", () => {
       },
     };
     const runner = buildRunner(hanging);
-    const pending = runner.run(spec(), undefined, undefined, "tc-1");
+    const pending = runner.run(spec({}), undefined, undefined, "tc-1");
     await Promise.resolve();
     expect(runner.activeCount).toBe(1);
 
@@ -860,7 +860,7 @@ describe("SubAgentRunner", () => {
     };
     const runner = buildRunner(hanging);
     const ac = new AbortController();
-    const pending = runner.run(spec(), undefined, ac.signal, "tc-signal");
+    const pending = runner.run(spec({}), undefined, ac.signal, "tc-signal");
     await Promise.resolve();
     expect(runner.activeCount).toBe(1);
 

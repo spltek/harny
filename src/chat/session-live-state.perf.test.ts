@@ -23,6 +23,17 @@ import type { AgentEvent } from "../core/agent/types";
 /** A text delta of the size a real provider sends (a few characters). */
 const delta = (i: number): AgentEvent => ({ type: "text_delta", content: `tok${i} ` });
 
+/**
+ * What the recorder HOLDS, read through the public projection — the same shape the view is
+ * rebuilt from. The accumulators are private, and reaching into them from a test would pin
+ * the internals instead of the contract.
+ */
+function liveOf(live: SessionLiveState) {
+  const projection = live.projection();
+  if (!projection) throw new Error("expected a live projection");
+  return { toolCalls: projection.toolCalls, subAgents: Object.values(projection.subAgents) };
+}
+
 /** The heaviest events the recorder sees: tool output chunks and sub-agent traffic. */
 function mixedStream(session: number): AgentEvent[] {
   const events: AgentEvent[] = [];
@@ -86,14 +97,14 @@ describe("SessionLiveState — the price of remembering every session's turn", (
       live.apply({ type: "subagent_event", toolCallId: "c0", event: { type: "text_delta", content: `line ${i}` } });
     }
 
-    expect(live.toolCalls.length).toBeLessThanOrEqual(MAX_LIVE_TOOL_CALLS);
+    expect(liveOf(live).toolCalls.length).toBeLessThanOrEqual(MAX_LIVE_TOOL_CALLS);
     // The cap applies to the CONTENT; `cap()` then appends a "… (truncated)" marker, so
     // the stored string is a few bytes longer than the cap by design.
     const MARKER_SLACK = 32;
-    for (const out of live.toolCalls.map((t) => t.output ?? "")) {
+    for (const out of liveOf(live).toolCalls.map((t) => t.output ?? "")) {
       expect(out.length).toBeLessThanOrEqual(MAX_LIVE_TOOL_OUTPUT + MARKER_SLACK);
     }
-    for (const sa of live.subAgents.values()) {
+    for (const sa of liveOf(live).subAgents) {
       expect(sa.events.length).toBeLessThanOrEqual(MAX_LIVE_SUBAGENT_EVENTS);
     }
 
@@ -111,13 +122,12 @@ describe("SessionLiveState — the price of remembering every session's turn", (
     live.apply({ type: "text_delta", content: "answering" });
     live.apply({ type: "tool_call", toolCall: { id: "c1", name: "Read", arguments: {} } });
     live.apply({ type: "tool_result", toolResult: { toolCallId: "c1", output: "x".repeat(5000), isError: false } });
-    expect(live.toolCalls).toHaveLength(1);
+    expect(liveOf(live).toolCalls).toHaveLength(1);
     expect(live.projection()).toBeDefined();
 
     live.apply({ type: "done" });
 
-    expect(live.toolCalls).toEqual([]);
-    expect(live.subAgents.size).toBe(0);
+    // `projection()` is undefined only when tool calls, sub-agents AND text are all gone.
     expect(live.thinking).toBe("");
     expect(live.answer).toBe("");
     expect(live.projection()).toBeUndefined(); // nothing left to replay
@@ -142,6 +152,6 @@ describe("SessionLiveState — the price of remembering every session's turn", (
     console.log(`[live] turno normale (${events.length} eventi): ${elapsed.toFixed(2)}ms`);
     // The whole turn's bookkeeping must be a rounding error, not a frame drop.
     expect(elapsed).toBeLessThan(60);
-    expect(live.toolCalls).toHaveLength(3);
+    expect(liveOf(live).toolCalls).toHaveLength(3);
   });
 });

@@ -820,7 +820,7 @@ describe("the defaults and edges a page-sized test never reaches", () => {
   it("reads a listing line with NO tab as a bare path", () => {
     // `ls-tree -l` separates its metadata with a TAB; a line without one is the whole path, not an
     // empty metadata column followed by a path missing its first character.
-    expect(formatFileList("src/a.ts\n", IDENTITY)).toEqual({ text: "src/a.ts", total: 1 });
+    expect(formatFileList("src/a.ts\n", IDENTITY, false)).toEqual({ text: "src/a.ts", total: 1 });
   });
 
   it("assumes HEAD in formatGrep when no revision is named", () => {

@@ -36,12 +36,6 @@ function fakeFs(): FileSystem {
   } as unknown as FileSystem;
 }
 
-const msg = (role: ChatMessage["role"], content: string, timestamp = 1): ChatMessage => ({
-  role,
-  content,
-  timestamp,
-});
-
 /** A message shaped like the real thing: a parallel session carries tool calls and
  * long outputs, which is what actually lands in the row. */
 function heavyMessage(i: number): ChatMessage {

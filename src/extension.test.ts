@@ -5,9 +5,9 @@ import { join } from "node:path";
 
 /** VS Code surface used by the composition root (extension.ts). */
 const state = vi.hoisted(() => ({
-  registerWebviewViewProvider: vi.fn(() => ({ dispose: () => {} })),
+  registerWebviewViewProvider: vi.fn((_id: string, _provider: unknown, _opts?: unknown) => ({ dispose: () => {} })),
   onDidChangeWorkspaceFolders: vi.fn(() => ({ dispose: () => {} })),
-  onDidGrantWorkspaceTrust: vi.fn(() => ({ dispose: () => {} })),
+  onDidGrantWorkspaceTrust: vi.fn((_cb: () => void) => ({ dispose: () => {} })),
   onDidChangeConfiguration: vi.fn(() => ({ dispose: () => {} })),
   executeCommand: vi.fn(async () => undefined),
   registerCommand: vi.fn(() => ({ dispose: () => {} })),
@@ -293,6 +293,9 @@ describe("extension activate (smoke)", () => {
     // FIRST host: the session exists in this workspace.
     const first = makeContext();
     const sessions = await activate(first.context as never);
+    // Activation only returns null when the session database could not be opened; the assertions
+    // below are about the gesture, so a failure here has to name the setup, not a TypeError.
+    if (!sessions) throw new Error("activate() did not return the session manager");
     const created = sessions.create("Home");
     sessions.saveSettings(created.id, { folder: home });
     first.dispose(); // the window reloads on the folder the user chose

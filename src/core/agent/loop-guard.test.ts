@@ -727,11 +727,13 @@ describe("state a new run must not inherit (reset / beginTurn)", () => {
     expect(g.observeThinking(looping)).toBe(true);
     expect(g.observeAnswer(looping)).toBe(true);
     // Levels SURVIVE beginTurn (only reset() clears them): 1 → 2, still a react.
-    expect(g.noteReasoningLoop().level).toBe(1);
+    const first = g.noteReasoningLoop();
+    expect(first.kind).toBe("react");
+    if (first.kind === "react") expect(first.level).toBe(1);
     g.beginTurn();
     const second = g.noteReasoningLoop();
     expect(second.kind).toBe("react");
-    expect(second.level).toBe(2);
+    if (second.kind === "react") expect(second.level).toBe(2);
   });
 });
 

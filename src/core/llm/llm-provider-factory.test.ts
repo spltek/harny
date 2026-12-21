@@ -15,9 +15,9 @@ const base: HarnyConfig = {
 };
 
 describe("DefaultLlmProviderFactory", () => {
-  it("creates a chat provider for the chat protocol", () => {
+  it("creates the chat provider — the only protocol there is", () => {
     const factory = new DefaultLlmProviderFactory(new FakeHttpClient(), []);
-    const provider = factory.create({ ...base, protocol: "chat" });
+    const provider = factory.create(base);
     expect(provider).toBeInstanceOf(OpenAIChatProvider);
   });
 });

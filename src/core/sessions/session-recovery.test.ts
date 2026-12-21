@@ -1,9 +1,10 @@
 import { describe, it, expect } from "vitest";
 import { parseStoredRows, recoverSession, trimInvalidTail } from "./session-recovery";
 import type { ChatMessage } from "../history/types";
+import type { ToolCall } from "../tools/tool";
 
 const user = (content: string): ChatMessage => ({ role: "user", content, timestamp: 1 });
-const assistant = (content: string, toolCalls?: { id: string; name: string; arguments: string }[]): ChatMessage => ({
+const assistant = (content: string, toolCalls?: ToolCall[]): ChatMessage => ({
   role: "assistant",
   content,
   timestamp: 2,
@@ -18,7 +19,7 @@ const toolResult = (id: string, content = "ok"): ChatMessage =>
   }) as ChatMessage;
 
 const rows = (messages: ChatMessage[]): string[] => messages.map((m) => JSON.stringify(m));
-const call = (id: string) => [{ id, name: "read_file", arguments: "{}" }];
+const call = (id: string): ToolCall[] => [{ id, name: "read_file", arguments: {} }];
 
 describe("parseStoredRows — one unreadable row must not cost the whole session", () => {
   it("returns every message when every row parses", () => {

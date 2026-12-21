@@ -12,6 +12,7 @@ import type { LLMMessage, LLMProviderFactory, StreamChunk } from "../llm/types";
 import { toolCallChunks, toolCallChunksFromJson, textChunks } from "../../../tests/helpers/stream-chunks.test-utils";
 import { Semaphore, limitLlmFactory } from "../llm/concurrency";
 import type { Tool, ToolResult } from "../tools/tool";
+import type { ChatMessage } from "../history/types";
 import type { ToolDefinition } from "../tools/tool";
 import { toolDefinitionsForMode } from "../tools/mode-policy";
 import type { ToolScope } from "../tools/tool-scope";
@@ -40,7 +41,6 @@ const NO_KEY_CONFIG: HarnyConfig = { ...VALID_CONFIG, apiKey: "" };
 function fakeFactory(...callChunks: StreamChunk[][]): LLMProviderFactory & { calls: number } {
   let calls = 0;
   return {
-    calls: 0,
     get calls() {
       return calls;
     },
@@ -69,7 +69,7 @@ function makeTool(
 ): Tool & { called: boolean } {
   const tool = {
     name,
-    definition: { name, description: name, parameters: { type: "object", properties: {} } },
+    definition: { name, description: name, parameters: { type: "object" as const, properties: {} } },
     analyzePolicy: opts.analyzePolicy ?? "read-only",
     ...(opts.cacheable ? { cacheable: true } : {}),
     called: false,
@@ -87,10 +87,19 @@ function previewTool(name: string, result: ToolResult = { content: "PROPOSED (pr
   return { ...makeTool(name, result, { analyzePolicy: "preview" }), analyzeNote: FILE_PREVIEW_NOTE };
 }
 
+/** The runner the Shell tool is handed: the argv entry is never used by the tool, so a call to it
+ *  is a test's bug rather than something to imitate. */
+function fakeRunner(run: (command: string, opts: unknown) => Promise<unknown>) {
+  return {
+    run: run as never,
+    runArgv: () => Promise.reject(new Error("unexpected argv run")),
+  };
+}
+
 /** The REAL Shell tool with a fake runner: what Analyze does with it (not offered, and refused
  * by name) is the tool's own declaration, so a test about that gate uses it rather than a stub. */
 function shellTool(run: (command: string, opts: unknown) => Promise<unknown>) {
-  return new ShellTool({ run: run as never }, () => "/workspace");
+  return new ShellTool(fakeRunner(run), () => "/workspace");
 }
 
 interface Harness {
@@ -98,6 +107,22 @@ interface Harness {
   factory: ReturnType<typeof fakeFactory>;
   events: AgentEvent[];
   history: InMemoryChatHistory;
+}
+
+/** A provider of your own, with the call counter the harness always exposes.
+ *  Without it, "a factory I handed in" and "the fake built from chunks" could not share a type —
+ *  and `factory.calls` would silently mean 'the fake' in half the tests. */
+function countingFactory(inner: LLMProviderFactory): LLMProviderFactory & { calls: number } {
+  let calls = 0;
+  return {
+    get calls() {
+      return calls;
+    },
+    create(config) {
+      calls++;
+      return inner.create(config);
+    },
+  };
 }
 
 function buildHarness(
@@ -135,7 +160,9 @@ function buildHarness(
   const events = new InMemoryEventBus<AgentEvent>();
   const eventsLog: AgentEvent[] = [];
   events.subscribe((e) => eventsLog.push(e));
-  const factory = opts.llmFactory ?? fakeFactory(...(opts.chunks ?? [[{ type: "text", content: "hi" }]]));
+  const factory = opts.llmFactory
+    ? countingFactory(opts.llmFactory)
+    : fakeFactory(...(opts.chunks ?? [[{ type: "text", content: "hi" }]]));
   const tools = new ToolRegistry(opts.tools ?? [makeTool("FakeTool")]);
   const systemPrompt = new DefaultSystemPromptBuilder(
     () => tools.definitions(),
@@ -325,7 +352,7 @@ describe("Agent", () => {
   });
 
   it("sends the image ONCE: the current turn carries the pixels, the next one only the address", async () => {
-    let received: StreamChunk[][] = [];
+    let received: LLMMessage[][] = [];
     const factory: LLMProviderFactory = {
       create() {
         return {
@@ -466,7 +493,7 @@ describe("Agent", () => {
   });
 
   it("sends no pixels to a model DECLARED text-only, and says why", async () => {
-    const received: StreamChunk[][] = [];
+    const received: LLMMessage[][] = [];
     const factory: LLMProviderFactory = {
       create() {
         return {
@@ -1196,7 +1223,7 @@ describe("Agent", () => {
 
   it("breaks a within-turn RESPONSE loop only when the opt-in guard is enabled", async () => {
     const loopText = "Let me explain the same thing over and over again. ".repeat(30);
-    const chunks = [
+    const chunks: StreamChunk[][] = [
       // Turn 0: a runaway repetitive VISIBLE answer.
       [
         { type: "text", content: loopText },
@@ -2110,7 +2137,7 @@ describe("Analyze (read-only) mode", () => {
         (m) => toolDefinitionsForMode(registry.getAll(), m),
         () => "/w",
       ),
-      toolScope: () => ({ mcp: ["files"], off: [] }),
+      toolScope: () => ({ mcp: ["files"], off: [], analyze: [] }),
     });
     agent.setMode("agent");
 
@@ -2137,7 +2164,7 @@ describe("Analyze (read-only) mode", () => {
       makeTool("mcp__files__read"),
       makeTool("mcp__git__log"),
     ];
-    let scope: ToolScope | undefined = { mcp: ["files"], off: [] };
+    let scope: ToolScope | undefined = { mcp: ["files"], off: [], analyze: [] };
     const registry = new ToolRegistry(tools);
     const seen: string[][] = [];
     const factory: LLMProviderFactory = {
@@ -2167,7 +2194,7 @@ describe("Analyze (read-only) mode", () => {
     expect(seen[0].sort()).toEqual(["Read", "Shell", "mcp__files__read"]); // git is off
 
     // The user switches `git` on and `Shell` off: the SAME agent, no restart.
-    scope = { mcp: ["files", "git"], off: ["Shell"] };
+    scope = { mcp: ["files", "git"], off: ["Shell"], analyze: [] };
     await agent.send("two");
     expect(seen[1].sort()).toEqual(["Read", "mcp__files__read", "mcp__git__log"]);
 
@@ -2254,7 +2281,7 @@ describe("Analyze (read-only) mode", () => {
     // The REAL tool with a fake runner: in Analyze a command line is not offered at all and is
     // refused even when called by name, so neither `rm -rf` nor `ls` reaches the runner.
     const run = vi.fn(async () => ({ stdout: "ran", stderr: "", code: 0, timedOut: false }));
-    const shell = new ShellTool({ run }, () => "/workspace");
+    const shell = new ShellTool(fakeRunner(run), () => "/workspace");
     for (const command of ["rm -rf /tmp/x", "ls -la"]) {
       const { agent, history } = capturingHarness(
         [shell, makeTool("Read")],
