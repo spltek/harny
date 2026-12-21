@@ -8,7 +8,7 @@
   "tempDirName": ".cache/stryker-tmp",
   "mutate": [
     "src/chat/webview/attach-files.ts:138-151",
-    "src/chat/webview/view.ts:3526-3532",
+    "src/chat/webview/view.ts:3167-3173",
     "src/chat/webview/attachments.ts:164-171",
     "src/chat/webview/attach-files.ts:181-201",
     "src/chat/webview/attachments.ts:173-210",
@@ -19,13 +19,16 @@
     "src/chat/webview/attachments.ts:336-343",
     "src/chat/webview/attachments.ts:345-370",
     "src/chat/webview/model-controls.ts:400-411",
-    "src/chat/webview/view.ts:4768-4785",
+    "src/chat/webview/view.ts:4409-4426",
     "src/chat/message-handlers/run-control-messages.ts:70-76",
     "src/chat/message-handlers/workspace-messages.ts:40-50",
     "src/chat/message-handlers/workspace-messages.ts:84-106"
   ],
   "coverageAnalysis": "perTest",
-  "reporters": ["clear-text", "json"],
+  "reporters": [
+    "clear-text",
+    "json"
+  ],
   "jsonReporter": {
     "fileName": ".cache/mutation/mutation.json"
   },

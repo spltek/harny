@@ -31,6 +31,19 @@ import { createCompactionPolicy, type CompactionPreview } from "./compaction-pol
 import { createGuardrails } from "./guardrails";
 import { createAttachments, type AttachedFile } from "./attachments";
 import { attachmentIcon, formatBytes } from "./attach-files";
+// The CHROME every bubble shares (escaping, JSON args, tool name/target, fold wiring, spinner):
+// shared with the sub-agent bubbles so the two headers cannot drift apart.
+import {
+  SPINNER,
+  asDisclosureButton,
+  escapeHtml,
+  formatArgs,
+  toolLabel,
+  toolTargetArg,
+  wireCollapsible,
+} from "./bubble-chrome";
+// Sub-agent (Delegate) bubbles: their chip, nested live log and report live in their own module.
+import { SUBAGENT_ICON, createSubAgentBubbles, type SubAgentStreamEvent } from "./subagent-bubbles";
 import { rafThrottle } from "./raf-throttle";
 // The one hover-explanation mechanism for the whole panel, and the catalog it reads its text
 // from: no prose lives in this file any more (see src/i18n/).
@@ -40,7 +53,6 @@ import { label } from "../../i18n";
 // (it is pure and dependency-free) is what keeps the transcript's marker and the
 // request from ever disagreeing about where the window starts.
 import { checkpointStart } from "../../core/history/conversation-validity";
-import { toolArgTarget } from "../../core/tools/tool-call-text";
 import { EMPTY_TOOL_SCOPE, normalizeToolScope, type ToolScope } from "../../core/tools/tool-scope";
 import { isToolName } from "../../core/tools/unknown-tool";
 // The ONE ladder of thinking levels the core validates: importing it (pure, dependency-free) is
@@ -688,46 +700,10 @@ document.addEventListener("selectionchange", () => {
   for (const p of [...mdPainters]) p.flushDeferred();
 });
 
-/** A live text node carrying its own RAW markdown (never re-read from the DOM). */
-type RawEl = HTMLElement & { _raw?: string };
-
-/**
- * Per-NODE coalescer for a SUB-AGENT's live text. Each bubble gets its own
- * (several sub-agents stream in parallel — a shared coalescer would let one
- * overwrite another's pending paint), and the cadence is slower than the main
- * stream: this log is secondary detail that grows into the tens of KB, where a
- * single markdown render already costs a good part of a frame.
- */
-const SUBAGENT_MD_INTERVAL_MS = 100;
-const subAgentMd = new WeakMap<Element, ReturnType<typeof makeThrottledMd>>();
-
-function subAgentMdFor(node: Element): ReturnType<typeof makeThrottledMd> {
-  let md = subAgentMd.get(node);
-  if (!md) {
-    md = makeThrottledMd(SUBAGENT_MD_INTERVAL_MS);
-    subAgentMd.set(node, md);
-  }
-  return md;
-}
-
-/** Paint a sub-agent's buffered text right now: a TERMINAL event (done, error,
- * the final report) must never leave the last chunk invisible. */
-function flushSubAgentMd(scope: Element): void {
-  for (const node of Array.from(scope.querySelectorAll<RawEl>(".sa-thinking, .sa-answer"))) {
-    const md = subAgentMd.get(node);
-    const raw = node._raw;
-    if (md && typeof raw === "string") md.flush(node, () => raw);
-  }
-}
-
 function flushStreamingMd(): void {
   const tb = currentThinkingBlock?.querySelector(".thinking-body") ?? null;
   thinkingMd.flush(tb, () => currentThinkingText);
   answerMd.flush(currentResultEl, () => currentRawText);
-}
-
-function escapeHtml(s: string): string {
-  return (s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
 // ── Sessions list ──
@@ -2039,28 +2015,6 @@ function makeThinkingBlock(
   return block;
 }
 
-/**
- * Target of a tool call shown in the header after the tool name. The IMPLEMENTATION
- * is shared with the compactor (see core/tools/tool-call-text.ts): the transcript and
- * the summarizer must describe a call the same way, and a second copy is exactly how
- * the summarizer ended up blind to tool calls in the first place.
- */
-function toolTargetArg(args: unknown): string | undefined {
-  return toolArgTarget(args);
-}
-
-/**
- * The name a tool bubble PAINTS: the tool's own, or — for a call whose name field carried
- * the arguments (`Greplike" string="true`, a real transcript) — a clamped version of it.
- * The bubble must not lie about the shape of a name, and a 200-char name must not push the
- * icons of the header apart. The FULL text stays in the `title`, so hovering still shows
- * exactly what the model emitted.
- */
-const TOOL_LABEL_MAX_CHARS = 44;
-function toolLabel(name: string): string {
-  return name.length > TOOL_LABEL_MAX_CHARS ? name.slice(0, TOOL_LABEL_MAX_CHARS) + "…" : name;
-}
-
 function addToolCall(name: string, args: unknown, beforeEl?: HTMLElement | null): HTMLDivElement {
   const div = document.createElement("div");
   div.className = "msg tool tool-call-pending";
@@ -2098,23 +2052,10 @@ function addToolCall(name: string, args: unknown, beforeEl?: HTMLElement | null)
     SPINNER +
     " running…</pre></div>" +
     "</div>";
-  wireCollapsible(div);
+  wireCollapsible(div, setBodyFold);
   if (beforeEl && beforeEl.parentNode) beforeEl.parentNode.insertBefore(div, beforeEl);
   else messagesEl.appendChild(div);
   return div;
-}
-
-/** Wire the collapsible details header (shared by tool + sub-agent bubbles). */
-function wireCollapsible(div: HTMLElement): void {
-  const header = div.querySelector(".tool-header");
-  asDisclosureButton(header);
-  header?.addEventListener("click", () => {
-    const details = div.querySelector(".tool-details");
-    const tog = div.querySelector(".tool-toggle");
-    if (!details || !tog) return;
-    // …and the same fold helper, so closing releases the selection it is about to hide.
-    setBodyFold(details, details.classList.contains("collapsed"));
-  });
 }
 
 // ── Collapse all ───────────────────────────────────────────────────────────
@@ -2123,22 +2064,6 @@ function wireCollapsible(div: HTMLElement): void {
  * pattern — a body carrying `collapsed` plus an arrow in the header — which is
  * what makes ONE action able to close all of them. */
 const TRANSCRIPT_SECTIONS = ".thinking-body, .tool-details, .subagent-body";
-
-/**
- * A fold header behaves like a BUTTON, so it IS one for the keyboard and the screen reader too.
- * Without this, `aria-expanded` would sit on a plain `div`: announced to nobody, unreachable by Tab.
- */
-function asDisclosureButton(header: Element | null): void {
-  if (!(header instanceof HTMLElement)) return;
-  header.setAttribute("role", "button");
-  header.setAttribute("tabindex", "0");
-  if (!header.hasAttribute("aria-expanded")) header.setAttribute("aria-expanded", "false");
-  header.addEventListener("keydown", (e) => {
-    if (e.key !== "Enter" && e.key !== " ") return;
-    e.preventDefault();
-    header.click();
-  });
-}
 
 /**
  * Open every FOLDED ancestor of `node`, so a match inside one is actually visible.
@@ -2216,291 +2141,19 @@ const focus = createFocus({
   onFold: updateTranscriptActions,
 });
 
-/** Update a sub-agent bubble's status chip. */
-function setSubAgentStatus(el: HTMLElement, status: "queued" | "running" | "done" | "failed" | "aborted"): void {
-  const chip = el.querySelector(".subagent-status");
-  if (!chip) return;
-  chip.className = "subagent-status " + status;
-  chip.textContent = status === "running" ? "running…" : status === "queued" ? "queued…" : status;
-  const terminal = status === "done" || status === "failed" || status === "aborted";
-  // Pulse the BUBBLE (not the chip) while this sub-agent works, phase-locked to
-  // the shared clock so it beats in sync with the thinking/answer bubbles; on a
-  // terminal state, settle the border back to its resting violet edge.
-  if (status === "running") {
-    el.classList.remove("subagent-settling");
-    el.classList.add("subagent-running");
-    phaseLockPulse(el);
-  } else if (terminal) {
-    el.classList.remove("subagent-running");
-    el.classList.add("subagent-settling");
-    el.style.animationDelay = "";
-    el.style.removeProperty("--pulse-delay");
-    window.setTimeout(() => el.classList.remove("subagent-settling"), 700);
-  }
-  // The per-sub-agent abort button is only actionable while queued/running (a
-  // queued one is aborted by skipping it when its turn comes). Hidden once the
-  // sub-agent reaches a terminal state.
-  const abort = el.querySelector(".subagent-abort") as HTMLButtonElement | null;
-  if (abort) {
-    abort.hidden = terminal;
-    abort.disabled = terminal || el.dataset.aborting === "1";
-  }
-}
-
-/**
- * A sub-agent (Delegate) call gets its OWN bubble so you can SEE when the
- * orchestrator launches one: header with id/role + live status, the goal in
- * clear text, and the declared resources/access (what it may touch) in the
- * collapsed details together with the final report.
- */
 /** Recognizable "history/clock" glyph shown before the synthetic
  * "Summary of past interactions" prompt that replaces a compacted span. */
 const SYNTHETIC_SUMMARY_ICON = icon("history", 13, 'class="synthetic-icon"');
 
-/** A small robot glyph for sub-agent bubbles. */
-const SUBAGENT_ICON = icon("subagent", 13, 'class="subagent-icon"');
-
-/** The ONE "something is happening" mark: an arc in the accent, turning. It replaces the ⏳ the
- *  placeholders used to carry — an emoji draws differently on every OS (and ⌛ vs ⏳ is not even the
- *  same glyph), while this is the panel's own recipe and looks the same everywhere. Decorative: the
- *  word beside it ("running…", "working…") is what says the state, so it is hidden from the ATs. */
-const SPINNER = '<span class="harny-spinner" aria-hidden="true"></span>';
-
-/** What the sub-agent's chip SAYS: the MODE it runs in, in the same words as the chat's own mode
- * button. `read` IS the analyze mode (the host maps it that way — file tools run as previews and
- * Shell is not available), and both writing accesses run in Build. This is the fix for a chip that
- * used to print the raw `read`/`write`/`create` of the tool arguments: the panel spent two
- * vocabularies on one concept, and `write` vs `create` — the same mode, the same colour — read as
- * two different kinds of sub-agent. The precise access is NOT lost: it is the chip's tooltip, and
- * the full arguments stay in the bubble's "Task" block. */
-function subAgentModeLabel(access: string): string {
-  if (access === "read") return "Analyze";
-  if (access === "write" || access === "create") return "Build";
-  return access; // an access we do not know: show it, never swallow it
-}
-
-/** The chip's tooltip: the exact permission behind the mode name. */
-function subAgentAccessTitle(access: string): string {
-  if (access === "read") return "read-only: the file tools run as PREVIEWS and no Shell";
-  if (access === "write") return "may MODIFY the resources it was given (and nothing else)";
-  if (access === "create") return "may CREATE files in the resources it was given (and nothing else)";
-  return access;
-}
-
-/** A short, readable label for a sub-agent bubble: its id when that id is
- * descriptive, otherwise the first words of its goal — never a bare "A"/"1". */
-function subAgentLabel(id: string, goal: string): string {
-  const cleanId = (id || "").trim();
-  // Placeholder-ish ids: "A", "1", "a1", "task1", "sub-task"…
-  const placeholder = /^([a-z]?\d+|\d+[a-z]?|sub-?task|task\d*)$/i.test(cleanId);
-  if (cleanId.length > 2 && /[a-z]/i.test(cleanId) && !placeholder) return cleanId;
-  const g = (goal || "").trim().replace(/\s+/g, " ");
-  if (!g) return cleanId || "sub-task";
-  return g.length > 44 ? g.slice(0, 44).replace(/\s+\S*$/, "") + "…" : g;
-}
-
-function addSubAgentCall(args: unknown): HTMLDivElement {
-  const a = args && typeof args === "object" ? (args as Record<string, unknown>) : {};
-  const id = typeof a.id === "string" ? a.id : "";
-  const role = typeof a.role === "string" ? a.role : "";
-  const access = typeof a.access === "string" ? a.access : "";
-  const goal = typeof a.goal === "string" ? a.goal : "";
-  const parallel = a.parallel === "yes" || a.parallel === true;
-  const after = Array.isArray(a.after) ? a.after.filter((x): x is string => typeof x === "string" && !!x) : [];
-  const resources = Array.isArray(a.resources)
-    ? a.resources.filter((x): x is string => typeof x === "string" && !!x)
-    : [];
-
-  const div = document.createElement("div");
-  div.className = "msg tool subagent tool-call-pending";
-  // The bubble header must SAY WHAT the sub-agent does: use a descriptive id
-  // when the model gave one, otherwise a short snippet of the goal, and always
-  // keep the full goal one hover away.
-  // The Task IS the arguments object (`formatArgs` stringifies it), so it is coloured exactly like
-  // a tool's Input: same JSON, same door, same budget. A sub-agent card that printed its own
-  // request in flat grey was the one place in the panel where the code-looking thing had no code
-  // colours.
-  const taskText = formatArgs(args);
-  const taskHtml = highlightToHtml(taskText, "json") ?? escapeHtml(taskText);
-  const label = subAgentLabel(id, goal);
-  // The goal preview is NOT pre-truncated here: how much of it fits depends on
-  // the panel width, so the CSS does it (ellipsis on `.subagent-name`), which
-  // also means the "…" travels left as the header narrows instead of sitting at a
-  // fixed cut. The full text stays in the tooltip.
-  const goalPreview = goal;
-  // The bubble is COLLAPSED by default (like thinking blocks): only the header
-  // with the live status is visible; expanding reveals goal, resources, the
-  // nested live stream and the final report.
-  div.innerHTML =
-    '<div class="tool-header subagent-header">' +
-    toggleMarkup("tool-toggle") +
-    '<span class="tool-name">' +
-    SUBAGENT_ICON +
-    " Sub-agent" +
-    (label ? ' "' + escapeHtml(label) + '"' : "") +
-    "</span>" +
-    (goal
-      ? '<span class="subagent-name" title="' + escapeHtml(goal) + '">' + escapeHtml(goalPreview) + "</span>"
-      : "") +
-    (role ? '<span class="subagent-role">' + escapeHtml(role) + "</span>" : "") +
-    '<span class="subagent-status queued">queued…</span>' +
-    '<button class="subagent-abort" type="button" data-tip="subagent.abort" aria-label="Abort this sub-agent">' +
-    icon("stop", 10) +
-    "</button>" +
-    "</div>" +
-    '<div class="subagent-body collapsed">' +
-    (goal ? '<div class="subagent-goal">' + escapeHtml(goal) + "</div>" : "") +
-    '<div class="subagent-meta">' +
-    (access
-      ? '<span class="subagent-chip access-' +
-        escapeHtml(access) +
-        '" title="' +
-        escapeHtml(subAgentAccessTitle(access)) +
-        '">' +
-        escapeHtml(subAgentModeLabel(access)) +
-        "</span>"
-      : "") +
-    (parallel ? '<span class="subagent-chip parallel" data-tip="subagent.parallel">⫽ parallel</span>' : "") +
-    (after.length > 0
-      ? '<span class="subagent-chip" data-tip="subagent.after" data-tip-args="names=' +
-        escapeHtml(encodeURIComponent(after.join(", "))) +
-        '">after: ' +
-        escapeHtml(after.join(", ")) +
-        "</span>"
-      : "") +
-    resources
-      .map((r) => '<span class="subagent-chip res" title="' + escapeHtml(r) + '">' + escapeHtml(r) + "</span>")
-      .join("") +
-    "</div>" +
-    '<div class="tool-input"><span class="tool-label">Task</span><pre class="tool-args">' +
-    taskHtml +
-    "</pre></div>" +
-    '<div class="tool-output"><span class="tool-label">Report</span><div class="tool-result subagent-report">' +
-    SPINNER +
-    " working…</div></div>" +
-    "</div>";
-  // Header toggles the WHOLE body (goal + nested stream + report).
-  const subHeader = div.querySelector(".subagent-header");
-  asDisclosureButton(subHeader);
-  subHeader?.addEventListener("click", () => {
-    const body = div.querySelector(".subagent-body");
-    if (!body) return;
-    setBodyFold(body, body.classList.contains("collapsed"));
-  });
-  // Per-sub-agent abort: stop ONLY this sub-agent. The host forwards it to the
-  // runner; the orchestrator still receives this Delegate's tool result
-  // ("aborted") and keeps going with the remaining work.
-  const abortBtn = div.querySelector(".subagent-abort") as HTMLButtonElement | null;
-  abortBtn?.addEventListener("click", (e) => {
-    e.stopPropagation(); // never toggle the body
-    const tcId = div.dataset.toolCallId;
-    if (!tcId || abortBtn.disabled) return;
-    div.dataset.aborting = "1";
-    abortBtn.disabled = true;
-    abortBtn.classList.add("pending");
-    vscode.postMessage({ type: "abortSubAgent", toolCallId: tcId });
-  });
-  messagesEl.appendChild(div);
-  return div;
-}
-
-/** Live nested activity of a running sub-agent (forwarded by the host). */
-interface SubAgentStreamEvent {
-  type: "text_delta" | "thinking_delta" | "tool_call" | "tool_result" | "done" | "error";
-  content?: string;
-  toolCall?: { id?: string; name: string; arguments: unknown };
-  toolResult?: { toolCallId: string; output: string; isError: boolean };
-  error?: string;
-}
-
-/** Bounded live text kept per sub-agent bubble (the full report arrives at the end). */
-/** Bounded live view height (CSS max-height); the FULL text is kept and
- * scrollable — nothing is trimmed from the top. */
-const subAgentToolEls = new Map<string, HTMLElement>();
-
-/** Ensure the nested live-log container exists inside a sub-agent bubble. */
-function subAgentLog(el: HTMLElement): HTMLElement {
-  let log = el.querySelector(".sa-log") as HTMLElement | null;
-  if (!log) {
-    log = document.createElement("div");
-    log.className = "sa-log";
-    // Always INSIDE the collapsible body (never leak outside when collapsed).
-    const body = el.querySelector(".subagent-body");
-    const goal = el.querySelector(".subagent-goal");
-    if (goal) goal.insertAdjacentElement("afterend", log);
-    else if (body) body.insertBefore(log, body.firstChild);
-    else el.appendChild(log);
-  }
-  return log;
-}
-
-/** Stream one sub-agent event into its bubble (thinking, answer text, tools). */
-function handleSubAgentEvent(parentId: string, event: SubAgentStreamEvent): void {
-  const el = pendingToolCalls.get(parentId);
-  if (!el) return;
-  const log = subAgentLog(el);
-  if (event.type === "thinking_delta" && typeof event.content === "string") {
-    let t = log.querySelector(".sa-thinking") as RawEl | null;
-    if (!t) {
-      t = document.createElement("div");
-      t.className = "sa-thinking";
-      log.appendChild(t);
-    }
-    // Markdown, like the thinking blocks: keep the FULL text (raw on the
-    // element) and let the container scroll — never trim from the top.
-    // The RENDER is coalesced (a sub-agent can emit hundreds of deltas per
-    // second, each re-parsing its whole log): accumulate on the node, paint on
-    // the frame. `paint` scrolls, so nothing is lost visually.
-    t._raw = (t._raw ?? "") + event.content;
-    const node = t;
-    subAgentMdFor(node).push(node, () => node._raw ?? "");
-  } else if (event.type === "text_delta" && typeof event.content === "string") {
-    let a = log.querySelector(".sa-answer") as RawEl | null;
-    if (!a) {
-      a = document.createElement("div");
-      a.className = "sa-answer";
-      log.appendChild(a);
-    }
-    a._raw = (a._raw ?? "") + event.content;
-    const node = a;
-    subAgentMdFor(node).push(node, () => node._raw ?? "");
-  } else if (event.type === "tool_call" && event.toolCall) {
-    const line = document.createElement("div");
-    line.className = "sa-tool pending";
-    const id = event.toolCall.id ?? event.toolCall.name;
-    line.dataset.id = id;
-    // Same rule as the tool bubble: a name no tool could have is marked, not painted as a tool.
-    if (!isToolName(event.toolCall.name)) line.dataset.toolInvalid = "1";
-    const target = toolTargetArg(event.toolCall.arguments);
-    line.innerHTML =
-      toolIcon(event.toolCall.name) +
-      escapeHtml(toolLabel(event.toolCall.name)) +
-      (target ? " " + escapeHtml(target) : "");
-    log.appendChild(line);
-    subAgentToolEls.set(parentId + ":" + id, line);
-  } else if (event.type === "tool_result" && event.toolResult) {
-    const line = subAgentToolEls.get(parentId + ":" + event.toolResult.toolCallId);
-    if (line) {
-      line.classList.remove("pending");
-      line.classList.add(event.toolResult.isError ? "err" : "ok");
-    }
-  } else if (event.type === "done") {
-    // The log is complete: paint whatever the coalescer still holds.
-    flushSubAgentMd(el);
-    // Only a queued/running sub-agent can become done — never override a
-    // terminal status (done/failed/aborted).
-    const chip = el.querySelector(".subagent-status");
-    if (chip && (chip.classList.contains("queued") || chip.classList.contains("running"))) {
-      setSubAgentStatus(el, "done");
-    }
-  } else if (event.type === "error") {
-    // Nothing may stay buffered behind a terminal event.
-    flushSubAgentMd(el);
-    // A fatal sub-agent error (e.g. loop/API): mark failed unless it already
-    // reported done.
-    if (!el.querySelector(".subagent-status.done")) setSubAgentStatus(el, "failed");
-  }
-}
+/** The sub-agent bubbles: chip, nested live log, report — see `subagent-bubbles.ts`. */
+const subAgents = createSubAgentBubbles({
+  container: messagesEl,
+  pendingToolCalls,
+  post: (message) => vscode.postMessage(message),
+  setBodyFold,
+  phaseLockPulse,
+  throttledMd: makeThrottledMd,
+});
 
 /** The provisional "Compacting…" bubble (idempotent: one per transcript). */
 function ensureCompactionBubble(): void {
@@ -2904,7 +2557,7 @@ function renderMessages(msgs: ChatMsg[]): boolean {
       if (m.toolCalls && m.toolCalls.length > 0) {
         for (const tc of m.toolCalls) {
           const id = tc.id ?? tc.name;
-          const el = tc.name === "Delegate" ? addSubAgentCall(tc.arguments) : addToolCall(tc.name, tc.arguments);
+          const el = tc.name === "Delegate" ? subAgents.add(tc.arguments) : addToolCall(tc.name, tc.arguments);
           el.classList.remove("tool-call-pending");
           el.dataset.toolCallId = id;
           const out = el.querySelector(".tool-result");
@@ -2915,7 +2568,7 @@ function renderMessages(msgs: ChatMsg[]): boolean {
           }
           if (tc.name === "Delegate") {
             const report = outputs.get(id) ?? "";
-            setSubAgentStatus(
+            subAgents.setStatus(
               el,
               // Legacy transcripts may say "interrupted": sub-agents have ONE
               // terminal stop state, so both map to "aborted".
@@ -3069,19 +2722,7 @@ function resetStreamState(): void {
   // thrown away: keeping it would make `compactStart` skip re-creating it, so the
   // bubble never came back after a tab switch.
   compactionEl = null;
-  // The nested tool lines of the sub-agent logs go with the bubbles they lived
-  // in: keeping the entries would only grow a map of detached nodes across every
-  // rebuild (a replay re-registers the ones that still matter).
-  subAgentToolEls.clear();
-}
-
-function formatArgs(args: unknown): string {
-  if (!args) return "";
-  try {
-    return JSON.stringify(args, null, 2);
-  } catch {
-    return String(args);
-  }
+  subAgents.clear();
 }
 
 /** Path of the file the tool touched, read from the tool-call args JSON. */
@@ -3559,7 +3200,7 @@ document.addEventListener("visibilitychange", () => {
   }
   flushStreamingMd();
   for (const bubble of Array.from(messagesEl.querySelectorAll(".msg.tool.subagent"))) {
-    flushSubAgentMd(bubble);
+    subAgents.flush(bubble);
   }
   // Everything that landed while the tab was away — the flush just above, the tool bubbles the run
   // kept appending, the stop line of an interrupt — grew a transcript no pin could follow, because
@@ -4918,7 +4559,7 @@ window.addEventListener("message", (e) => {
       // A Delegate call is always a SUB-AGENT bubble. The host hides the tool
       // when Parallel is OFF, so gating the UI on the (async) Parallel state
       // only caused a race that rendered it as a plain tool.
-      const toolEl = msg.name === "Delegate" ? addSubAgentCall(msg.arguments) : addToolCall(msg.name, msg.arguments);
+      const toolEl = msg.name === "Delegate" ? subAgents.add(msg.arguments) : addToolCall(msg.name, msg.arguments);
       pendingToolCalls.set(msg.id, toolEl);
       toolEl.dataset.toolCallId = msg.id;
       // Focus: this bubble is where the agent works now, so it opens and the previous one folds
@@ -4934,12 +4575,12 @@ window.addEventListener("message", (e) => {
       // The delegate left the queue and is running now (concurrency cap made
       // visible: queued bubbles flip to running only when they actually start).
       const el = pendingToolCalls.get(msg.toolCallId);
-      if (el) setSubAgentStatus(el, "running");
+      if (el) subAgents.setStatus(el, "running");
       break;
     }
     case "subagentEvent": {
       // Nested live streaming from inside the running sub-agent.
-      handleSubAgentEvent(msg.toolCallId, msg.event as SubAgentStreamEvent);
+      subAgents.onEvent(msg.toolCallId, msg.event as SubAgentStreamEvent);
       break;
     }
     case "toolResult": {
@@ -4952,14 +4593,14 @@ window.addEventListener("message", (e) => {
         const isSubAgent = el.classList.contains("subagent");
         if (isSubAgent) {
           const out = String(msg.output);
-          setSubAgentStatus(
+          subAgents.setStatus(
             el,
             !msg.isError ? "done" : /aborted/i.test(out) || /interrupted/i.test(out) ? "aborted" : "failed",
           );
         }
         // The nested live log ends here: paint its buffered chunk BEFORE the
         // final report lands below it.
-        if (isSubAgent) flushSubAgentMd(el);
+        if (isSubAgent) subAgents.flush(el);
         const resultEl = el.querySelector(".tool-result");
         if (resultEl) {
           // A sub-agent report is Markdown (its own answer); ordinary tool
@@ -5918,7 +5559,7 @@ function appendLiveText(thinking: string, answer: string): void {
 function replayLiveTurn(lt: SessionLiveProjection | undefined): void {
   if (!lt) return;
   for (const tc of lt.toolCalls ?? []) {
-    const el = tc.name === "Delegate" ? addSubAgentCall(tc.args) : addToolCall(tc.name, tc.args);
+    const el = tc.name === "Delegate" ? subAgents.add(tc.args) : addToolCall(tc.name, tc.args);
     el.dataset.toolCallId = tc.id;
     // Kept registered: the run continues, so the next live event for this call
     // must land HERE (otherwise it would be dropped — no bubble to paint).
@@ -5940,7 +5581,7 @@ function replayLiveTurn(lt: SessionLiveProjection | undefined): void {
       if (out) {
         if (tc.name === "Delegate") {
           out.innerHTML = renderMarkdown(text.slice(0, 12000));
-          setSubAgentStatus(
+          subAgents.setStatus(
             el,
             /aborted|interrupted/i.test(text) ? "aborted" : tc.isError || / failed:/.test(text) ? "failed" : "done",
           );
@@ -5959,11 +5600,11 @@ function replayLiveTurn(lt: SessionLiveProjection | undefined): void {
   for (const [parentId, sa] of Object.entries(lt.subAgents ?? {})) {
     const el = pendingToolCalls.get(parentId);
     if (!el) continue;
-    for (const event of sa.events) handleSubAgentEvent(parentId, event);
+    for (const event of sa.events) subAgents.onEvent(parentId, event);
     // Paint the replayed log NOW: the markdown coalescer would otherwise wait a
     // frame, and a rebuild must show what the bubble already contained.
-    flushSubAgentMd(el);
-    setSubAgentStatus(el, sa.status);
+    subAgents.flush(el);
+    subAgents.setStatus(el, sa.status);
   }
   // A rebuild is not an ACTIVATION, so nothing opens on its own here — but a run that CONTINUES
   // must not be left with nothing on screen: Focus re-opens the tool it is still inside. Only

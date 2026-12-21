@@ -40,6 +40,7 @@ const MODULES = [
   "attachments.ts",
   "model-controls.ts",
   "focus.ts",
+  "subagent-bubbles.ts",
   "fold.ts",
   "switch.ts",
   "tips.ts",
