@@ -44,6 +44,9 @@ import {
 } from "./bubble-chrome";
 // Sub-agent (Delegate) bubbles: their chip, nested live log and report live in their own module.
 import { SUBAGENT_ICON, createSubAgentBubbles, type SubAgentStreamEvent } from "./subagent-bubbles";
+// Copy and the transcript's own context menu: the payload decision, the clipboard write and the
+// menu, in one module (see clipboard.ts).
+import { createClipboard } from "./clipboard";
 import { rafThrottle } from "./raf-throttle";
 // The one hover-explanation mechanism for the whole panel, and the catalog it reads its text
 // from: no prose lives in this file any more (see src/i18n/).
@@ -2637,7 +2640,7 @@ function copyKey(text: string): HTMLButtonElement {
   b.addEventListener("click", (e) => {
     // The bubble is not a control: the click stops here.
     e.stopPropagation();
-    void copyBubbleText(text).then((ok) => {
+    void clipboard.copyBubbleText(text).then((ok) => {
       if (!ok) return;
       b.innerHTML = icon("check", 12);
       setTip(b, "message.copied");
@@ -2968,24 +2971,6 @@ function syncSteerModifier(e: Event): void {
   releaseSteerModifier();
 }
 
-/** The selected prose text (UNtrimmed, or "") — a copy gesture in progress. */
-function selectedProseText(): string {
-  const sel = window.getSelection?.();
-  if (!sel || sel.isCollapsed || sel.rangeCount === 0) return "";
-  // A selection INSIDE the prompt is the textarea's own (select-all before retyping, say): not a
-  // copy gesture on the transcript, so it must not block the Steer indicator either.
-  const anchor = sel.anchorNode;
-  const el = anchor instanceof Element ? anchor : (anchor?.parentElement ?? null);
-  if (el?.closest("input, textarea, [contenteditable='true']")) return "";
-  const text = sel.toString();
-  return text.trim() ? text : "";
-}
-
-/** True when the user has text selected OUTSIDE a form control — a copy gesture in progress. */
-function hasTextSelection(): boolean {
-  return selectedProseText() !== "";
-}
-
 /**
  * macOS-only gestures. Two things genuinely differ, and the rest of the UI is deliberately the
  * same on every OS:
@@ -3101,7 +3086,7 @@ window.addEventListener("keydown", (e) => {
   if (!isSteerModifierKey(e)) return;
   // With a selection in the transcript the modifier belongs to the COPY (⌘C / Ctrl+C), not to
   // Steer: lighting the pill there reads as "your copy was taken as a command".
-  if (hasTextSelection()) return;
+  if (clipboard.hasTextSelection()) return;
   steerModifierHeld = true;
   renderSteerMode();
 });
@@ -3145,10 +3130,10 @@ document.addEventListener("contextmenu", (e) => {
     !target.closest("button, select, label, summary, a, .tool-header, .thinking-header")
   ) {
     e.preventDefault();
-    showCtxMenu(e.clientX, e.clientY);
+    clipboard.showMenu(e.clientX, e.clientY);
     return;
   }
-  if (hasTextSelection()) return;
+  if (clipboard.hasTextSelection()) return;
   if (!isMacPlatform()) return;
   // Chrome only: a card header, a button, a select. Prose (the transcript, a tool output)
   // keeps the native menu, where Copy lives.
@@ -3275,206 +3260,11 @@ const find = createFind(
   { reveal: revealForMatch, onJump: () => setFollow(false) },
 );
 
-// ── The transcript's own context menu (Copy / Select all) ──
-// The native menu of a webview is not a contract: VS Code does not inject one on every OS.
-// This one is OURS, so Copy exists everywhere, and it only offers what prose supports.
-const ctxMenu = document.getElementById("ctx-menu") as HTMLDivElement;
-
-function hideCtxMenu(): void {
-  ctxMenu.classList.add("hidden");
-  ctxMenu.innerHTML = "";
-}
-
-function showCtxMenu(x: number, y: number): void {
-  ctxMenu.innerHTML = "";
-  const selected = copyableSelection().text !== "";
-  const copy = document.createElement("button");
-  copy.type = "button";
-  copy.setAttribute("role", "menuitem");
-  copy.textContent = "Copy";
-  copy.disabled = !selected;
-  setTip(copy, selected ? "copy.selection" : "copy.none");
-  copy.addEventListener("click", () => {
-    void copySelection();
-    hideCtxMenu();
-  });
-  const all = document.createElement("button");
-  all.type = "button";
-  all.setAttribute("role", "menuitem");
-  all.textContent = "Select all";
-  all.addEventListener("click", () => {
-    const sel = window.getSelection?.();
-    if (sel) {
-      sel.removeAllRanges();
-      const r = document.createRange();
-      r.selectNodeContents(messagesEl);
-      sel.addRange(r);
-    }
-    hideCtxMenu();
-  });
-  ctxMenu.append(copy, all);
-  ctxMenu.classList.remove("hidden");
-  // Anchor at the pointer, clamped so the menu never spills out of the panel.
-  const w = ctxMenu.offsetWidth;
-  const h = ctxMenu.offsetHeight;
-  ctxMenu.style.left = `${Math.max(2, Math.min(x, window.innerWidth - w - 4))}px`;
-  ctxMenu.style.top = `${Math.max(2, Math.min(y, window.innerHeight - h - 4))}px`;
-}
-
-/** Does this element hold its OWN text selection (a textarea's, an input's)?
- *
- *  When it does, `⌘C` is the CONTROL's copy and the browser must handle it: the control's
- *  selection lives inside the widget and is invisible to `window.getSelection()`. */
-function ownsSelection(el: Element | null): boolean {
-  const control = el as HTMLInputElement | HTMLTextAreaElement | null;
-  if (!control) return false;
-  if (typeof control.selectionStart === "number" && typeof control.selectionEnd === "number") {
-    return control.selectionEnd > control.selectionStart;
-  }
-  // A contenteditable (or anything else editable we do not model): its selection is its own.
-  return true;
-}
-
-/**
- * The last REAL selection the user made over the transcript, remembered as a CLONED range.
- *
- * `⌘C` / Ctrl+C must copy what the user selected, and the browser's own copy does that only while
- * the DOM selection is alive AND the panel's frame owns the focus. Two everyday gestures take
- * that away: a repaint of the live bubble (the deferred paint lands as soon as the selection is
- * gone, and a rebuild puts different nodes there), and the caret returning to the prompt (a
- * `done`, a pending item), after which Chromium copies the TEXTAREA's selection and never looks
- * at the transcript — an empty one, so the clipboard keeps whatever it held before. Reported from
- * the field exactly like that: "the first ⌘C loads the clipboard, then it keeps the first capture
- * for ever". A cloned range is independent of both the selection and the focus, and it is only
- * honoured while its nodes are still on screen (see `copyableSelection`), so a rebuild invalidates
- * it instead of resurrecting text that is no longer there.
- */
-let lastSelectionRange: Range | null = null;
-
-/** Refresh the memory from the live selection. Never CLEARS it: the collapse that a copy or a
- *  repaint causes is precisely the case the memory exists for. */
-function rememberSelection(): void {
-  const sel = window.getSelection?.();
-  if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
-  if (!selectedProseText()) return; // a control's own selection is not the transcript's
-  const range = sel.getRangeAt(0).cloneRange();
-  const inside = messagesEl.contains(range.startContainer) || messagesEl.contains(range.endContainer);
-  lastSelectionRange = inside ? range : null;
-}
-
-document.addEventListener("selectionchange", rememberSelection);
-// A drag ends on `mouseup` even where `selectionchange` is batched to the next frame: the copy
-// happens on a keystroke that can be faster than the event it would be waiting for.
-document.addEventListener("mouseup", rememberSelection);
-
-/** What a copy gesture should put on the clipboard: the live selection, else the remembered one.
- *
- *  `allowRemembered` is false while a modal covers the transcript: text inside a dialog must still
- *  be copyable (the live selection), but a passage left selected BEHIND the dialog is not what the
- *  keystroke means. */
-function copyableSelection(allowRemembered = true): { text: string; range: Range | null } {
-  const live = window.getSelection?.();
-  const liveRange = live && live.rangeCount > 0 && !live.isCollapsed ? live.getRangeAt(0).cloneRange() : null;
-  const text = selectedProseText();
-  if (text) return { text, range: liveRange };
-  const remembered = lastSelectionRange;
-  if (!remembered || !allowRemembered) return { text: "", range: null };
-  // The nodes it points into are gone (a rebuild, a session switch, a folded block): nothing to
-  // copy, and the memory must not outlive them.
-  if (!messagesEl.contains(remembered.startContainer) || !messagesEl.contains(remembered.endContainer)) {
-    lastSelectionRange = null;
-    return { text: "", range: null };
-  }
-  const rememberedText = remembered.toString();
-  return rememberedText.trim() ? { text: rememberedText, range: remembered } : { text: "", range: null };
-}
-
-/** Put `text` on the clipboard. `navigator.clipboard` first (a click or a keystroke is a user
- *  gesture, so it is allowed); the legacy path covers a webview where it is unavailable and the
- *  one where the write is refused because the document is not focused. */
-async function copyText(text: string, range: Range | null): Promise<boolean> {
-  if (!text.trim()) return false;
-  // `?.` alone would be a lie: with no clipboard API the awaited `undefined` resolves happily and
-  // we would report success without copying anything — and never try the legacy path.
-  if (navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
-      // Permission denied, or a document that is not focused: fall through to the legacy path.
-    }
-  }
-  // `execCommand("copy")` copies the SELECTION, not a string: when the text being copied is a
-  // remembered range the DOM selection no longer holds, select it first — which also shows the
-  // user exactly what went to the clipboard.
-  const sel = window.getSelection?.();
-  if (sel && range && (sel.isCollapsed || sel.toString() !== text)) {
-    sel.removeAllRanges();
-    sel.addRange(range);
-  }
-  try {
-    return document.execCommand("copy");
-  } catch {
-    return false;
-  }
-}
-
-/** A bubble's own text onto the clipboard — the copy key in its action pill.
- *
- *  NOT `copyText()`: that one falls back to `execCommand("copy")`, which copies the SELECTION.
- *  Right for ⌘C, where the selection IS the payload; wrong here, where the payload is a STRING
- *  that need not match the DOM at all (the markdown source, not the rendered text). A refused
- *  async write would there have copied whatever the reader happened to have highlighted, and
- *  reported success — the one failure a copy button must never have.
- *
- *  So the legacy path, when it is needed at all, is given its own payload: a textarea nobody
- *  paints, selected for the length of one `execCommand`.
- *
- *  THREE mutations of this function survive by construction, and they are named here so nobody
- *  hunts them again (`survivors-baseline.json` carries them under `webview`):
- *    - the `?.` on `navigator.clipboard` — removing it only turns "no clipboard API" into a throw
- *      INSIDE the `try` three lines down, i.e. into the same fall-through, so the guard's only job
- *      is to say so out loud;
- *    - the VALUE of `readonly` — it is a boolean attribute: any string sets it, and `""` is the
- *      spelling that says "a flag, not a value";
- *    - emptying the `catch` body — it holds a comment, so there is nothing to delete. */
-async function copyBubbleText(text: string): Promise<boolean> {
-  if (!text.trim()) return false;
-  if (navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
-      // Refused, or a document that is not focused: fall through to the legacy path.
-    }
-  }
-  const holder = document.createElement("textarea");
-  holder.value = text;
-  holder.setAttribute("readonly", "");
-  holder.style.cssText = "position:fixed;top:-1000px;left:-1000px;opacity:0";
-  document.body.appendChild(holder);
-  holder.select();
-  try {
-    return document.execCommand("copy");
-  } catch {
-    return false;
-  } finally {
-    holder.remove();
-  }
-}
-
-/** The context menu's Copy: the selection as it stands, or the one it remembers. */
-async function copySelection(): Promise<boolean> {
-  const { text, range } = copyableSelection();
-  return copyText(text, range);
-}
-
-// Any click outside closes the menu; so does Esc (its own listener, below) and a scroll (the
-// position it was anchored to no longer means anything).
-document.addEventListener("mousedown", (e) => {
-  if (!ctxMenu.classList.contains("hidden") && !ctxMenu.contains(e.target as Node)) hideCtxMenu();
-});
-messagesEl.addEventListener("scroll", () => hideCtxMenu());
+// ── Copy, and the transcript's own context menu ──
+const clipboard = createClipboard(
+  { transcript: messagesEl, menu: document.getElementById("ctx-menu") as HTMLDivElement },
+  { setTip },
+);
 
 // ⌘F / Ctrl+F opens find; Esc closes it. The modifier is the host OS's, like every other one.
 window.addEventListener(
@@ -3502,14 +3292,14 @@ window.addEventListener(
       const el = e.target instanceof Element ? e.target : null;
       // A control carrying its OWN selection (a prompt the user select-all'd) is the control's
       // copy: leave it to the browser, which is the only one that can see that selection.
-      if (!ownsSelection(el?.closest("input, textarea, [contenteditable='true']") ?? null)) {
-        const { text, range } = copyableSelection(!anyOverlayVisible());
+      if (!clipboard.ownsSelection(el?.closest("input, textarea, [contenteditable='true']") ?? null)) {
+        const { text, range } = clipboard.copyable(!anyOverlayVisible());
         if (text) {
           e.preventDefault();
           // Same reason as ⌘F: the chord is ours, not the host's.
           e.stopPropagation();
           e.stopImmediatePropagation?.();
-          void copyText(text, range);
+          void clipboard.copyText(text, range);
           return;
         }
       }
@@ -3522,10 +3312,10 @@ window.addEventListener(
         find.close();
         return;
       }
-      if (!ctxMenu.classList.contains("hidden")) {
+      if (clipboard.isMenuOpen()) {
         e.preventDefault();
         e.stopPropagation();
-        hideCtxMenu();
+        clipboard.hideMenu();
       }
     }
   },

@@ -277,9 +277,15 @@
       ]
     },
     "webview": {
-      "measured": "2026-12-07",
-      "mutants": 420,
+      "measured": "2026-12-21",
+      "mutants": 428,
       "survivors": [
+        {
+          "file": "src/chat/webview/clipboard.ts",
+          "mutator": "ConditionalExpression",
+          "replacement": "true",
+          "count": 1
+        },
         {
           "file": "src/chat/webview/view.ts",
           "mutator": "ArithmeticOperator",
@@ -296,7 +302,7 @@
           "file": "src/chat/webview/view.ts",
           "mutator": "BlockStatement",
           "replacement": "{}",
-          "count": 5
+          "count": 4
         },
         {
           "file": "src/chat/webview/view.ts",
@@ -308,7 +314,7 @@
           "file": "src/chat/webview/view.ts",
           "mutator": "BooleanLiteral",
           "replacement": "false",
-          "count": 2
+          "count": 1
         },
         {
           "file": "src/chat/webview/view.ts",
@@ -338,7 +344,7 @@
           "file": "src/chat/webview/view.ts",
           "mutator": "ConditionalExpression",
           "replacement": "true",
-          "count": 6
+          "count": 5
         },
         {
           "file": "src/chat/webview/view.ts",
@@ -375,12 +381,6 @@
           "mutator": "ObjectLiteral",
           "replacement": "{}",
           "count": 3
-        },
-        {
-          "file": "src/chat/webview/view.ts",
-          "mutator": "StringLiteral",
-          "replacement": "\"Stryker was here!\"",
-          "count": 1
         }
       ]
     },

@@ -106,7 +106,10 @@ const ANCHORS: Record<string, string[]> = {
     'function attachBubbleActions(el: HTMLElement, index: number, text: string, kind: "branch" | "cut"): void {',
     'setTip(b, kind === "branch" ? "message.branch" : "message.cut");',
     'b.innerHTML = icon(kind === "branch" ? "branch" : "scissors", 12);',
-    // …and the copy itself: what may be copied, and the three ways a browser says no
+  ],
+  // the copy itself, moved out of view.ts with the payload rules it shares with ⌘C: what may be
+  // copied, and the three ways a browser says no
+  "src/chat/webview/clipboard.ts": [
     "async function copyBubbleText(text: string): Promise<boolean> {",
     "if (!text.trim()) return false;",
     'holder.style.cssText = "position:fixed;top:-1000px;left:-1000px;opacity:0";',
