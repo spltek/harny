@@ -38,6 +38,7 @@ import { createGuardrails } from "./guardrails";
 import { createAttachments } from "./attachments";
 import { createCompositions, draftKey } from "./composition";
 import { createPolicy, isChatMode } from "./policy";
+import { createSlashMenu } from "./slash-menu";
 import { attachmentIcon, formatBytes } from "./attach-files";
 // The CHROME every bubble shares (escaping, JSON args, tool name/target, fold wiring, spinner):
 // shared with the sub-agent bubbles so the two headers cannot drift apart.
@@ -119,10 +120,6 @@ const messagesEl = document.getElementById("messages") as HTMLDivElement;
 const workingBar = document.getElementById("working-bar") as HTMLDivElement;
 const inputEl = document.getElementById("user-input") as HTMLTextAreaElement;
 const slashMenu = document.getElementById("slash-menu") as HTMLDivElement;
-/** Installed skills (kept for the slash menu; set by renderSkills). */
-let currentSkills: { name: string; description: string }[] = [];
-let slashItems: { cmd: string; description: string }[] = [];
-let slashIndex = 0;
 const ctlToggle = document.getElementById("ctl-toggle") as HTMLDivElement;
 const collapseAllBtn = document.getElementById("collapse-all") as HTMLButtonElement;
 const focusModeBtn = document.getElementById("focus-mode") as HTMLButtonElement;
@@ -1958,7 +1955,7 @@ function insertIntoPrompt(text: string): void {
   const end = inputEl.selectionEnd ?? start;
   inputEl.setRangeText(text, start, end, "end");
   resizeInput();
-  updateSlashMenu();
+  slash.update();
   inputEl.focus();
 }
 
@@ -1968,7 +1965,7 @@ inputEl.addEventListener("paste", (e) => {
 
 attach.installDragAndDrop();
 inputEl.addEventListener("input", resizeInput);
-inputEl.addEventListener("input", updateSlashMenu);
+inputEl.addEventListener("input", () => slash.update());
 // Recompute the height when the input's width changes (panel/window resize),
 // because line wrapping depends on width. Guarded ResizeObserver avoids loops.
 // Both paths are COALESCED to one measure per frame: `resizeInput` reads
@@ -2007,28 +2004,7 @@ document.addEventListener("visibilitychange", () => {
 });
 inputEl.addEventListener("keydown", (e) => {
   // The slash menu captures navigation/selection keys while it is open.
-  if (!slashMenu.classList.contains("hidden")) {
-    if (e.key === "ArrowDown") {
-      e.preventDefault();
-      slashMove(1);
-      return;
-    }
-    if (e.key === "ArrowUp") {
-      e.preventDefault();
-      slashMove(-1);
-      return;
-    }
-    if (e.key === "Enter" || e.key === "Tab") {
-      e.preventDefault();
-      selectSlashItem();
-      return;
-    }
-    if (e.key === "Escape") {
-      e.preventDefault();
-      hideSlashMenu();
-      return;
-    }
-  }
+  if (slash.handleKey(e)) return;
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
     // The OS's own modifier is a momentary override to Steer; otherwise the toggle decides.
@@ -2135,8 +2111,7 @@ window.addEventListener("keydown", (e) => {
   // Ignore stale handlers (a re-imported module in tests leaves its listener on
   // the shared window) and any detached button: only the live view acts.
   // The slash menu owns Esc while it is open (it closes the menu).
-  if (e.key !== "Escape" || !abortBtn.isConnected || abortBtn.disabled || !slashMenu.classList.contains("hidden"))
-    return;
+  if (e.key !== "Escape" || !abortBtn.isConnected || abortBtn.disabled || slash.visible()) return;
   // Do NOT hijack an Escape that is closing a native control (an open <select>,
   // a focused input/button): that is the user dismissing something, not Stop.
   const target = e.target as HTMLElement | null;
@@ -2334,7 +2309,7 @@ function renderControl(config: ConfigState): void {
 /** One chip per installed skill; clicking fills the prompt with `/skill <name> `
  * so the host can activate it deterministically (bypassing the model's choice). */
 function renderSkills(skills: { name: string; description: string }[]): void {
-  currentSkills = skills;
+  slash.setSkills(skills);
   skillsCard.classList.toggle("hidden", skills.length === 0);
   skillsList.innerHTML = "";
   for (const s of skills) {
@@ -2407,82 +2382,13 @@ window.addEventListener("keydown", (e) => {
 });
 
 // ── Slash menu: skill autocomplete (only when the prompt STARTS with "/") ──
-function hideSlashMenu(): void {
-  slashMenu.classList.add("hidden");
-  slashItems = [];
-  slashIndex = 0;
-}
-
-function renderSlashMenu(): void {
-  slashMenu.innerHTML = "";
-  slashItems.forEach((it, i) => {
-    const el = document.createElement("div");
-    el.className = "slash-item" + (i === slashIndex ? " active" : "");
-    el.setAttribute("role", "option");
-    const cmd = document.createElement("div");
-    cmd.className = "slash-cmd";
-    cmd.textContent = it.cmd;
-    el.appendChild(cmd);
-    if (it.description) {
-      const desc = document.createElement("div");
-      desc.className = "slash-desc";
-      desc.textContent = it.description;
-      el.appendChild(desc);
-    }
-    // mousedown (not click) + preventDefault keeps the textarea focused.
-    el.addEventListener("mousedown", (e) => {
-      e.preventDefault();
-      slashIndex = i;
-      selectSlashItem();
-    });
-    slashMenu.appendChild(el);
-  });
-  slashMenu.classList.remove("hidden");
-  const rect = inputEl.getBoundingClientRect();
-  const h = slashMenu.offsetHeight;
-  slashMenu.style.left = rect.left + "px";
-  slashMenu.style.width = Math.max(200, rect.width) + "px";
-  slashMenu.style.top = Math.max(8, rect.top - h - 6) + "px";
-}
-
-/** Show/refresh the menu: only for the FIRST token of a "/"-led prompt. */
-function updateSlashMenu(): void {
-  const value = inputEl.value;
-  if (!value.startsWith("/") || /\s/.test(value)) {
-    hideSlashMenu();
-    return;
-  }
-  const q = value.slice(1).toLowerCase();
-  const all = [
-    { cmd: "/skills", description: "List installed skills" },
-    ...currentSkills.map((s) => ({ cmd: `/skill ${s.name}`, description: s.description })),
-  ];
-  slashItems = all.filter((it) => {
-    const c = it.cmd.slice(1).toLowerCase();
-    return c.startsWith(q) || c.includes(q);
-  });
-  if (slashItems.length === 0) {
-    hideSlashMenu();
-    return;
-  }
-  slashIndex = Math.min(slashIndex, slashItems.length - 1);
-  renderSlashMenu();
-}
-
-function slashMove(delta: number): void {
-  if (slashItems.length === 0) return;
-  slashIndex = (slashIndex + delta + slashItems.length) % slashItems.length;
-  renderSlashMenu();
-}
-
-function selectSlashItem(): void {
-  const it = slashItems[slashIndex];
-  if (!it) return;
-  inputEl.value = it.cmd + " ";
-  hideSlashMenu();
-  resizeInput();
-  inputEl.focus();
-}
+// The menu owns the filtered rows, the highlighted one and the skill list the host last sent; the
+// panel owns the two things it writes the query into and over (see slash-menu.ts).
+const slash = createSlashMenu({
+  menu: slashMenu,
+  input: inputEl,
+  resize: resizeInput,
+});
 
 /**
  * The MCP editor lives in `./mcp-editor` now: the local draft of the server map, the form, the Test
