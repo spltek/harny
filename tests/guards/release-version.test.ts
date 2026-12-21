@@ -15,6 +15,10 @@ import { join } from "node:path";
  * release body — invisible where it is written, obvious where it is read. And `[0.7.0]` then got a
  * compare link against `v0.6.9`, a tag that has never existed: a chain of links nobody clicks until
  * a release, so the shape is checked here rather than trusted.
+ *
+ * And the LOCKFILE: 2.3.3 and 2.3.4 were both cut with `package-lock.json` still saying 2.3.2, because
+ * the bump was done by hand in one file. It is the same number in a third place, and a lockfile that
+ * disagrees with the manifest is what makes `npm ci` print a version nobody shipped.
  */
 const ROOT = process.cwd();
 const changelog = readFileSync(join(ROOT, "CHANGELOG.md"), "utf8");
@@ -68,5 +72,17 @@ describe("the version the release publishes", () => {
       [...REFS].filter((r) => r !== "Unreleased" && !versions.has(r)),
       "a link reference points at a version no section describes: a dead link",
     ).toEqual([]);
+  });
+
+  it("is also the version in the lockfile — both of them", () => {
+    const lock = JSON.parse(readFileSync(join(ROOT, "package-lock.json"), "utf8")) as {
+      version?: string;
+      packages?: Record<string, { version?: string }>;
+    };
+    expect(lock.version, "package-lock.json's own version drifted from package.json").toBe(manifest.version);
+    expect(
+      lock.packages?.[""]?.version,
+      'package-lock.json\'s `packages[""]` (what `npm ci` reads) drifted from package.json',
+    ).toBe(manifest.version);
   });
 });
