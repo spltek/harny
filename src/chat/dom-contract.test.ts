@@ -34,6 +34,7 @@ const MODULES = [
   "providers-controller.ts",
   "db-vacuum.ts",
   "sessions-manager.ts",
+  "session-list.ts",
   "modals.ts",
   "compaction-policy.ts",
   "guardrails.ts",

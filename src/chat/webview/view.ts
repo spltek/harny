@@ -22,7 +22,7 @@ import { createFocus } from "./focus";
 // src/chat/icons.ts): this module only names the icon and its size.
 import { icon, toolIcon } from "../icons";
 import { setFold, toggleMarkup } from "./fold";
-import { folderAction, folderActionLabel } from "./session-folder";
+import { createSessionList } from "./session-list";
 import { createFind } from "./find";
 import { createMcpCard } from "./mcp-card";
 import { createMcpToolsPopover } from "./mcp-tools-popover";
@@ -98,9 +98,6 @@ function setSessionsExpanded(expanded: boolean): void {
   setFold(sessionHead, expanded);
   if (expanded) vscode.postMessage({ type: "refreshSessions" });
 }
-/** Matching ids for the MAIN-list search (null = no filter). Scoped to the
- * sessions already shown (the current workspace folder). */
-let sessionSearchIds: Set<string> | null = null;
 const sessionHead = document.getElementById("session-head") as HTMLDivElement;
 const sessionsGearBtn = document.getElementById("sessions-gear-btn") as HTMLButtonElement;
 const newSessionBtn = document.getElementById("new-session") as HTMLButtonElement;
@@ -710,254 +707,24 @@ function flushStreamingMd(): void {
 }
 
 // ── Sessions list ──
-function renderSessions(sessions: SessionInfo[]): void {
-  // The main list only ever holds the CURRENT folder's sessions, so the search
-  // filter acts on that subset (a match in another folder never shows here).
-  const visible = sessionSearchIds ? sessions.filter((s) => sessionSearchIds!.has(s.id)) : sessions;
-  sessionsEl.innerHTML = "";
-  if (visible.length === 0) {
-    const p = document.createElement("div");
-    p.className = "empty" + (sessionSearchIds ? " no-match" : "");
-    p.textContent = sessionSearchIds
-      ? "No session matches the search."
-      : homeMode
-        ? "No sessions yet. Open a folder to start one."
-        : "No sessions in this folder. Create a new session.";
-    sessionsEl.appendChild(p);
-    return;
-  }
-  const openSet = new Set(openIds);
-  for (const s of visible) {
-    // Home: the row is a WORKSPACE choice, not a session — a different control.
-    if (homeMode) {
-      sessionsEl.appendChild(renderHomeRow(s));
-      continue;
-    }
-    const row = document.createElement("div");
-    row.className = "srow" + (openSet.has(s.id) ? " open" : "") + (workingIds.has(s.id) ? " is-working" : "");
-    row.dataset.id = s.id;
-    // An OPEN session of another folder is listed here on purpose (navigation must not
-    // hide what is open): say where it lives instead of pretending it is local.
-    if (s.foreign) {
-      row.classList.add("foreign");
-      if (s.folder) setTip(row, "sessions.foreignFolder", { folder: s.folder });
-      else setTip(row, "sessions.foreignNoFolder");
-    } else if (s.folderMissing) {
-      // The workspace itself was deleted on disk (or this session's folder was): opening it
-      // is refused by the host, so the click must SAY so instead of doing nothing.
-      setTip(row, "sessions.folderGone");
-    }
-    // Creation + last-modified dates, shown before the name.
-    const meta = document.createElement("span");
-    meta.className = "smeta";
-    meta.textContent = "created " + fmtDate(s.createdAt) + " · updated " + fmtDate(s.updatedAt);
-    // The visible line is SHORT on purpose (it must not wrap): the exact timestamps live in the card.
-    setTip(meta, "sessions.dates", {
-      created: new Date(s.createdAt).toLocaleString(),
-      updated: new Date(s.updatedAt).toLocaleString(),
-    });
-    const name = document.createElement("span");
-    name.className = "name";
-    name.textContent = s.name || "Session";
-    name.addEventListener("click", () => {
-      // A session whose folder is GONE cannot be opened (the host refuses it: its tools
-      // would run in a directory that no longer exists). Asking for `openSession` here
-      // showed an "opening…" veil for something that would never arrive and then nothing
-      // at all; the folder route instead explains and opens the picker, exactly like a
-      // home row.
-      if (s.folderMissing) {
-        vscode.postMessage({ type: "openSessionFolder", id: s.id });
-        return;
-      }
-      // The row of the session ALREADY on screen: choosing it again must not reload anything.
-      // This used to veil the transcript and ask the host to open it again — a spinner over the
-      // log, and a full rebuild of it, for a click that only meant "get out of the way". A row
-      // for a session that is open but NOT showing still has to switch to it.
-      if (s.id !== activeId) {
-        // Same veil as a tab click — opening can take longer still (the messages come
-        // off disk) and the list collapses right after, so the transcript is what
-        // stays on screen: it must say that something is happening.
-        showSwitchVeil(s.name);
-        vscode.postMessage({ type: "openSession", id: s.id });
-      }
-      // Picking a session ENDS the gesture: the list collapses so the transcript
-      // gets the space back. The header is one click away to reopen it, and an
-      // EMPTY session expands it again on its own (the hero points at the list).
-      // Deliberately here and NOT on the row: branch/rename/delete act ON a row
-      // without choosing it, so they must leave the list open.
-      setSessionsExpanded(false);
-    });
-    const actions = document.createElement("span");
-    actions.className = "srow-actions";
-    actions.innerHTML =
-      '<button class="branch" data-tip="sessions.branch" aria-label="Branch this session">' +
-      icon("branch", 13) +
-      "</button>" +
-      '<button class="rename" data-tip="sessions.rename" aria-label="Rename this session">' +
-      icon("pencil", 13) +
-      "</button>" +
-      '<button class="del" data-tip="sessions.delete" aria-label="Delete this session">' +
-      icon("trash", 13, 'stroke-width="2"') +
-      "</button>";
-    const branchBtn = actions.querySelector(".branch") as HTMLButtonElement;
-    (actions.querySelector(".rename") as HTMLButtonElement).addEventListener("click", (e) => {
-      e.stopPropagation();
-      vscode.postMessage({ type: "renameSession", id: s.id });
-    });
-    const del = actions.querySelector(".del") as HTMLButtonElement;
-    const renameBtn = actions.querySelector(".rename") as HTMLButtonElement;
-    // A working session cannot be branched/deleted/renamed: the card says WHY it is inert.
-    if (workingIds.has(s.id)) {
-      del.disabled = true;
-      setTip(del, "sessions.locked.delete");
-      renameBtn.disabled = true;
-      setTip(renameBtn, "sessions.locked.rename");
-      branchBtn.disabled = true;
-      setTip(branchBtn, "sessions.locked.branch");
-    }
-    branchBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      vscode.postMessage({ type: "branchSession", id: s.id });
-    });
-    del.addEventListener("click", (e) => {
-      e.stopPropagation();
-      vscode.postMessage({ type: "deleteSession", id: s.id });
-    });
-    row.appendChild(meta);
-    row.appendChild(name);
-    row.appendChild(actions);
-    if (s.folderMissing) {
-      // Say it IN the row, not only in a tooltip: a row that looks like every other one is
-      // how you end up clicking a session that cannot open. Same wording as the manage form.
-      const gone = document.createElement("span");
-      gone.className = "srow-folder missing";
-      gone.textContent = (s.folder ?? "(folder not set)") + " — missing";
-      row.appendChild(gone);
-    }
-    sessionsEl.appendChild(row);
-  }
-}
-
-/**
- * A row of the HOME list: it does not OPEN a session, it chooses the folder that session
- * lives in — with no root there is nothing to open one in.
- *
- * So the WHOLE row is the control (pointer, focus ring, Enter/Space), the identifying
- * fact is the folder path on its own line, and the trailing label says what the click
- * does.
- *
- * The per-session keys are here for the two that need NO working directory — rename and
- * delete act BY ID on the stored row, so they are exactly what you want when you land in a
- * window with no folder and notice a session you would rather not keep. BRANCH is absent on
- * purpose: a branch is a NEW session and every session belongs to a folder, while home mode
- * is the state "there is no folder" — the store stamps the CURRENT root on `create`, so a
- * copy made here would be born outside every workspace and live nowhere. It keeps its one
- * click away in All sessions, where a folder can be chosen first.
- *
- * The label and the open-vs-pick decision come from `session-folder.ts`, the SAME rule
- * the All-sessions form uses: two surfaces, one answer.
- */
-function renderHomeRow(s: SessionInfo): HTMLDivElement {
-  const action = folderAction(s);
-  const row = document.createElement("div");
-  row.className = "srow home";
-  row.dataset.id = s.id;
-  row.tabIndex = 0;
-  row.setAttribute("role", "button");
-  setTip(
-    row,
-    action === "open" ? "home.rowOpen" : "home.rowNoFolder",
-    action === "open" ? { folder: s.folder ?? "" } : undefined,
-  );
-
-  const meta = document.createElement("span");
-  meta.className = "smeta";
-  meta.textContent = "created " + fmtDate(s.createdAt) + " · updated " + fmtDate(s.updatedAt);
-  // The visible line is SHORT on purpose (it must not wrap): the exact timestamps live in the card.
-  setTip(meta, "sessions.dates", {
-    created: new Date(s.createdAt).toLocaleString(),
-    updated: new Date(s.updatedAt).toLocaleString(),
-  });
-
-  const name = document.createElement("span");
-  name.className = "name";
-  name.textContent = s.name || "Session";
-
-  const label = document.createElement("span");
-  label.className = "srow-open";
-  label.textContent = folderActionLabel(action);
-
-  const folder = document.createElement("span");
-  folder.className = "srow-folder" + (s.folder && s.folderMissing ? " missing" : "");
-  folder.textContent = s.folder ?? "(folder not set)";
-  // The path is DATA (a value, not an explanation): the ROW's card says the folder is gone.
-  folder.title = s.folderMissing ? "" : (s.folder ?? "");
-
-  const choose = () => vscode.postMessage({ type: "openSessionFolder", id: s.id });
-  row.addEventListener("click", choose);
-  row.addEventListener("keydown", (e) => {
-    // ONLY the row's own keys choose the folder. A key pressed on ✎/🗑 belongs to that
-    // button (Enter on a button fires its click, which is already handled and stopped):
-    // letting it bubble would pick a workspace INSTEAD of renaming — a write gesture
-    // disguised as another one.
-    if (e.target !== row) return;
-    if (e.key !== "Enter" && e.key !== " ") return;
-    e.preventDefault();
-    choose();
-  });
-
-  // Rename + delete, the same two keys (and the same wording) as a normal row: one
-  // vocabulary across the two lists, and a working session is untouchable in both.
-  const actions = document.createElement("span");
-  actions.className = "srow-actions";
-  actions.innerHTML =
-    '<button class="rename" data-tip="sessions.rename" aria-label="Rename this session">' +
-    icon("pencil", 13) +
-    "</button>" +
-    '<button class="del" data-tip="sessions.delete" aria-label="Delete this session">' +
-    icon("trash", 13, 'stroke-width="2"') +
-    "</button>";
-  const renameBtn = actions.querySelector(".rename") as HTMLButtonElement;
-  const delBtn = actions.querySelector(".del") as HTMLButtonElement;
-  if (workingIds.has(s.id)) {
-    delBtn.disabled = true;
-    setTip(delBtn, "sessions.locked.delete");
-    renameBtn.disabled = true;
-    setTip(renameBtn, "sessions.locked.rename");
-  }
-  renameBtn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    vscode.postMessage({ type: "renameSession", id: s.id });
-  });
-  delBtn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    vscode.postMessage({ type: "deleteSession", id: s.id });
-  });
-
-  row.appendChild(meta);
-  row.appendChild(name);
-  row.appendChild(label);
-  row.appendChild(actions);
-  row.appendChild(folder);
-  return row;
-}
-
-// Full-text search over the MAIN list (SQLite FTS5), debounced. The same query field exists in the
-// all-sessions window with its own `scope` (see sessions-manager.ts): the reply is routed by it.
-let sessionSearchTimer: number | undefined;
-sessionSearchInput.addEventListener("input", () => {
-  const q = sessionSearchInput.value.trim();
-  window.clearTimeout(sessionSearchTimer);
-  if (!q) {
-    sessionSearchIds = null;
-    renderSessions(currentSessions);
-    return;
-  }
-  sessionSearchTimer = window.setTimeout(
-    () => vscode.postMessage({ type: "searchSessions", query: q, scope: "main" }),
-    180,
-  );
-});
+// The rows, their two shapes (open a session / pick the folder it lives in) and the search that
+// filters them: `session-list.ts` owns the drawing and the ids a reply narrows the list to. The
+// panel keeps the state the rows read (see the deps) and decides WHEN to draw — a switch, a fresh
+// list from the host, an emptied field.
+const sessionList = createSessionList(
+  { list: sessionsEl, search: sessionSearchInput },
+  {
+    post: (message) => vscode.postMessage(message),
+    activeId: () => activeId,
+    openIds: () => openIds,
+    workingIds: () => workingIds,
+    homeMode: () => homeMode,
+    sessions: () => currentSessions,
+    veil: showSwitchVeil,
+    collapse: () => setSessionsExpanded(false),
+  },
+);
+const { render: renderSessions, applySearch: applySessionSearch } = sessionList;
 
 // ── Tabs ──
 function renderTabs(sessions: SessionInfo[]): void {
@@ -4707,13 +4474,12 @@ window.addEventListener("message", (e) => {
       compactionCard.renderPreview(msg as CompactionPreview);
       break;
     case "sessionsSearchResult": {
-      // Full-text matches from the host (SQLite FTS5). Ignore a STALE reply: the
-      // user may have kept typing, so only apply it if it matches the field.
+      // Full-text matches from the host (SQLite FTS5). The `scope` says which field asked: the
+      // MAIN list answers for itself (a STALE reply is dropped there, against the field's text),
+      // the all-sessions window for its own.
       const matches = (msg.matches as { sessionId: string; snippet: string }[] | undefined) ?? [];
       if (msg.scope === "main") {
-        if (String(msg.query ?? "") !== sessionSearchInput.value.trim()) break;
-        sessionSearchIds = new Set(matches.map((m) => m.sessionId));
-        renderSessions(currentSessions);
+        applySessionSearch(String(msg.query ?? ""), matches);
         break;
       }
       sessionsManager.applySearch(String(msg.query ?? ""), matches);
@@ -5205,7 +4971,7 @@ function renderViewState(state: {
   // that replay asks `focus.armed()` — so the value must already be the new session's.
   focus.applyFor(activeId);
   // The HOME state is decided per RENDER: the same list selects sessions with a root and
-  // chooses a WORKSPACE without one (see renderHomeRow).
+  // chooses a WORKSPACE without one (see `renderHomeRow` in session-list.ts).
   workspaceFolderCount = state.config?.workspaceFolderCount ?? workspaceFolderCount;
   workspaceFolder = state.config?.workspaceFolder ?? workspaceFolder;
   // …but a SESSION that is open wins: with no usable folder the workspace is what the user
