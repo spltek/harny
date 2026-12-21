@@ -27,14 +27,6 @@ const ANCHORS: Record<string, string[]> = {
     "if (!currentRawText.trim()) break;",
     "settleThinkingBlock();",
     "const resultEl = ensureResult();",
-    // the SWITCH and the reader's own hand — what decides whether the end is taken at all
-    "function setFollowState(lit: boolean): void {",
-    "followChoice = busy ? on : null;",
-    "function setFollow(on: boolean): void {",
-    "setFollowState(on && busy);",
-    "phaseLockPulse(autoscrollBtn);",
-    "if (!autoScroll || !sessionBusy()) return;",
-    "const max = Math.max(0, height - messagesEl.clientHeight);",
     // the STATIC switch-to-Build banner: one note for two opposite situations (previews waiting
     // vs a step Analyze could not run), and the early return that keeps it off the screen when
     // the switch is already pending
@@ -43,33 +35,14 @@ const ANCHORS: Record<string, string[]> = {
     'el.className = "build-cta build-cta-static";',
     "el.appendChild(text);",
     "messagesEl.appendChild(el);",
-    // the LEDGER: the two numbers that are the only thing allowed to tell a hand from a reflow
-    "let lastOffset = messagesEl.scrollTop;",
-    // …and OUR own restructures re-read it: a node that moves is not a hand either
-    "function syncLedger(): void {",
-    "let back = lastOffset - offset > BOTTOM_EPS;",
-    "back = lastMax - max <= BOTTOM_EPS;",
-    "if (e.deltaY < 0) setFollow(false);",
-    // the rule, in three parts: the switch is the only author, the enforcement obeys it, and a HOLD
-    // is the one thing it must not fight
-    "function gapFromEnd(): number {",
-    // the ONE position rule, and every moment the ratchet MEASURES that asks it: written once so no
-    // caller can have the guard missing (a run-end rebuild did, and dropped a reader at the top of
-    // the chat). The `otherwise` half is per-caller because the three have nothing in common.
-    "function recoverPosition(atEnd: boolean, otherwise?: () => void): void {",
-    "if (atEnd && !handHeld) landOnEnd();",
-    "else otherwise?.();",
-    // …and every moment that ASKS it: the way back from another tab (position read on the way OUT,
-    // before the layout goes away), the run-end rebuild (position read before the wipe), the turn
-    // closing, and the geometry net that answers it off the clock
-    "const wasAtEnd = gapWhenHidden !== null && gapWhenHidden <= BOTTOM_EPS;",
-    "recoverPosition(wasAtEnd, syncLedger);",
-    "const wasAtEnd = gapFromEnd() <= BOTTOM_EPS;",
-    "recoverPosition(wasAtEnd, () => restoreScrollAnchor(anchor));",
-    "settle(back);",
-    "if (handHeld) return;",
-    "function releaseHand(): void {",
-    'window.addEventListener("pointerup", releaseHand, PASSIVE);',
+    // the follow engine moved out (the switch, the ledger, the enforcement: see follow.ts below),
+    // and what stays here is the every-moment half of its position rule: the way back from another
+    // tab (position read on the way OUT, before the layout goes away), the run-end rebuild
+    // (position read before the wipe), and the turn closing
+    "const wasAtEnd = follow.resumeFromHidden();",
+    "follow.recoverPosition(wasAtEnd, follow.syncLedger);",
+    "const wasAtEnd = follow.atEnd();",
+    "follow.recoverPosition(wasAtEnd, () => follow.restoreAnchor(anchor));",
     // the MODE's padlock: the verdict is handed over, never re-derived, and the two faces of one
     // slot are the whole visible answer to "why can I not switch mode". The row is NAMED so the
     // face can be reconciled on every pass; its predicate is the ONE expression that says what
@@ -81,19 +54,13 @@ const ANCHORS: Record<string, string[]> = {
     'modeBtn.classList.toggle("is-locked", locked);',
     // the state is DERIVED, and every message that ends the turn releases the session it was
     // working on: the two sentences that keep the Follow from outliving its own run
-    "function syncFollowToWork(busy: boolean): void {",
-    "if (!busy) followChoice = null;",
-    "if (autoScroll && !wasLit) pinToBottom();",
     "function endTurn(): void {",
     // …and the CLOSE takes the end BEFORE it stops the clock: the pin is the statement the whole
     // half-track repair is, so a range that slides off it must fail here, not ratchet nothing
-    "recoverPosition(autoScroll);",
+    "follow.recoverPosition(follow.following());",
     "function releaseActive(): void {",
     "if (activeId) workingIds.delete(activeId);",
     "else if (msg.active === false) releaseActive();",
-    // the geometry net — what decides whether the end is taken at all
-    "const geometry = new ResizeObserver(() => {",
-    "new MutationObserver(watchTranscript).observe(messagesEl, { childList: true });",
     // the tool-output language hint — what decides whether an output is coloured at all
     "function langHintOf(el: HTMLElement, text: string): string | undefined {",
     'return looksLikeJson(text) ? "json" : undefined;',
@@ -106,6 +73,48 @@ const ANCHORS: Record<string, string[]> = {
     'function attachBubbleActions(el: HTMLElement, index: number, text: string, kind: "branch" | "cut"): void {',
     'setTip(b, kind === "branch" ? "message.branch" : "message.cut");',
     'b.innerHTML = icon(kind === "branch" ? "branch" : "scissors", 12);',
+  ],
+  // FOLLOWING THE LIVE EDGE, lifted out of view.ts whole: the switch and the reader's own hand,
+  // the ledger that is the only thing allowed to tell a hand from a reflow, the enforcement that
+  // obeys it, and the geometry net that answers the position rule off the clock. The MODULE names
+  // what it drives (`box`, `pill`, `deps.busy()`), which is why the anchors spell them that way.
+  "src/chat/webview/follow.ts": [
+    // the SWITCH and the reader's own hand — what decides whether the end is taken at all
+    "function setFollowState(lit: boolean): void {",
+    "followChoice = busy ? on : null;",
+    "function setFollow(on: boolean): void {",
+    "setFollowState(on && busy);",
+    "deps.pulseLock(pill);",
+    "if (!autoScroll || !deps.busy()) return;",
+    "const max = Math.max(0, height - box.clientHeight);",
+    // the LEDGER: the two numbers that are the only thing allowed to tell a hand from a reflow
+    "let lastOffset = box.scrollTop;",
+    // …and OUR own restructures re-read it: a node that moves is not a hand either
+    "function syncLedger(): void {",
+    "let back = lastOffset - offset > BOTTOM_EPS;",
+    "back = lastMax - max <= BOTTOM_EPS;",
+    "if (e.deltaY < 0) setFollow(false);",
+    // the rule, in three parts: the switch is the only author, the enforcement obeys it, and a HOLD
+    // is the one thing it must not fight
+    "function gapFromEnd(): number {",
+    // the ONE position rule the panel's every moment asks (the call sites stayed in view.ts, and
+    // are anchored there): written once so no caller can have the guard missing — a run-end
+    // rebuild did, and dropped a reader at the top of the chat.
+    "function recoverPosition(atEnd: boolean, otherwise?: () => void): void {",
+    "if (atEnd && !handHeld) landOnEnd();",
+    "else otherwise?.();",
+    "settle(back);",
+    "if (handHeld) return;",
+    "function releaseHand(): void {",
+    'window.addEventListener("pointerup", releaseHand, PASSIVE);',
+    // the state is DERIVED, and every message that ends the turn releases the session it was
+    // working on: the two sentences that keep the Follow from outliving its own run
+    "function syncToWork(busy: boolean): void {",
+    "if (!busy) followChoice = null;",
+    "if (autoScroll && !wasLit) pinToBottom();",
+    // the geometry net — what decides whether the end is taken at all
+    "const geometry = new ResizeObserver(() => {",
+    "new MutationObserver(watchTranscript).observe(box, { childList: true });",
   ],
   // the copy itself, moved out of view.ts with the payload rules it shares with ⌘C: what may be
   // copied, and the three ways a browser says no
