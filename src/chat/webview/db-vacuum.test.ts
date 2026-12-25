@@ -63,6 +63,8 @@ describe("the report's own numbers", () => {
   it("formats human bytes", () => {
     expect(fmtBytes(0)).toBe("0 B");
     expect(fmtBytes(1023)).toBe("1023 B");
+    // Exactly one KB is a KB, not 1024 B: the boundary belongs to the unit above.
+    expect(fmtBytes(1024)).toBe("1 KB");
     expect(fmtBytes(2048)).toBe("2 KB");
     expect(fmtBytes(1_048_576)).toBe("1.0 MB");
     expect(fmtBytes(1_073_741_824)).toBe("1.0 GB");
@@ -88,6 +90,44 @@ describe("the report's own numbers", () => {
     expect(withDisk).toContain("on disk");
     expect(withDisk).toContain("64 KB in the WAL");
   });
+
+  it("prints the whole report verbatim, warn mark and on-disk line included", () => {
+    const base: VacuumStats = {
+      pageCount: 4,
+      freePages: 2,
+      pageSize: 1024,
+      bytesFree: 2048,
+      bytesTotal: 4096,
+      ratio: 0.5,
+    };
+    const head =
+      '<div><b class="warn">2 KB</b> reclaimable of <b>4 KB</b> (50%)</div>' + "<div>2 free pages of 4 total</div>";
+    expect(vacuumStatsHtml(base)).toBe(head);
+    // The file on disk is a SUM of the database and its WAL, never a difference.
+    expect(vacuumStatsHtml({ ...base, bytesOnDisk: 3072, walBytes: 1024 })).toBe(
+      head + "<div>4 KB on disk (1 KB in the WAL)</div>",
+    );
+    // No WAL to mention: no empty parenthesis either.
+    expect(vacuumStatsHtml({ ...base, bytesOnDisk: 3072 })).toBe(head + "<div>3 KB on disk</div>");
+    // 0 is not a size the host knows: the logical numbers stand alone.
+    expect(vacuumStatsHtml({ ...base, bytesOnDisk: 0 })).toBe(head);
+    // Neither is a stringified size: `"2048" > 0` is true, and trusting it would print a file
+    // size the host never sent.
+    expect(vacuumStatsHtml({ ...base, bytesOnDisk: "2048" as unknown as number })).toBe(head);
+  });
+
+  it("drops the warning mark when there is nothing to reclaim", () => {
+    const html = vacuumStatsHtml({
+      pageCount: 4,
+      freePages: 0,
+      pageSize: 1024,
+      bytesFree: 0,
+      bytesTotal: 4096,
+      ratio: 0,
+    });
+    expect(html).toContain("<b>0 B</b> reclaimable of <b>4 KB</b> (0%)</div>");
+    expect(html).not.toContain("warn");
+  });
 });
 
 describe("the VACUUM modal", () => {
@@ -99,6 +139,38 @@ describe("the VACUUM modal", () => {
     expect(el("db-vacuum-info").textContent).toContain("20%");
     expect(el("db-vacuum-info").textContent).toContain("10 MB");
     expect(el<HTMLButtonElement>("db-vacuum-run").disabled).toBe(false);
+  });
+
+  it("opens with the button saying what it does, focused, ready for Enter", () => {
+    ui.open({ modalId: 7, stats: STATS });
+    const run = el<HTMLButtonElement>("db-vacuum-run");
+    expect(run.textContent).toBe("VACUUM & optimize indexes");
+    expect(document.activeElement).toBe(run);
+  });
+
+  it("prints the suggestion it was GIVEN, and takes 0 MB as a knob, not as a missing one", () => {
+    ui.open({ modalId: 7, stats: STATS, threshold: 30, minFreeMB: 0 });
+    const info = el("db-vacuum-info").textContent ?? "";
+    expect(info).toContain("30%");
+    expect(info).toContain("0 MB");
+  });
+
+  it("answers for modal 0 — a falsy id is still an id — and answers only once", () => {
+    ui.open({ modalId: 0, stats: STATS });
+    el<HTMLButtonElement>("db-vacuum-close").click();
+    el<HTMLButtonElement>("db-vacuum-close").click();
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledWith({ type: "modalResponse", id: 0, value: true });
+  });
+
+  it("says nothing on close when no modal was ever opened", () => {
+    ui.close();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it("survives a modal that has no backdrop to click", () => {
+    document.body.innerHTML = html.replace('<div class="dv-backdrop"></div>', "");
+    expect(() => createDbVacuum({ post })).not.toThrow();
   });
 
   it("shows the footprint BEFORE any click, not only in the report", () => {
@@ -140,6 +212,7 @@ describe("what the click reports", () => {
     el<HTMLButtonElement>("db-vacuum-run").click();
     expect(post).toHaveBeenCalledWith({ type: "runVacuum" });
     expect(el<HTMLButtonElement>("db-vacuum-run").disabled).toBe(true);
+    expect(el("db-vacuum-run").textContent).toBe("Compacting & optimizing…");
     expect(el("db-vacuum-msg").textContent).toContain("Compacting");
   });
 
@@ -169,7 +242,7 @@ describe("what the click reports", () => {
       after: { ...STATS, freePages: 10, ratio: 0.1 },
       durationMs: 900,
     });
-    expect(el("db-vacuum-msg").textContent).not.toContain("plateau");
+    expect(el("db-vacuum-msg").textContent).toBe("Vacuumed & optimized in 0.9s.");
     const run = el<HTMLButtonElement>("db-vacuum-run");
     expect(run.disabled).toBe(false);
     expect(run.textContent).toBe("VACUUM & optimize again");
@@ -201,6 +274,8 @@ describe("what the click reports", () => {
     const msg = el("db-vacuum-msg").textContent ?? "";
     expect(msg).toContain("Nothing to reclaim");
     expect(msg).toContain("0 free of 100 pages");
+    // Nothing was written and there is nothing left: the run that emptied the list WAS the last.
+    expect(el<HTMLButtonElement>("db-vacuum-run").disabled).toBe(true);
   });
 
   it("(busy checkpoint) says the compaction is QUEUED and warns against repeating it", () => {
@@ -230,6 +305,23 @@ describe("what the click reports", () => {
       durationMs: 3,
     });
     expect(el("db-vacuum-msg").textContent).not.toContain("QUEUED");
+    // No debt behind it means no queue — and the empty free list IS the plateau.
+    expect(el<HTMLButtonElement>("db-vacuum-run").disabled).toBe(true);
+  });
+
+  it("(busy checkpoint, no free page left) is QUEUED, not the plateau: the button stays live", () => {
+    ui.open({ modalId: 7, stats: STATS });
+    const empty = { ...STATS, freePages: 0, bytesFree: 0, ratio: 0 };
+    ui.showResult({
+      vacuumed: false,
+      walCheckpointBusy: true,
+      pendingMaintenance: "compact",
+      before: empty,
+      after: empty,
+      durationMs: 3,
+    });
+    expect(el("db-vacuum-msg").textContent).toContain("QUEUED");
+    expect(el<HTMLButtonElement>("db-vacuum-run").disabled).toBe(false);
   });
 
   it("(vacuumed, copy owed) says the pages are rebuilt and the file is copied when free", () => {
@@ -244,8 +336,39 @@ describe("what the click reports", () => {
     });
     const msg = el("db-vacuum-msg").textContent ?? "";
     expect(msg).toContain("COPIED into the file");
+    expect(msg).toContain("already rebuilt");
     expect(msg).toContain("no second VACUUM");
+    expect(msg).toContain("repeating it is what used to grow the file");
     // A copy is owed, so this is NOT the plateau and the button must stay live.
+    expect(el<HTMLButtonElement>("db-vacuum-run").disabled).toBe(false);
+  });
+
+  it("(vacuumed, busy, no pending field) still owes the copy: the busy flag is enough", () => {
+    ui.open({ modalId: 7, stats: STATS });
+    ui.showResult({
+      vacuumed: true,
+      walCheckpointBusy: true,
+      before: STATS,
+      after: { ...STATS, freePages: 0, bytesFree: 0, ratio: 0 },
+      durationMs: 1000,
+    });
+    const msg = el("db-vacuum-msg").textContent ?? "";
+    expect(msg).toContain("Vacuumed & optimized in 1.0s.");
+    expect(msg).toContain("COPIED into the file");
+    expect(msg).not.toContain("plateau");
+    expect(el<HTMLButtonElement>("db-vacuum-run").disabled).toBe(false);
+  });
+
+  it("(vacuumed into an empty database) is not the plateau: there are no pages to compare", () => {
+    ui.open({ modalId: 7, stats: STATS });
+    ui.showResult({
+      vacuumed: true,
+      before: STATS,
+      after: { ...STATS, pageCount: 0, freePages: 0, bytesFree: 0, ratio: 0 },
+      durationMs: 100,
+    });
+    const msg = el("db-vacuum-msg").textContent ?? "";
+    expect(msg).toBe("Vacuumed & optimized in 0.1s.");
     expect(el<HTMLButtonElement>("db-vacuum-run").disabled).toBe(false);
   });
 
@@ -255,6 +378,14 @@ describe("what the click reports", () => {
     const msg = el("db-vacuum-msg").textContent ?? "";
     expect(msg).toContain("Compaction FAILED: SQLITE_BUSY");
     expect(msg).toContain("left as it was");
+    expect(el<HTMLButtonElement>("db-vacuum-run").disabled).toBe(false);
+  });
+
+  it("(error) never claims the plateau, whatever the numbers say", () => {
+    ui.open({ modalId: 7, stats: STATS });
+    const empty = { ...STATS, freePages: 0, bytesFree: 0, ratio: 0 };
+    ui.showResult({ vacuumed: false, before: empty, after: empty, durationMs: 2, error: "SQLITE_BUSY" });
+    expect(el("db-vacuum-msg").textContent).toContain("Compaction FAILED");
     expect(el<HTMLButtonElement>("db-vacuum-run").disabled).toBe(false);
   });
 
@@ -281,6 +412,30 @@ describe("the All-sessions footer", () => {
     ui.renderManage(STATS, 0, -1);
     expect(el<HTMLInputElement>("sm-vacuum-threshold").value).toBe("20");
     expect(el<HTMLInputElement>("sm-vacuum-min").value).toBe("10");
+  });
+
+  it("takes 0 MB as a setting, not as a missing one", () => {
+    ui.renderManage(STATS, 20, 10);
+    ui.renderManage(STATS, 20, 0);
+    expect(el<HTMLInputElement>("sm-vacuum-min").value).toBe("0");
+    expect(el<HTMLInputElement>("sm-vacuum-min-val").value).toBe("0");
+  });
+
+  it("rounds a typed fraction to a whole number and shows the number that was sent", () => {
+    ui.renderManage(STATS, 20, 10);
+    const thresholdBox = el<HTMLInputElement>("sm-vacuum-threshold-val");
+    thresholdBox.value = "3.6";
+    thresholdBox.dispatchEvent(new Event("blur"));
+    expect(post).toHaveBeenCalledWith({ type: "setVacuumThreshold", percent: 4 });
+    expect(el<HTMLInputElement>("sm-vacuum-threshold").value).toBe("4");
+    expect(thresholdBox.value).toBe("4");
+
+    const minBox = el<HTMLInputElement>("sm-vacuum-min-val");
+    minBox.value = "2.4";
+    minBox.dispatchEvent(new Event("blur"));
+    expect(post).toHaveBeenCalledWith({ type: "setVacuumMinFreeMB", mb: 2 });
+    expect(el<HTMLInputElement>("sm-vacuum-min").value).toBe("2");
+    expect(minBox.value).toBe("2");
   });
 
   it("the sliders post on release, and apply on input without posting", () => {

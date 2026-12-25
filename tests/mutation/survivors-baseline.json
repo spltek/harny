@@ -1053,6 +1053,24 @@
           "count": 2
         }
       ]
+    },
+    "db-vacuum": {
+      "measured": "2026-12-25",
+      "mutants": 247,
+      "survivors": [
+        {
+          "file": "src/chat/webview/db-vacuum.ts",
+          "mutator": "ConditionalExpression",
+          "replacement": "false",
+          "count": 2
+        },
+        {
+          "file": "src/chat/webview/db-vacuum.ts",
+          "mutator": "StringLiteral",
+          "replacement": "\"\"",
+          "count": 3
+        }
+      ]
     }
   }
 }
