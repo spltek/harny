@@ -100,13 +100,28 @@ Order (one commit each):
 
 - [x] `live-turn.ts` — 13 `let` inside the factory, methods only (`begin`, `settle`, `abort`,
       `terminal`, `snapshot`, `text`), deps ≤ 8, Stryker config in the same commit
-- [ ] `session-clock.ts` — 9 `let`; consumers (`switch`, `session-list`, `tabs`) receive the object,
-      not thunks
+- [x] `session-clock.ts` — 9 `let` (`activeId`, `openIds`, `currentSessions`,
+      `workspaceFolderCount`, `workspaceFolder`, `homeMode`, `workingIds`, `lastConfigSeq`,
+      `lastSwitchSeq`) inside `createSessionClock(init)`, reads and adopters on the SAME object;
+      `session-list` and `tabs` take the clock instead of thunks, and `view.ts` asks it directly.
+      Stryker 82/82 (100%), config in the same commit
 - [ ] `page-gestures.ts` — owns help + veil; order constraint: `createPageGestures` **before**
       `createOverlayEscape`
 - [ ] `transcript-render.ts` — declared facade (no state), deps ≤ 8
 - [ ] rewire the 7 `view.ts` ranges in `tests/mutation/webview.conf.json`
       (955-985, 1007-1025, 1250-1271, 1728-1751, 1887-1917, 2214-2251, 2373-2387) to the new owner files
+
+Every slice that touches `view.ts` MOVES the line ranges of the configs that anchor into it
+(`webview`, `attach-gesture`): re-derive them from the pre-slice commit (first/last non-blank line
+of the covered text, ±8 lines of slack — `git show HEAD~1:src/chat/webview/view.ts`) instead of
+trusting the old numbers. The guard in `ratchet-anchors.test.ts` fails on the slide, which is the
+point. A range re-aligned onto the code it was AUTHORED for can then report holes the previous
+measurement never saw (that measurement had slid onto other code): the lines are real uncovered
+code, so either cover them or record them with `mutation-gate <name> --update` and say so in the
+commit. After `session-clock.ts`, `attach-gesture` reported 5 such holes in the refused-action
+block of `view.ts` (`turn.takeOptimistic()`, `if (taken)`), recorded, no test harness for `view.ts`
+yet (see the optional cherry-pick of `7c3aa06` above).
+
 - [ ] close the root: `view.ts` ≤ 800 lines, ≤ 5 `let`s left, no `state: { get, set }`
 
 ## Phase 5 — tranche C: `chat-view.ts` (3.429 lines)
