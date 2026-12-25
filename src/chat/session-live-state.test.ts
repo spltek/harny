@@ -1,5 +1,10 @@
 import { describe, it, expect } from "vitest";
-import { SessionLiveState, MAX_LIVE_TOOL_CALLS, MAX_LIVE_SUBAGENT_EVENTS } from "./session-live-state";
+import {
+  SessionLiveState,
+  MAX_LIVE_TOOL_CALLS,
+  MAX_LIVE_SUBAGENT_EVENTS,
+  MAX_LIVE_TOOL_OUTPUT,
+} from "./session-live-state";
 
 /**
  * The per-session recorder: the memory that makes an in-flight turn replayable
@@ -169,5 +174,118 @@ describe("SessionLiveState", () => {
     const p = s.projection(new Set(["d1"]))!;
     expect(p.toolCalls.map((t) => t.id)).toEqual(["d2"]);
     expect(Object.keys(p.subAgents)).toEqual(["d2"]);
+  });
+
+  it("flags text written after a tool call for BOTH answer and thinking", () => {
+    for (const ev of [
+      { type: "text_delta" as const, content: "answer" },
+      { type: "thinking_delta" as const, content: "reason" },
+    ]) {
+      const s = new SessionLiveState();
+      s.apply({ type: "tool_call", toolCall: { id: "c1", name: "Read", arguments: {} } });
+      s.apply(ev);
+      expect(s.projection()!.textAfterTools).toBe(true);
+    }
+  });
+
+  it("marks DONE only the tool call its result names", () => {
+    const s = new SessionLiveState();
+    s.apply({ type: "tool_call", toolCall: { id: "c1", name: "Read", arguments: {} } });
+    s.apply({ type: "tool_call", toolCall: { id: "c2", name: "Read", arguments: {} } });
+    s.apply({ type: "tool_result", toolResult: { toolCallId: "c2", output: "second", isError: false } });
+
+    const [first, second] = s.projection()!.toolCalls;
+    expect(first).toMatchObject({ id: "c1", done: false, isError: false });
+    expect(first.output).toBeUndefined();
+    expect(second).toMatchObject({ id: "c2", done: true, isError: false, output: "second" });
+  });
+
+  it("ignores a tool_result for a call it does not hold", () => {
+    const s = new SessionLiveState();
+    s.apply({ type: "tool_call", toolCall: { id: "c1", name: "Read", arguments: {} } });
+    expect(() =>
+      s.apply({ type: "tool_result", toolResult: { toolCallId: "ghost", output: "whatever", isError: true } }),
+    ).not.toThrow();
+    expect(s.projection()!.toolCalls[0]).toMatchObject({ id: "c1", done: false, isError: false });
+  });
+
+  it("drops the live text on a nudge / intervention / steer but keeps the pending calls", () => {
+    const interruptions = [
+      { type: "loop_intervention" as const, loopType: "reasoning", level: 1, message: "loop" },
+      { type: "harness_nudge" as const, content: "try again" },
+      { type: "steer_applied" as const, ids: ["m1"], content: "merged steer" },
+    ];
+    for (const ev of interruptions) {
+      const s = new SessionLiveState();
+      s.apply({ type: "tool_call", toolCall: { id: "c1", name: "Read", arguments: {} } });
+      s.apply({ type: "text_delta", content: "draft" });
+      s.apply({ type: "thinking_delta", content: "draft thinking" });
+      s.apply(ev);
+      const p = s.projection()!;
+      expect(p.answer).toBe("");
+      expect(p.thinking).toBe("");
+      expect(p.toolCalls).toHaveLength(1);
+    }
+  });
+
+  it("reset() wipes the text POSITION too, so the next turn starts above nothing", () => {
+    const s = new SessionLiveState();
+    s.apply({ type: "tool_call", toolCall: { id: "c1", name: "Read", arguments: {} } });
+    s.apply({ type: "text_delta", content: "after" });
+    expect(s.projection()!.textAfterTools).toBe(true);
+
+    s.reset();
+    s.apply({ type: "text_delta", content: "fresh preamble" });
+    expect(s.projection()!.textAfterTools).toBe(false);
+  });
+
+  it("records the abort request on the call the user stopped, not on the batch", () => {
+    const s = new SessionLiveState();
+    s.apply({ type: "tool_call", toolCall: { id: "d1", name: "Delegate", arguments: {} } });
+    s.apply({ type: "tool_call", toolCall: { id: "d2", name: "Delegate", arguments: {} } });
+    s.markAbortRequested("d2");
+
+    const [first, second] = s.projection()!.toolCalls;
+    expect(first.abortRequested).toBeUndefined();
+    expect(second.abortRequested).toBe(true);
+  });
+
+  it("an event from an id never announced as started still shows as RUNNING", () => {
+    const s = new SessionLiveState();
+    s.apply({ type: "subagent_event", toolCallId: "d9", event: { type: "text_delta", content: "hi" } });
+    expect(s.projection()!.subAgents.d9).toMatchObject({ status: "running" });
+  });
+
+  it("marks a sub-agent FAILED when its Delegate errors without an abort", () => {
+    const s = new SessionLiveState();
+    s.apply({ type: "tool_call", toolCall: { id: "d1", name: "Delegate", arguments: {} } });
+    s.apply({ type: "subagent_start", toolCallId: "d1" });
+    s.apply({ type: "tool_result", toolResult: { toolCallId: "d1", output: "boom", isError: true } });
+    expect(s.projection()!.subAgents.d1.status).toBe("failed");
+  });
+
+  it("replays a sub-agent even when it holds no tool call", () => {
+    const s = new SessionLiveState();
+    s.apply({ type: "subagent_event", toolCallId: "d9", event: { type: "thinking_delta", content: "hm" } });
+    expect(s.projection()).toBeDefined();
+    expect(Object.keys(s.projection()!.subAgents)).toEqual(["d9"]);
+  });
+
+  it("keeps an output of EXACTLY the cap and truncates one char past it", () => {
+    const exact = new SessionLiveState();
+    exact.apply({ type: "tool_call", toolCall: { id: "c1", name: "Read", arguments: {} } });
+    exact.apply({
+      type: "tool_result",
+      toolResult: { toolCallId: "c1", output: "x".repeat(MAX_LIVE_TOOL_OUTPUT), isError: false },
+    });
+    expect(exact.projection()!.toolCalls[0].output).toBe("x".repeat(MAX_LIVE_TOOL_OUTPUT));
+
+    const over = new SessionLiveState();
+    over.apply({ type: "tool_call", toolCall: { id: "c2", name: "Read", arguments: {} } });
+    over.apply({
+      type: "tool_result",
+      toolResult: { toolCallId: "c2", output: "x".repeat(MAX_LIVE_TOOL_OUTPUT + 1), isError: false },
+    });
+    expect(over.projection()!.toolCalls[0].output).toBe("x".repeat(MAX_LIVE_TOOL_OUTPUT) + "\n… (truncated)");
   });
 });

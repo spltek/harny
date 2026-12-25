@@ -46,8 +46,6 @@ export interface SessionLiveProjection {
   subAgents: Record<string, LiveSubAgent>;
 }
 
-/** One line saying what a session is doing RIGHT NOW. */
-
 /** Hard caps: with many sessions open the live state must stay bounded. */
 export const MAX_LIVE_TOOL_CALLS = 40;
 export const MAX_LIVE_SUBAGENT_EVENTS = 200;
@@ -113,8 +111,7 @@ export class SessionLiveState {
         this.subAgent(event.toolCallId).status = "running";
         break;
       case "subagent_event":
-        this.subAgent(event.toolCallId).events.push(event.event);
-        this.trimEvents(event.toolCallId);
+        this.pushSubAgentEvent(event.toolCallId, event.event);
         break;
       case "tool_result": {
         // The segment's text is now in the history (the turn is committed as a
@@ -151,9 +148,9 @@ export class SessionLiveState {
         // The run is over: the history is authoritative from here on.
         this.reset();
         break;
-      default:
-        // usage / turn_meta / preview_ready / raw_chunk carry no live turn state.
-        break;
+      // No `default`: usage / turn_meta / preview_ready / raw_chunk carry no live turn
+      // state, and every variant of the union is handled above — the switch is exhaustive,
+      // so a NEW event type stops compiling here until somebody places it.
     }
   }
 
@@ -207,10 +204,9 @@ export class SessionLiveState {
   private pushToolCall(tc: LiveToolCall): void {
     if (this.toolCalls.some((t) => t.id === tc.id)) return; // never duplicate a call
     this.toolCalls.push(tc);
-    // Keep the NEWEST: those are the ones still visible under the working bar.
-    if (this.toolCalls.length > MAX_LIVE_TOOL_CALLS) {
-      this.toolCalls.splice(0, this.toolCalls.length - MAX_LIVE_TOOL_CALLS);
-    }
+    // Keep the NEWEST: those are the ones still visible under the working bar. One call
+    // arrives at a time, so one shift is the whole cap.
+    if (this.toolCalls.length > MAX_LIVE_TOOL_CALLS) this.toolCalls.shift();
   }
 
   private subAgent(id: string): LiveSubAgent {
@@ -222,14 +218,14 @@ export class SessionLiveState {
     return sa;
   }
 
-  private trimEvents(id: string): void {
-    const sa = this.subAgents.get(id);
-    if (!sa || sa.events.length <= MAX_LIVE_SUBAGENT_EVENTS) return;
-    sa.events.splice(0, sa.events.length - MAX_LIVE_SUBAGENT_EVENTS);
+  private pushSubAgentEvent(id: string, event: SubAgentEvent): void {
+    const sa = this.subAgent(id);
+    sa.events.push(event);
+    // One event at a time, so one shift is the whole cap.
+    if (sa.events.length > MAX_LIVE_SUBAGENT_EVENTS) sa.events.shift();
   }
 }
 
 function cap(text: string, max: number): string {
-  const s = String(text ?? "");
-  return s.length <= max ? s : s.slice(0, max) + "\n… (truncated)";
+  return text.length <= max ? text : text.slice(0, max) + "\n… (truncated)";
 }
