@@ -48,8 +48,11 @@ test split cherry-picks cleanly.
 
 ## Phase 2 — make the contract executable (30 min)
 
-- [ ] optional guard `tests/guards/slice-contract.test.ts`: fails when a `*Deps` has >8 fields, or
-      when `state: {` carries both a getter and a setter; allowlist of today's files to start at 0
+- [x] guard `tests/guards/slice-contract.test.ts` + `tests/guards/slice-contract-baseline.json`:
+      fails when a `*Deps` has > 8 fields, or when a `*Deps` carries an accessor bag
+      (`state: { get, set }`). 12 interfaces carry the debt today and the allowlist only SHRINKS —
+      a new offender, a grown entry, or a fixed entry left behind all fail; the bag list is empty
+      and stays empty
 - [ ] confirm `npm run mutate:webview` and `npm run mutate:chat-panel` are green at baseline
 
 ## Phase 3 — tranche A: mutation first, no code movement

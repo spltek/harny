@@ -1,0 +1,34 @@
+{
+  "measured": "2026-02-14, at 1da1491 (end of Phase 3)",
+  "deps": [
+    {
+      "file": "src/chat/message-handlers/configuration-messages.ts",
+      "interface": "ConfigurationMessageDeps",
+      "fields": 13
+    },
+    {
+      "file": "src/chat/message-handlers/panel-lifecycle-messages.ts",
+      "interface": "PanelLifecycleMessageDeps",
+      "fields": 9
+    },
+    {
+      "file": "src/chat/message-handlers/session-navigation-messages.ts",
+      "interface": "SessionNavigationMessageDeps",
+      "fields": 15
+    },
+    {
+      "file": "src/chat/message-handlers/session-settings-messages.ts",
+      "interface": "SessionSettingsMessageDeps",
+      "fields": 23
+    },
+    { "file": "src/chat/webview/composition.ts", "interface": "CompositionsDeps", "fields": 10 },
+    { "file": "src/chat/webview/focus.ts", "interface": "FocusDeps", "fields": 9 },
+    { "file": "src/chat/webview/mcp-editor.ts", "interface": "McpEditorDeps", "fields": 18 },
+    { "file": "src/chat/webview/run-chrome.ts", "interface": "RunChromeDeps", "fields": 10 },
+    { "file": "src/core/agent/agent.ts", "interface": "AgentDeps", "fields": 26 },
+    { "file": "src/core/agent/llm-turn.ts", "interface": "StreamingLlmTurnDeps", "fields": 16 },
+    { "file": "src/core/agent/subagent.ts", "interface": "SubAgentRunnerDeps", "fields": 17 },
+    { "file": "src/core/agent/tool-phase.ts", "interface": "ToolPhaseDeps", "fields": 10 }
+  ],
+  "accessorBags": []
+}
