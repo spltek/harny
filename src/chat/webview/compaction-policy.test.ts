@@ -59,6 +59,48 @@ const previews = async (): Promise<unknown> => {
   return sent().filter((m) => (m as { type: string }).type === "previewCompaction");
 };
 
+describe("the card window", () => {
+  it("reopening drops the previous plan: the host's answer has to be asked for again", () => {
+    policy.applyPolicy(STORED);
+    el<HTMLButtonElement>("compact-settings-btn").click();
+    policy.renderPreview({ thresholdPercent: 60, minTargetPercent: 12, aboveThreshold: true, fillPercent: 40 });
+    expect(preview().textContent).not.toBe("");
+    policy.close();
+    el<HTMLButtonElement>("compact-settings-btn").click();
+    expect(preview().textContent).toBe("");
+  });
+
+  it("opens with the cursor already in the trigger box", () => {
+    policy.applyPolicy(STORED);
+    el<HTMLButtonElement>("compact-settings-btn").click();
+    expect(document.activeElement).toBe(el("compact-threshold-input"));
+  });
+
+  it("a shell with no backdrop still builds, and Cancel still closes it", () => {
+    document.body.innerHTML = html.replace('<div class="cs-backdrop"></div>', "");
+    const bare = createCompactionPolicy({ post, setLabel });
+    bare.applyPolicy(STORED);
+    el<HTMLButtonElement>("compact-settings-btn").click();
+    expect(bare.isOpen()).toBe(true);
+    el<HTMLButtonElement>("compact-settings-cancel").click();
+    expect(bare.isOpen()).toBe(false);
+  });
+
+  it("dragging the landing, and going back to Default, both ask the host for a fresh plan", async () => {
+    policy.applyPolicy(STORED);
+    el<HTMLButtonElement>("compact-settings-btn").click();
+    await previews();
+    post.mockClear();
+    targetSlider().value = "30";
+    targetSlider().dispatchEvent(new Event("input"));
+    expect(await previews()).toEqual([{ type: "previewCompaction", thresholdPercent: 60, targetPercent: 30 }]);
+    post.mockClear();
+    el<HTMLButtonElement>("compact-target-auto").click();
+    expect(targetSlider().value).toBe("8");
+    expect(await previews()).toEqual([{ type: "previewCompaction", thresholdPercent: 60, targetPercent: 8 }]);
+  });
+});
+
 beforeEach(() => {
   document.body.innerHTML = html;
   post = vi.fn<(message: unknown) => void>();
@@ -75,6 +117,24 @@ describe("the stored policy", () => {
     expect(targetSlider().value).toBe("8");
     expect(targetBox().value).toBe("8");
     expect(note().textContent).toBe("");
+  });
+
+  it("opens on the module's own defaults before the host has said anything", () => {
+    el<HTMLButtonElement>("compact-settings-btn").click();
+    expect(thresholdSlider().value).toBe("80");
+    expect(targetSlider().value).toBe("10");
+    expect(el<HTMLButtonElement>("compact-target-auto").classList.contains("is-on")).toBe(true);
+    expect(keepSwitch().checked).toBe(false);
+  });
+
+  it("a policy push draws the DRAFTS, and the card re-reads the policy when it opens", () => {
+    policy.applyPolicy(STORED); // stored 60 / 8, Default
+    // The closed form keeps showing the module's own drafts; only `open` copies the policy in.
+    expect(el<HTMLInputElement>("compact-threshold-value").value).toBe("80");
+    expect(targetBox().value).toBe("10");
+    el<HTMLButtonElement>("compact-settings-btn").click();
+    expect(el<HTMLInputElement>("compact-threshold-value").value).toBe("60");
+    expect(targetBox().value).toBe("8");
   });
 
   it("an explicit landing is shown as itself, not derived from the trigger", () => {
@@ -152,9 +212,51 @@ describe("the drafts", () => {
     thresholdSlider().dispatchEvent(new Event("input"));
     // The landing slider never drags the draft on an explicit value, and here it is Default.
     expect(targetBox().value).toBe("9");
+    expect(targetSlider().value).toBe("9");
     el<HTMLButtonElement>("compact-settings-save").click();
     // Still Default: the host derives the eighth from the trigger it was just given.
     expect(sent()).toEqual([{ type: "setCompactionThreshold", value: 75 }]);
+  });
+
+  it("a TYPED trigger drags the Default landing too, and asks the host for a fresh plan", async () => {
+    policy.applyPolicy(STORED);
+    el<HTMLButtonElement>("compact-settings-btn").click();
+    await previews();
+    post.mockClear();
+    const box = el<HTMLInputElement>("compact-threshold-value");
+    box.value = "72";
+    box.dispatchEvent(new Event("blur"));
+    expect(thresholdSlider().value).toBe("72");
+    expect(targetSlider().value).toBe("9");
+    expect(targetBox().value).toBe("9");
+    expect(await previews()).toEqual([{ type: "previewCompaction", thresholdPercent: 72, targetPercent: 9 }]);
+  });
+
+  it("a TYPED landing moves its own slider, and asks the host for a fresh plan", async () => {
+    policy.applyPolicy(STORED);
+    el<HTMLButtonElement>("compact-settings-btn").click();
+    await previews();
+    post.mockClear();
+    targetBox().value = "33";
+    targetBox().dispatchEvent(new Event("blur"));
+    expect(targetSlider().value).toBe("33");
+    expect(await previews()).toEqual([{ type: "previewCompaction", thresholdPercent: 60, targetPercent: 33 }]);
+  });
+
+  it("an explicit landing dragged onto the value it already has is not a change", () => {
+    policy.applyPolicy({ ...STORED, target: 20, targetAuto: false });
+    el<HTMLButtonElement>("compact-settings-btn").click();
+    targetSlider().value = "20";
+    targetSlider().dispatchEvent(new Event("input"));
+    el<HTMLButtonElement>("compact-settings-save").click();
+    expect(sent()).toEqual([]);
+  });
+
+  it("the card opens on the RULE, not on a stale landing the host sent with Auto on", () => {
+    policy.applyPolicy({ threshold: 80, target: 5, targetAuto: true, keepTranscript: false });
+    el<HTMLButtonElement>("compact-settings-btn").click();
+    expect(targetSlider().value).toBe("10");
+    expect(targetBox().value).toBe("10");
   });
 
   it("an explicit landing is posted as itself, and Default puts the row back on Auto", () => {
@@ -254,6 +356,54 @@ describe("the knobs", () => {
     expect(setLabel).toHaveBeenLastCalledWith("Auto 60% ctx · keep 0%");
   });
 
+  it("landing EXACTLY on the trigger is still 'nothing freed': the note says so and Save clamps below it", () => {
+    policy.applyPolicy(STORED); // threshold 60
+    el<HTMLButtonElement>("compact-settings-btn").click();
+    targetSlider().value = "60";
+    targetSlider().dispatchEvent(new Event("input"));
+    expect(note().textContent).toContain("would free nothing");
+    expect(note().textContent).toContain("59%");
+  });
+
+  it("a floor that arrives AFTER the draft changes what the draft does, and says so at once", () => {
+    policy.applyPolicy(STORED);
+    el<HTMLButtonElement>("compact-settings-btn").click();
+    targetSlider().value = "5";
+    targetSlider().dispatchEvent(new Event("input"));
+    expect(note().textContent).toBe(""); // the floor is still the module's own 1%
+    policy.renderPreview({ thresholdPercent: 60, minTargetPercent: 12, aboveThreshold: true });
+    expect(note().textContent).toContain("Below 12%");
+  });
+
+  it("0 is the minimum, not 'below the floor': there is nothing to warn about", () => {
+    policy.applyPolicy(STORED);
+    el<HTMLButtonElement>("compact-settings-btn").click();
+    policy.renderPreview({ thresholdPercent: 60, minTargetPercent: 12, aboveThreshold: true });
+    targetSlider().value = "0";
+    targetSlider().dispatchEvent(new Event("input"));
+    expect(note().textContent).toBe("");
+  });
+
+  it("both number boxes are whole percentages: a decimal separator never enters them", () => {
+    policy.applyPolicy(STORED);
+    el<HTMLButtonElement>("compact-settings-btn").click();
+    for (const id of ["compact-threshold-value", "compact-target-value"]) {
+      const box = el<HTMLInputElement>(id);
+      box.value = "5";
+      const keystroke = new InputEvent("beforeinput", { data: ".", inputType: "insertText", cancelable: true });
+      expect(box.dispatchEvent(keystroke)).toBe(false);
+    }
+  });
+
+  it("a typed fractional trigger lands on the whole number, not on its truncated integer part", () => {
+    policy.applyPolicy(STORED);
+    el<HTMLButtonElement>("compact-settings-btn").click();
+    const box = el<HTMLInputElement>("compact-threshold-value");
+    box.value = "50.7";
+    box.dispatchEvent(new Event("blur"));
+    expect(box.value).toBe("51");
+  });
+
   it("a drag asks the host for the plan once per frame, with the drafts, never with a guess", async () => {
     policy.applyPolicy(STORED);
     el<HTMLButtonElement>("compact-settings-btn").click();
@@ -311,6 +461,34 @@ describe("the preview", () => {
     policy.renderPreview({ ...plan, unreadableCount: 2 });
     expect(preview().textContent).toContain("2 message(s) exceed what this model can read in one request");
     expect(preview().textContent).toContain("REFUSED");
+  });
+
+  it("draws the plan as one line per fact", () => {
+    policy.renderPreview(plan);
+    expect(preview().textContent!.split("\n")).toHaveLength(5);
+  });
+
+  it("a plan with no numbers at all counts zeros instead of throwing", () => {
+    policy.renderPreview(undefined as unknown as CompactionPreview);
+    expect(preview().textContent).toBe("Nothing to compact yet: 0% of 0 usable (trigger 0%).");
+  });
+
+  it("counts a missing number as zero — never the word `undefined` — and a round thousand as `1k`", () => {
+    policy.renderPreview({ aboveThreshold: true, thresholdPercent: 40, fillPercent: 50 });
+    const text = preview().textContent ?? "";
+    expect(text).not.toContain("undefined");
+    expect(text).toContain("0 message(s) → summary (reads 0, writes ≤0)");
+    expect(text).toContain("0 kept verbatim (~0)");
+    expect(text).toContain("Lands at ~0 (0% of the usable context)");
+    expect(text).toContain("Auto = 5%"); // the eighth of the trigger in THIS answer, not the stored one
+    policy.renderPreview({ aboveThreshold: true, fillPercent: 50, usableTokens: 1000, fillTokens: 500 });
+    expect(preview().textContent).toContain("now 50% (500 of 1k)");
+  });
+
+  it("a later plan with no floor keeps the last floor the host sent", () => {
+    policy.renderPreview({ thresholdPercent: 80, minTargetPercent: 12, aboveThreshold: true });
+    policy.renderPreview({ thresholdPercent: 80, aboveThreshold: true });
+    expect(preview().textContent).toContain("smallest explicit = 12%");
   });
 
   it("a preview never moves the widget the user is holding", () => {

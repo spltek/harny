@@ -61,7 +61,7 @@ commit `test(<mod>): kill the survivors`.
 - [x] `db-vacuum` (`webview/`)
 - [x] `modals` (`webview/`)
 - [x] `sessions-manager` (`webview/`)
-- [ ] `compaction-policy` (`webview/`)
+- [x] `compaction-policy` (`webview/`)
 - [ ] `guardrails` (`webview/`)
 - [ ] `pending-input-queue`
 - [ ] `panel-modal-queue`

@@ -104,20 +104,14 @@ export function createCompactionPolicy(deps: CompactionPolicyDeps): CompactionPo
   });
 
   /**
-   * Push the DRAFT onto the landing slider.
+   * The landing point that will actually be SAVED: the ONE place that knows the rule.
    *
-   * The landing slider no longer derives anything from the trigger: two INDEPENDENT knobs (1..100
-   * and 0..100). That dependency was the bug — shrinking `max` made the browser clamp the WIDGET
-   * while the draft kept the old number, so the label and the knob disagreed, and every later write
-   * put the knob where the stale draft pointed (clamped again). A value the user can see, a widget
-   * that lies.
+   * The landing slider derives NOTHING from the trigger: the two knobs are INDEPENDENT (1..100 and
+   * 0..100) and every widget is written from the DRAFT by `renderCompactionValues`. That dependency
+   * was the bug — shrinking `max` made the browser clamp the widget while the draft kept the old
+   * number, so the label and the knob disagreed, and every later write put the knob where the stale
+   * draft pointed (clamped again). A value the user can see, a widget that lies.
    */
-  function showDraftTarget(): void {
-    const threshold = clampCompactionThreshold(compactThresholdInput.value);
-    compactTargetInput.value = String(draftTargetIsAuto ? clampAutoTarget(threshold) : draftTargetPct);
-  }
-
-  /** The landing point that will actually be SAVED: the ONE place that knows the rule. */
   function effectiveDraftTarget(): number {
     const threshold = clampCompactionThreshold(compactThresholdInput.value);
     return draftTargetIsAuto
@@ -174,7 +168,6 @@ export function createCompactionPolicy(deps: CompactionPolicyDeps): CompactionPo
       draftThresholdPct = clampCompactionThreshold(String(value));
       // AUTO is the one case where the landing point DOES follow the trigger — that is what the
       // mode means (an eighth of it). An EXPLICIT value never moves.
-      if (draftTargetIsAuto) showDraftTarget();
       renderCompactionValues();
       sendCompactionPreview();
     },
@@ -192,7 +185,6 @@ export function createCompactionPolicy(deps: CompactionPolicyDeps): CompactionPo
       draftTargetIsAuto = false;
       draftTargetPct = Math.max(0, Math.min(100, Math.round(value)));
       compactTargetAuto.classList.remove("is-on");
-      showDraftTarget();
       renderCompactionValues();
       sendCompactionPreview();
     },
@@ -261,7 +253,6 @@ export function createCompactionPolicy(deps: CompactionPolicyDeps): CompactionPo
     // the modal already keeps every other change pending until Save — so the box simply shows what
     // the session stores, and Save sends it only if it moved.
     compactKeepTranscript.checked = compactionKeepsTranscript;
-    showDraftTarget();
     renderCompactionValues();
     compactTargetAuto.classList.toggle("is-on", draftTargetIsAuto);
     compactPreview.textContent = "";
@@ -287,7 +278,6 @@ export function createCompactionPolicy(deps: CompactionPolicyDeps): CompactionPo
     draftThresholdPct = clampCompactionThreshold(compactThresholdInput.value);
     // AUTO is the one case where the landing point DOES follow the trigger — that is what the mode
     // means (an eighth of it), and the label says "(default)". An EXPLICIT value never moves.
-    if (draftTargetIsAuto) showDraftTarget();
     renderCompactionValues();
     sendCompactionPreview();
   });
@@ -303,7 +293,6 @@ export function createCompactionPolicy(deps: CompactionPolicyDeps): CompactionPo
     draftTargetIsAuto = true;
     draftTargetPct = clampAutoTarget(clampCompactionThreshold(compactThresholdInput.value));
     compactTargetAuto.classList.add("is-on");
-    showDraftTarget();
     renderCompactionValues();
     sendCompactionPreview();
   });

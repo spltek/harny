@@ -1106,6 +1106,18 @@
       "measured": "2026-12-25",
       "mutants": 196,
       "survivors": []
+    },
+    "compaction-policy": {
+      "measured": "2026-12-25",
+      "mutants": 207,
+      "survivors": [
+        {
+          "file": "src/chat/webview/compaction-policy.ts",
+          "mutator": "ConditionalExpression",
+          "replacement": "false",
+          "count": 2
+        }
+      ]
     }
   }
 }
