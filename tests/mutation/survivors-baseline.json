@@ -1175,6 +1175,11 @@
       "measured": "2026-12-25",
       "mutants": 3,
       "survivors": []
+    },
+    "pending-open": {
+      "measured": "2026-12-25",
+      "mutants": 37,
+      "survivors": []
     }
   }
 }

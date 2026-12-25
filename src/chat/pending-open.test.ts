@@ -91,6 +91,12 @@ describe("PendingOpens", () => {
 
     clock += PENDING_OPEN_MAX_AGE_MS - 1;
     expect(await pending.take("/p/harny")).toEqual({ kind: "create" });
+
+    // Exactly at the limit is NOT older than the limit: the boundary stays inside.
+    clock = 2_000;
+    await pending.remember("/p/harny", { kind: "create" });
+    clock = 2_000 + PENDING_OPEN_MAX_AGE_MS;
+    expect(await pending.take("/p/harny")).toEqual({ kind: "create" });
   });
 
   it("has nothing to say when nothing was stored", async () => {
@@ -123,7 +129,16 @@ describe("MementoPendingOpenStore", () => {
 
   it("ignores junk left by another version instead of crashing activation", async () => {
     // The marker is an optimisation of a gesture, never a requirement.
-    for (const junk of [null, 42, {}, { folder: "/p/a" }, { folder: "/p/a", action: { kind: "nope" }, at: 1 }]) {
+    for (const junk of [
+      null,
+      42,
+      {},
+      { folder: "/p/a" },
+      { folder: "/p/a", action: { kind: "nope" }, at: 1 },
+      // a valid-looking action but a folder that is not a path: `sameFolder` would compare
+      // a number, so the marker must be rejected here already
+      { folder: 42, action: { kind: "create" }, at: 1 },
+    ]) {
       const store = new MementoPendingOpenStore({
         get: <T>() => junk as T,
         update: async () => {},
