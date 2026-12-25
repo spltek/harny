@@ -25,6 +25,7 @@ const webview = (file: string): string => src(`./webview/${file}`);
 /** The modules that build DOM. `view.ts` is one of them, just the biggest. */
 const MODULES = [
   "view.ts",
+  "bubble-actions.ts",
   "pending-section.ts",
   "find.ts",
   "mcp-card.ts",

@@ -46,11 +46,14 @@ const ANCHORS: Record<string, string[]> = {
     // ended, and the range must keep covering the sentence that says it
     "clock.release();",
     "else if (msg.active === false) releaseActive();",
-    // the COPY key — the pill's left half: what it copies, what it answers, and how long for
+  ],
+  // THE COPY KEY AND THE PILL (bubble-actions.ts), lifted out of view.ts whole: what a bubble's
+  // copy key copies, what it answers, how long for — and the two keys that ask the HOST.
+  "src/chat/webview/bubble-actions.ts": [
     "const COPIED_MS = 1200;",
     "function copyKey(text: string): HTMLButtonElement {",
     "window.clearTimeout(timer);",
-    'function attachBubbleActions(el: HTMLElement, index: number, text: string, kind: "branch" | "cut"): void {',
+    'function attach(el: HTMLElement, index: number, text: string, kind: "branch" | "cut"): void {',
     'setTip(b, kind === "branch" ? "message.branch" : "message.cut");',
     'b.innerHTML = icon(kind === "branch" ? "branch" : "scissors", 12);',
   ],

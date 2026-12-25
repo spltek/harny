@@ -1246,6 +1246,11 @@
       "measured": "2026-12-25",
       "mutants": 29,
       "survivors": []
+    },
+    "bubble-actions": {
+      "measured": "2026-12-25",
+      "mutants": 58,
+      "survivors": []
     }
   }
 }

@@ -110,9 +110,15 @@ Order (one commit each):
       the switch DECIDES stays in the host's memory. The interactive-help range of
       `attach-gesture.conf.json` now points at the module instead of `view.ts`.
       Stryker 29/29 (100%), config in the same commit
+- [x] `bubble-actions.ts` — the copy key and the action pill (`COPIED_MS`, `copyKey`,
+      `attachBubbleActions`) lifted out whole: 2 deps (`clipboard`, `post`), no state of its own but
+      the tick's timer. `webview.conf.json`'s two `view.ts` ranges for that code (725-755, 777-795)
+      collapse into `bubble-actions.ts:1-98`; the six anchors move to the module's own key in
+      `ratchet-anchors.test.ts`. Stryker 58/58 (100%), config in the same commit
 - [ ] `transcript-render.ts` — declared facade (no state), deps ≤ 8
-- [ ] rewire the 7 `view.ts` ranges in `tests/mutation/webview.conf.json`
-      (955-985, 1007-1025, 1250-1271, 1728-1751, 1887-1917, 2214-2251, 2373-2387) to the new owner files
+- [ ] rewire the last `view.ts` ranges of `tests/mutation/webview.conf.json` to the new owner files:
+      `905-926` (visibility), `1359-1382` (`endTurn`), `1759-1796` (the `host` message), `1916-1930`
+      (the active switch); `attach-gesture.conf.json` holds `view.ts:1712-1725` (the refused action)
 
 Every slice that touches `view.ts` MOVES the line ranges of the configs that anchor into it
 (`webview`, `attach-gesture`): re-derive them from the pre-slice commit (first/last non-blank line

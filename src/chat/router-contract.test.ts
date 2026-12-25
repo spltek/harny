@@ -36,6 +36,7 @@ const ROUTER_MODULES = readdirSync(new URL("./message-handlers/", HERE))
  */
 const WEBVIEW_MODULES = [
   "./webview/view.ts",
+  "./webview/bubble-actions.ts",
   "./webview/pending-section.ts",
   "./webview/mcp-card.ts",
   "./webview/mcp-tools-popover.ts",
