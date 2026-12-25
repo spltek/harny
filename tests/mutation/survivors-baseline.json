@@ -1185,6 +1185,11 @@
       "measured": "2026-12-25",
       "mutants": 24,
       "survivors": []
+    },
+    "telemetry": {
+      "measured": "2026-12-25",
+      "mutants": 62,
+      "survivors": []
     }
   }
 }
