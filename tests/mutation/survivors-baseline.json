@@ -1195,6 +1195,11 @@
       "measured": "2026-12-25",
       "mutants": 12,
       "survivors": []
+    },
+    "workspace-watch": {
+      "measured": "2026-12-25",
+      "mutants": 25,
+      "survivors": []
     }
   }
 }

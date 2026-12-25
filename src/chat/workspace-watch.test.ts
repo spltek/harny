@@ -80,6 +80,58 @@ describe("WorkspaceRootWatch", () => {
     expect(d.onChange).not.toHaveBeenCalled();
   });
 
+  it("a window that loses its root is the home screen, not a lost folder", () => {
+    const { deps: d, onDisk, setRoot } = fakeFs("/p/ws");
+    const exists = vi.fn(d.exists);
+    const watch = makeWatch({ ...d, exists });
+    watch.start();
+    exists.mockClear();
+
+    setRoot(undefined);
+    watch.check();
+    expect(exists).not.toHaveBeenCalled(); // nothing to stat
+    expect(d.onChange).not.toHaveBeenCalled();
+
+    // The verdict is forgotten, not frozen: whatever the next root is, it is a baseline.
+    setRoot("/p/ws");
+    onDisk.delete("/p/ws");
+    watch.check();
+    expect(d.onChange).not.toHaveBeenCalled();
+  });
+
+  it("the first verdict is a baseline even when start() never set one", () => {
+    const { deps: d } = fakeFs("/p/ws");
+    const watch = makeWatch(d); // no start(): nothing is known yet
+    watch.check();
+    expect(d.onChange).not.toHaveBeenCalled();
+  });
+
+  it("stop() clears the timer once, however often it is called", () => {
+    const clear = vi.spyOn(globalThis, "clearInterval");
+    try {
+      const { deps: d } = fakeFs("/p/ws");
+      const watch = makeWatch(d);
+      watch.start();
+      watch.stop();
+      watch.stop();
+      expect(clear).toHaveBeenCalledTimes(1);
+    } finally {
+      clear.mockRestore();
+    }
+  });
+
+  it("start() survives a host whose setInterval returns something without unref", () => {
+    vi.stubGlobal("setInterval", () => ({}) as unknown as ReturnType<typeof setInterval>);
+    vi.stubGlobal("clearInterval", () => {});
+    try {
+      const { deps: d } = fakeFs("/p/ws");
+      const watch = makeWatch(d);
+      expect(() => watch.start()).not.toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("records the startup verdict instead of announcing it (the panel is built with it)", () => {
     // Activating with an already-deleted folder must not produce a spurious "it changed".
     const { deps: d, onDisk } = fakeFs("/p/ws");
