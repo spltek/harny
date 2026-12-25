@@ -71,7 +71,7 @@ commit `test(<mod>): kill the survivors`.
 - [x] `pending-open`
 - [x] `temperature`
 - [x] `telemetry`
-- [ ] `workspace-trust`
+- [x] `workspace-trust`
 - [ ] `workspace-watch`
 - [ ] `workspace-actions`
 - [ ] `context-over-notes`

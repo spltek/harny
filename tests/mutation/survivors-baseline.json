@@ -1190,6 +1190,11 @@
       "measured": "2026-12-25",
       "mutants": 62,
       "survivors": []
+    },
+    "workspace-trust": {
+      "measured": "2026-12-25",
+      "mutants": 12,
+      "survivors": []
     }
   }
 }
