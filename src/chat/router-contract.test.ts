@@ -56,6 +56,7 @@ const WEBVIEW_MODULES = [
   "./webview/session-list.ts",
   "./webview/tabs.ts",
   "./webview/policy.ts",
+  "./webview/page-gestures.ts",
   "./webview/home-shell.ts",
 ];
 

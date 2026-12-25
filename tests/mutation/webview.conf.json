@@ -15,17 +15,17 @@
     "src/chat/webview/follow.ts:234-357",
     "src/chat/webview/follow.ts:373-402",
     "src/chat/webview/tool-output.ts:95-127",
-    "src/chat/webview/view.ts:1481-1504",
+    "src/chat/webview/view.ts:1424-1447",
     "src/chat/webview/policy.ts:100-113",
-    "src/chat/webview/view.ts:2038-2052",
+    "src/chat/webview/view.ts:1981-1995",
     "src/chat/webview/locks.ts:109-112",
     "src/chat/webview/locks.ts:191-228",
     "src/chat/webview/follow.ts:421-431",
-    "src/chat/webview/view.ts:751-781",
-    "src/chat/webview/view.ts:803-821",
+    "src/chat/webview/view.ts:725-755",
+    "src/chat/webview/view.ts:777-795",
     "src/chat/webview/clipboard.ts:234-257",
-    "src/chat/webview/view.ts:1003-1024",
-    "src/chat/webview/view.ts:1881-1918"
+    "src/chat/webview/view.ts:977-998",
+    "src/chat/webview/view.ts:1824-1861"
   ],
   "coverageAnalysis": "perTest",
   "reporters": [

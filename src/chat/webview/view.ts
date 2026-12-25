@@ -72,6 +72,9 @@ import { createBubbles } from "./bubbles";
 // menu, in one module (see clipboard.ts).
 import { createClipboard } from "./clipboard";
 import { createFollow } from "./follow";
+// The page's own furniture — the switch veil, the interactive-help switch and the id counter of the
+// messages waiting to be sent — in one module (see page-gestures.ts).
+import { createPageGestures } from "./page-gestures";
 // The tool bubble's Output and Diff sections: the diff fence, the language hint and the trailer,
 // in one module (see tool-output.ts).
 import { createToolOutput } from "./tool-output";
@@ -129,7 +132,7 @@ const sessionHead = document.getElementById("session-head") as HTMLDivElement;
 const sessionsGearBtn = document.getElementById("sessions-gear-btn") as HTMLButtonElement;
 const newSessionBtn = document.getElementById("new-session") as HTMLButtonElement;
 const tabsEl = document.getElementById("tabs") as HTMLDivElement;
-/** Overlay shown while a session is being loaded/activated (see showSwitchVeil). */
+/** Overlay shown while a session is being loaded/activated (see showVeil in page-gestures.ts). */
 const switchVeil = document.getElementById("switch-veil");
 const messagesEl = document.getElementById("messages") as HTMLDivElement;
 // The pulsing working indicator: a REAL footer glued below the transcript (NOT
@@ -248,10 +251,15 @@ const compositions = createCompositions({
   save: (state) => vscode.setState(state),
 });
 
-// ── Pending messages (queue/steer) typed while the session works: rendered by
-// pending-section.ts; the host is the source of truth (it re-pushes on reload). ──
-/** Client id counter for the pending messages this panel sends. */
-let pendingSeq = 0;
+// ── The page's own furniture ──
+// The switch veil, the interactive-help switch and the id counter of the queued messages belong to
+// the PAGE, not to a session (see page-gestures.ts). Built BEFORE the lists that raise the veil.
+const gestures = createPageGestures({
+  veil: switchVeil,
+  helpToggle: document.getElementById("help-toggle") as HTMLButtonElement,
+  setHelpEnabled,
+  post: (message) => vscode.postMessage(message),
+});
 
 // ── Sessions list ──
 // The rows, their two shapes (open a session / pick the folder it lives in) and the search that
@@ -263,7 +271,7 @@ const sessionList = createSessionList(
   {
     post: (message) => vscode.postMessage(message),
     clock,
-    veil: showSwitchVeil,
+    veil: gestures.showVeil,
     collapse: () => setSessionsExpanded(false),
   },
 );
@@ -278,7 +286,7 @@ const tabs = createTabs(
   {
     post: (message) => vscode.postMessage(message),
     clock,
-    veil: showSwitchVeil,
+    veil: gestures.showVeil,
   },
 );
 const { render: renderTabs, applyLocks: applyTabLocks } = tabs;
@@ -296,40 +304,6 @@ function applyWorkingRows(): void {
   }
   // Same lock for the tab × (a working session cannot be closed).
   applyTabLocks();
-}
-
-// ── Switching a session ──
-/** Safety net: a switch that never completes must not leave the veil up forever. */
-const SWITCH_VEIL_TIMEOUT_MS = 8000;
-let switchVeilTimer: ReturnType<typeof setTimeout> | undefined;
-
-/**
- * Announce that a session is being opened/activated, on the transcript.
- *
- * A switch is NOT instant: the host rebuilds the config (`buildConfig`) and can be
- * busy finishing a turn before it posts the new state, and until it does the OLD
- * transcript sits there looking final — the click seems to have been ignored, which
- * is exactly how a user ends up clicking three more times. Naming the session is
- * the other half: a wrong click is noticed at once instead of after the fact.
- *
- * `name` is optional on purpose: a switch started by the host (a row, the manager,
- * a branch) may name a session the strip has not listed yet.
- */
-function showSwitchVeil(name?: string): void {
-  const label = switchVeil?.querySelector<HTMLElement>(".switch-label");
-  if (label) label.textContent = name ? `Opening “${name}”…` : "Opening session…";
-  switchVeil?.classList.add("visible");
-  if (switchVeilTimer !== undefined) clearTimeout(switchVeilTimer);
-  switchVeilTimer = setTimeout(hideSwitchVeil, SWITCH_VEIL_TIMEOUT_MS);
-}
-
-/** Take the veil down: the state it was waiting for has arrived (or never will). */
-function hideSwitchVeil(): void {
-  switchVeil?.classList.remove("visible");
-  if (switchVeilTimer !== undefined) {
-    clearTimeout(switchVeilTimer);
-    switchVeilTimer = undefined;
-  }
 }
 
 // ── Chat rendering engine ──
@@ -899,7 +873,7 @@ function send(): void {
     vscode.postMessage({
       type: "send",
       mode: effectiveMode,
-      id: "c" + ++pendingSeq,
+      id: gestures.nextPendingId(),
       text,
       ...(attachments.length > 0 ? { attachments } : {}),
     });
@@ -1186,37 +1160,6 @@ pendingArea.addEventListener("click", updateTranscriptActions);
 // manual reload.
 window.addEventListener("focus", () => vscode.postMessage({ type: "getSkills" }));
 newSessionBtn.addEventListener("click", () => vscode.postMessage({ type: "newSession" }));
-
-/**
- * INTERACTIVE HELP — the panel's one teaching switch, on the Sessions line.
- *
- * OFF by default: every control that has an explanation explains itself (the card on hover and on
- * keyboard focus, the question-mark pointer on inert text) only once you ask for it. Someone who
- * already knows the panel should not have it changing shape under the pointer, and an explanation
- * nobody requested is noise on a surface this dense.
- *
- * The switch itself is the one element that always answers (`data-tip-always`), in both states: a
- * switch that also went mute would be a switch you cannot find your way back from.
- *
- * The state lives in the HOST's memory and nowhere else (see `interactiveHelp` in chat-view.ts):
- * not `setState`, not `settings.json`. VS Code destroys this page whenever the panel is hidden, so
- * a flag kept here would forget the answer on the next open; the host hands it back in `init`.
- * The process forgets it on window reload — the intended lifetime of a decision about this panel.
- */
-const helpToggle = document.getElementById("help-toggle") as HTMLButtonElement;
-/** The switch's state, mirrored in `aria-pressed` for anyone not looking at the colour. */
-let helpOn = false;
-function applyHelp(on: boolean): void {
-  helpOn = on;
-  helpToggle.setAttribute("aria-pressed", String(on));
-  setHelpEnabled(on);
-}
-helpToggle.addEventListener("click", (event) => {
-  // The head collapses the session list on click: this switch governs the PANEL, not that list.
-  event.stopPropagation();
-  applyHelp(!helpOn);
-  vscode.postMessage({ type: "setInteractiveHelp", on: helpOn });
-});
 
 sessionHead.addEventListener("click", () => {
   setSessionsExpanded(sessionsEl.classList.contains("hidden")); // collapsed -> expand
@@ -2048,7 +1991,7 @@ window.addEventListener("message", (e) => {
       // The host is loading/activating a session right now. The name is resolved from
       // the list we ALREADY have (the tab's own title): asking the host for it would
       // add a `SELECT *` to the very click we are trying to make feel fast.
-      showSwitchVeil(typeof msg.id === "string" ? clock.sessions().find((s) => s.id === msg.id)?.name : undefined);
+      gestures.showVeil(typeof msg.id === "string" ? clock.sessions().find((s) => s.id === msg.id)?.name : undefined);
       break;
     case "switchView": {
       // Incremental tab switch WITHOUT reloading the page: the streaming state
@@ -2064,7 +2007,7 @@ window.addEventListener("message", (e) => {
       }
       clock.acceptSwitch(undefined, msg.configSeq);
       // The state is here: whatever was being opened is on screen now.
-      hideSwitchVeil();
+      gestures.hideVeil();
       renderViewState({
         // Passed through UNTOUCHED: an omitted list means "keep the one you have" (a
         // plain tab switch does not re-send it). Coercing it to `[]` — as this line
@@ -2593,7 +2536,7 @@ window.addEventListener("keydown", (e) => {
 installTips();
 // Interactive help: OFF unless the host says this panel already asked for it (the switch's state
 // lives in the host's memory, because this page is destroyed every time the panel is hidden).
-applyHelp(init.config?.interactiveHelp === true);
+gestures.applyHelp(init.config?.interactiveHelp === true);
 
 // ── "The page is here" ──
 // The LAST thing this script does, and the host depends on it. Assigning `webview.html` only
@@ -2607,7 +2550,7 @@ applyHelp(init.config?.interactiveHelp === true);
 // reload) says so in its state, and this is the last moment it can be shown without a flash —
 // the `switchView` that answers `ready` takes it down, and its 0,12 s fade-in delay means a
 // build that lands quickly never shows it at all.
-if (init.veil) showSwitchVeil(init.veilName);
+if (init.veil) gestures.showVeil(init.veilName);
 vscode.postMessage({ type: "ready" });
 
 export {};

@@ -147,6 +147,18 @@ const ANCHORS: Record<string, string[]> = {
     'holder.style.cssText = "position:fixed;top:-1000px;left:-1000px;opacity:0";',
     "holder.select();",
   ],
+  // THE INTERACTIVE-HELP SWITCH, lifted out of view.ts with the two neighbours the page owns
+  // (the switch veil, the queued-message ids): what is measured here is the sentence the switch is
+  // — the mirror of the host's answer in `aria-pressed`, the panel's explanations turned with it,
+  // and the click that must NOT reach the head designed to collapse the list.
+  "src/chat/webview/page-gestures.ts": [
+    "helpOn = on;",
+    'deps.helpToggle.setAttribute("aria-pressed", String(on));',
+    "deps.setHelpEnabled(on);",
+    "event.stopPropagation();",
+    "gestures.applyHelp(!helpOn);",
+    'deps.post({ type: "setInteractiveHelp", on: helpOn });',
+  ],
   "src/chat/message-handlers/run-control-messages.ts": [
     'case "setPendingMode":',
     "this.deps.pendingQueue.setMode(rt, msg.id, msg.mode);",

@@ -1265,6 +1265,11 @@
       "measured": "2026-12-25",
       "mutants": 82,
       "survivors": []
+    },
+    "page-gestures": {
+      "measured": "2026-12-25",
+      "mutants": 29,
+      "survivors": []
     }
   }
 }

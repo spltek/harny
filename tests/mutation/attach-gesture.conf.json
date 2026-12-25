@@ -8,7 +8,7 @@
   "tempDirName": ".cache/stryker-tmp",
   "mutate": [
     "src/chat/webview/attach-files.ts:138-151",
-    "src/chat/webview/view.ts:1211-1216",
+    "src/chat/webview/page-gestures.ts:86-99",
     "src/chat/webview/attachments.ts:164-171",
     "src/chat/webview/attach-files.ts:181-201",
     "src/chat/webview/attachments.ts:173-210",
@@ -19,7 +19,7 @@
     "src/chat/webview/attachments.ts:336-343",
     "src/chat/webview/attachments.ts:345-370",
     "src/chat/webview/model-controls.ts:400-411",
-    "src/chat/webview/view.ts:1829-1846",
+    "src/chat/webview/view.ts:1772-1789",
     "src/chat/message-handlers/run-control-messages.ts:70-76",
     "src/chat/message-handlers/workspace-messages.ts:40-50",
     "src/chat/message-handlers/workspace-messages.ts:84-106"

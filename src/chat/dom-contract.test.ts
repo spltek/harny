@@ -48,6 +48,7 @@ const MODULES = [
   "switch.ts",
   "tips.ts",
   "policy.ts",
+  "page-gestures.ts",
   "slash-menu.ts",
   "steer.ts",
   "locks.ts",
