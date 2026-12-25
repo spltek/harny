@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { createSessionsManager, fmtDate, type SessionsManager } from "./sessions-manager";
+import { createSessionsManager, fmtDate, type SessionsManager, type SessionsManagerData } from "./sessions-manager";
 import type { SessionInfo } from "./state";
 
 /**
@@ -78,6 +78,48 @@ describe("the rows", () => {
     expect(folder.className).toBe("sm-folder");
   });
 
+  it("wrap the three lines in `.sm-main`, and the tag in `.sm-tag`", () => {
+    ui.renderData({ sessions: [session("a")], currentFolder: "/here" });
+    const row = rows()[0];
+    expect([...row.children].map((c) => c.className)).toEqual(["sm-main", "sm-actions"]);
+    expect(row.querySelector(".sm-tag")!.className).toBe("sm-tag");
+    expect(row.querySelector(".sm-tag")!.textContent).toBe("this folder");
+  });
+
+  it("say the meta line with both dates and the message count", () => {
+    const createdAt = new Date(2026, 2, 4, 9, 5).getTime();
+    const updatedAt = new Date(2026, 3, 5, 10, 6).getTime();
+    ui.renderData({
+      sessions: [session("a", { createdAt, updatedAt, messageCount: 7 })],
+      currentFolder: "/here",
+    });
+    expect(rows()[0].querySelector(".sm-meta")!.textContent).toBe("created 04/03 09:05 · updated 05/04 10:06 · 7 msg");
+  });
+
+  it("name a nameless row `Session` rather than leaving the line empty", () => {
+    ui.renderData({ sessions: [session("a", { name: "" })], currentFolder: "/here" });
+    expect(rows()[0].querySelector(".sm-name span")!.textContent).toBe("Session");
+  });
+
+  it("tooltip the folder line with its path, and with NOTHING when there is no path to show", () => {
+    ui.renderData({
+      sessions: [
+        session("here"),
+        session("there", { folder: "/there" }),
+        session("gone", { folder: "/gone", folderMissing: true }),
+        session("unset", { folder: undefined }),
+      ],
+      currentFolder: "/here",
+    });
+    const [here, there, gone, unset] = rows();
+    expect(here.querySelector<HTMLElement>(".sm-folder")!.title).toBe("/here");
+    expect(there.querySelector<HTMLElement>(".sm-folder")!.title).toBe("/there");
+    // The `— missing` is already the visible text; the tooltip does not name a path that is gone,
+    // and an unpointed row has no path at all.
+    expect(gone.querySelector(".sm-folder")!.getAttribute("title")).toBe("");
+    expect(unset.querySelector(".sm-folder")!.getAttribute("title")).toBe("");
+  });
+
   it("mark a session whose folder is gone, and one with no folder at all", () => {
     ui.renderData({
       sessions: [session("gone", { folderMissing: true }), session("unset", { folder: undefined })],
@@ -125,6 +167,20 @@ describe("the gestures", () => {
     expect(post).toHaveBeenLastCalledWith({ type: "deleteSession", id: "here" });
   });
 
+  it("tooltip the picker, the open and the move apart, and the trash is the 13px stroke icon", () => {
+    ui.renderData({
+      sessions: [session("here"), session("gone", { folderMissing: true })],
+      currentFolder: "/here",
+    });
+    const [picked] = rowButtons(rows()[1]);
+    const [folderBtn, move, del] = rowButtons(rows()[0]);
+    expect(picked.getAttribute("data-tip")).toBe("sessionEditor.pickFolder");
+    expect(folderBtn.getAttribute("data-tip")).toBe("sessionEditor.openHere");
+    expect(move.getAttribute("data-tip")).toBe("sessionEditor.move");
+    expect(del.getAttribute("data-tip")).toBe("sessions.delete");
+    expect(del.innerHTML).toContain('stroke-width="2"');
+  });
+
   it("the picker asks the host to choose a folder, not to open", () => {
     ui.renderData({ sessions: [session("gone", { folderMissing: true })], currentFolder: "/here" });
     rowButtons(rows()[0])[0].click();
@@ -151,6 +207,22 @@ describe("the gestures", () => {
     ui.renderData({ sessions: [session("a")], currentFolder: "/here" });
     expect(ui.isOpen()).toBe(false);
     expect(rows()).toHaveLength(1);
+  });
+
+  it("a shell with no backdrop still builds, and the close button still closes", () => {
+    document.body.innerHTML = html.replace('<div class="sm-backdrop"></div>', "");
+    const bare = createSessionsManager({ post, renderVacuum });
+    bare.renderData({ sessions: [session("a")], currentFolder: "/here" });
+    bare.show();
+    expect(bare.isOpen()).toBe(true);
+    el<HTMLButtonElement>("sessions-close").click();
+    expect(bare.isOpen()).toBe(false);
+  });
+
+  it("a push with no `sessions` field draws the empty list, not a ghost row", () => {
+    ui.renderData({ currentFolder: "/here" } as SessionsManagerData);
+    expect(rows()).toHaveLength(0);
+    expect(el("sessions-manager-list").textContent).toBe("No sessions yet.");
   });
 });
 
@@ -182,6 +254,74 @@ describe("the search", () => {
     input.dispatchEvent(new Event("input"));
     ui.applySearch("nee", [{ sessionId: "a", snippet: "x" }]);
     expect(rows().map((r) => r.dataset.id)).toEqual(["a", "b"]);
+  });
+
+  it("a second keystroke REPLACES the pending query: one post, for the last thing typed", () => {
+    vi.useFakeTimers();
+    const input = el<HTMLInputElement>("sessions-search");
+    input.value = "ne";
+    input.dispatchEvent(new Event("input"));
+    vi.advanceTimersByTime(120);
+    input.value = "need";
+    input.dispatchEvent(new Event("input"));
+    vi.advanceTimersByTime(100);
+    expect(post).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(100);
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledWith({ type: "searchSessions", query: "need", scope: "modal" });
+  });
+
+  it("a field holding only spaces is no query: the filter drops instead of asking the host", () => {
+    vi.useFakeTimers();
+    ui.renderData({ sessions: [session("a"), session("b")], currentFolder: "/here" });
+    const input = el<HTMLInputElement>("sessions-search");
+    input.value = "need";
+    ui.applySearch("need", [{ sessionId: "a", snippet: "x" }]);
+    input.value = "   ";
+    input.dispatchEvent(new Event("input"));
+    vi.advanceTimersByTime(500);
+    expect(post).not.toHaveBeenCalled();
+    expect(rows().map((r) => r.dataset.id)).toEqual(["a", "b"]);
+  });
+
+  it("a window that re-renders before any data says there is nothing yet", () => {
+    const input = el<HTMLInputElement>("sessions-search");
+    input.value = "   ";
+    input.dispatchEvent(new Event("input"));
+    expect(rows()).toHaveLength(0);
+    expect(el("sessions-manager-list").textContent).toBe("No sessions yet.");
+  });
+
+  it("a reply for a PADDED field still lands: the query is compared trimmed", () => {
+    ui.renderData({ sessions: [session("a"), session("b")], currentFolder: "/here" });
+    el<HTMLInputElement>("sessions-search").value = "  need  ";
+    ui.applySearch("need", [{ sessionId: "b", snippet: "x" }]);
+    expect(rows().map((r) => r.dataset.id)).toEqual(["b"]);
+  });
+
+  it("bolds only what the host BRACKETED: a stray `]` and an open `[` stay text", () => {
+    ui.renderData({ sessions: [session("a")], currentFolder: "/here" });
+    el<HTMLInputElement>("sessions-search").value = "need";
+    // a text that ENDS with a bracket the host never opened
+    ui.applySearch("need", [{ sessionId: "a", snippet: "[need] and]" }]);
+    let sn = rows()[0].querySelector(".sm-snippet")!;
+    expect([...sn.querySelectorAll("b")].map((b) => b.textContent)).toEqual(["need"]);
+    expect(sn.textContent).toBe("need and]");
+    // and a bracket the host opened and never closed
+    ui.applySearch("need", [{ sessionId: "a", snippet: "[need][open" }]);
+    sn = rows()[0].querySelector(".sm-snippet")!;
+    expect([...sn.querySelectorAll("b")].map((b) => b.textContent)).toEqual(["need"]);
+    expect(sn.textContent).toBe("need[open");
+    // The empty head/tail the split hands over are not appended as text nodes.
+    expect(sn.childNodes).toHaveLength(2);
+  });
+
+  it("a reply with no snippet draws no snippet line at all", () => {
+    ui.renderData({ sessions: [session("a"), session("b")], currentFolder: "/here" });
+    el<HTMLInputElement>("sessions-search").value = "need";
+    ui.applySearch("need", [{ sessionId: "b" }]);
+    expect(rows().map((r) => r.dataset.id)).toEqual(["b"]);
+    expect(rows()[0].querySelector(".sm-snippet")).toBeNull();
   });
 
   it("an emptied field brings the whole list back and clears the snippets", () => {

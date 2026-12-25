@@ -1101,6 +1101,11 @@
           "count": 1
         }
       ]
+    },
+    "sessions-manager": {
+      "measured": "2026-12-25",
+      "mutants": 196,
+      "survivors": []
     }
   }
 }
