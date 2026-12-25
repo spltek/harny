@@ -40,6 +40,26 @@ describe("PanelModalQueue (FIFO)", () => {
     expect(q.hasPending()).toBe(false);
   });
 
+  it("answers the matching id, not the head, when the webview replies out of order", async () => {
+    const posted: { modalId?: number }[] = [];
+    const q = new PanelModalQueue((m) => posted.push(m as { modalId?: number }));
+    const p1 = q.request({ kind: "alert", title: "one", message: "m" });
+    const p2 = q.request({ kind: "alert", title: "two", message: "m" });
+
+    q.respond(2, "two");
+    expect(await p2).toBe("two");
+    // The head was NOT the one answered: it stays on screen and keeps blocking.
+    expect(q.hasShown()).toBe(true);
+    expect(q.hasPending()).toBe(true);
+    expect(posted.map((m) => m.modalId)).toEqual([1]);
+
+    q.respond(1, "one");
+    expect(await p1).toBe("one");
+    expect(q.hasPending()).toBe(false);
+    // Nothing left behind the head: no extra post.
+    expect(posted.map((m) => m.modalId)).toEqual([1]);
+  });
+
   it("cancelAll resolves every pending request (webview rebuilt with a modal open)", async () => {
     const posted: unknown[] = [];
     const q = new PanelModalQueue((m) => posted.push(m));

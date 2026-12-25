@@ -1160,6 +1160,11 @@
           "count": 1
         }
       ]
+    },
+    "panel-modal-queue": {
+      "measured": "2026-12-25",
+      "mutants": 46,
+      "survivors": []
     }
   }
 }
