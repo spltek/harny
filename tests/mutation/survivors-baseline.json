@@ -1251,6 +1251,24 @@
       "measured": "2026-12-25",
       "mutants": 58,
       "survivors": []
+    },
+    "transcript-render": {
+      "measured": "2026-12-25",
+      "mutants": 271,
+      "survivors": [
+        {
+          "file": "src/chat/webview/transcript-render.ts",
+          "mutator": "StringLiteral",
+          "replacement": "\"\"",
+          "count": 2
+        },
+        {
+          "file": "src/chat/webview/transcript-render.ts",
+          "mutator": "StringLiteral",
+          "replacement": "\"Stryker was here!\"",
+          "count": 1
+        }
+      ]
     }
   }
 }

@@ -77,7 +77,9 @@ describe("the token scope (engine ↔ stylesheet)", () => {
     // The one surface whose colours need no heuristic: `formatArgs` stringifies the arguments, so
     // every bubble's Input has the same language. Pinned because a "smarter" per-tool language
     // would be exactly the guessing the feature refuses to do.
-    const view = readFileSync(join(root, "src/chat/webview/view.ts"), "utf8");
-    expect(view).toContain('highlightToHtml(argsText, "json")');
+    // The bubble is built by the transcript renderer since the extraction: the assertion follows the
+    // code, so it keeps pinning the language no matter which file owns it.
+    const renderer = readFileSync(join(root, "src/chat/webview/transcript-render.ts"), "utf8");
+    expect(renderer).toContain('highlightToHtml(argsText, "json")');
   });
 });

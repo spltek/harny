@@ -47,6 +47,23 @@ const ANCHORS: Record<string, string[]> = {
     "clock.release();",
     "else if (msg.active === false) releaseActive();",
   ],
+  // THE TRANSCRIPT'S RENDERERS (transcript-render.ts), lifted out of view.ts whole: the ORDER a
+  // rebuild must keep (answer, then its tool bubbles — the live stream paints them that way), the
+  // marker that says where the context window opens, the collapse of the checkpoints already
+  // folded into the newest summary, and the one block a rebuild replays quiet.
+  "src/chat/webview/transcript-render.ts": [
+    "export const THINKING_LABEL = icon(",
+    "function makeThinkingBlock(",
+    "asDisclosureButton(header);",
+    "function toolCall(name: string, args: unknown, beforeEl?: HTMLElement | null): HTMLDivElement {",
+    'if (!isToolName(name)) div.dataset.toolInvalid = "1";',
+    "function addWindowDivider(outOfWindow: number): HTMLDivElement {",
+    "function addOldSummariesLine(count: number): HTMLDivElement {",
+    "const boundary = checkpointStart(msgs);",
+    'deps.bubbleActions.attach(el, i, text, "cut");',
+    'const el = tc.name === "Delegate" ? deps.subAgents.add(tc.arguments) : toolCall(tc.name, tc.arguments);',
+    "deps.turn.noteHistory(msgs.length);",
+  ],
   // THE COPY KEY AND THE PILL (bubble-actions.ts), lifted out of view.ts whole: what a bubble's
   // copy key copies, what it answers, how long for — and the two keys that ask the HOST.
   "src/chat/webview/bubble-actions.ts": [

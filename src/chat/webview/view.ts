@@ -9,10 +9,9 @@ import { createProvidersController } from "./providers-controller";
 import { renderMarkdown } from "./markdown";
 // The pacing of a streaming markdown render, the paint held back by a selection, and the release
 // that lands it (see stream-md.ts).
-import { createThrottledMd, releaseSelectionWithin } from "./stream-md";
+import { createThrottledMd } from "./stream-md";
 import { createPendingSection } from "./pending-section";
 import type { PendingViewItem } from "./pending-section";
-import { highlightToHtml } from "./highlight";
 // The request-envelope widgets (sliders, sampling steppers, footer metrics): the model decides
 // their caps and the module owns the values, the panel owns where they sit and when they lock.
 import { createModelControls } from "./model-controls";
@@ -20,8 +19,7 @@ import { createModelControls } from "./model-controls";
 import { createFocus } from "./focus";
 // Icon/glyph artwork is FILES under media/icons/, never markup in here (see
 // src/chat/icons.ts): this module only names the icon and its size.
-import { icon, toolIcon } from "../icons";
-import { setFold, toggleMarkup } from "./fold";
+import { setBodyFold, setFold } from "./fold";
 import { createSessionList } from "./session-list";
 // Which session is on screen, the tabs, who is working, the window's folder and the two sequence
 // counters that refuse a stale push: state and rules in one place, handed to the lists that draw it.
@@ -54,18 +52,12 @@ import { createRunChrome, phaseLockPulse } from "./run-chrome";
 import { createLiveTurn } from "./live-turn";
 // The CHROME every bubble shares (escaping, JSON args, tool name/target, fold wiring, spinner):
 // shared with the sub-agent bubbles so the two headers cannot drift apart.
-import {
-  SPINNER,
-  asDisclosureButton,
-  escapeHtml,
-  formatArgs,
-  toolLabel,
-  toolTargetArg,
-  wireCollapsible,
-} from "./bubble-chrome";
 // Sub-agent (Delegate) bubbles: their chip, nested live log and report live in their own module.
 import { createSubAgentBubbles, type SubAgentStreamEvent } from "./subagent-bubbles";
 import { createBubbleActions } from "./bubble-actions";
+import { createTranscriptRender, THINKING_LABEL } from "./transcript-render";
+// Escaping for the host text this file still writes into markup by hand (see bubble-chrome.ts).
+import { escapeHtml } from "./bubble-chrome";
 // The bubbles themselves (user, assistant, tool, the harness's nudge), the per-turn metrics
 // badge, the attachment previews inside a user bubble and the image lightbox (see bubbles.ts).
 import { createBubbles } from "./bubbles";
@@ -87,9 +79,7 @@ import { label } from "../../i18n";
 // The SAME boundary the core uses to decide what the model receives: importing it
 // (it is pure and dependency-free) is what keeps the transcript's marker and the
 // request from ever disagreeing about where the window starts.
-import { checkpointStart } from "../../core/history/conversation-validity";
 import { EMPTY_TOOL_SCOPE, normalizeToolScope, type ToolScope } from "../../core/tools/tool-scope";
-import { isToolName } from "../../core/tools/unknown-tool";
 // The ONE ladder of thinking levels the core validates: importing it (pure, dependency-free) is
 // what keeps a radio this panel offers from being a level the host would silently drop.
 import { isThinkingLevel } from "../../core/config/types";
@@ -348,7 +338,7 @@ function addThinkingBlock(
   beforeEl?: HTMLElement | null,
   opts?: { pulse?: boolean; label?: string },
 ): HTMLDivElement {
-  const block = makeThinkingBlock(opts?.label ?? icon("thinking", 13) + "Thinking...", text, undefined, beforeEl);
+  const block = transcript.thinking(opts?.label ?? THINKING_LABEL, text, undefined, beforeEl);
   // Live reasoning in progress: the block pulses (accent edges) until done.
   // Historical blocks re-rendered from the transcript pass pulse:false —
   // they are not animating and must stay quiet (otherwise they pulse forever).
@@ -362,85 +352,6 @@ function addThinkingBlock(
     focus.on(block);
   }
   return block;
-}
-
-/** Builds a collapsible "thinking-style" block (shared by thinking + compaction notes). */
-function makeThinkingBlock(
-  label: string,
-  bodyText: string,
-  host?: HTMLElement | null,
-  beforeEl?: HTMLElement | null,
-): HTMLDivElement {
-  const block = (host ?? document.createElement("div")) as HTMLDivElement;
-  block.className = "thinking-block";
-  // Thinking areas start COLLAPSED (the chevron pointing right): expand on click. The streaming
-  // body keeps accumulating text while hidden, so it is never lost.
-  block.innerHTML =
-    '<div class="thinking-header">' +
-    toggleMarkup("toggle") +
-    label +
-    "</div>" +
-    '<div class="thinking-body collapsed"></div>';
-  const body = block.querySelector(".thinking-body");
-  if (body) body.innerHTML = renderMarkdown(bodyText);
-  const header = block.querySelector(".thinking-header");
-  asDisclosureButton(header);
-  header?.addEventListener("click", () => {
-    const b = block.querySelector(".thinking-body");
-    const header = block.querySelector(".thinking-header");
-    if (!b || !header) return;
-    // Through `setBodyFold` (not a bare class toggle): closing must release the selection it
-    // hides, or the hidden text blocks every later paint of this block.
-    setBodyFold(b, b.classList.contains("collapsed"));
-  });
-  if (!host) {
-    if (beforeEl && beforeEl.parentNode) beforeEl.parentNode.insertBefore(block, beforeEl);
-    else messagesEl.appendChild(block);
-  }
-  return block;
-}
-
-function addToolCall(name: string, args: unknown, beforeEl?: HTMLElement | null): HTMLDivElement {
-  const div = document.createElement("div");
-  div.className = "msg tool tool-call-pending";
-  // The NAME travels with the bubble: the result handler has to know WHICH tool it
-  // is describing (a diff renders as a diff, every other tool a <pre>).
-  div.dataset.tool = name;
-  // A name no tool could have was never a tool: marked here so the stylesheet can say so
-  // instead of painting it like every other tool (it also wears the wrench, for the same
-  // reason — see toolIcon).
-  if (!isToolName(name)) div.dataset.toolInvalid = "1";
-  const label = toolLabel(name);
-  const target = toolTargetArg(args);
-  // The Input is ALWAYS JSON (`formatArgs` stringifies), so its language is never a guess: every
-  // tool bubble gets the same colouring without asking WHICH tool it is. Over the budget
-  // (`HIGHLIGHT_MAX_CHARS`: a Write carrying a whole file) the escaped text is the answer, and it
-  // is still the same text — `extractPath` parses this back, so the bytes cannot move.
-  const argsText = formatArgs(args);
-  const argsHtml = highlightToHtml(argsText, "json") ?? escapeHtml(argsText);
-  div.innerHTML =
-    '<div class="tool-header">' +
-    toggleMarkup("tool-toggle") +
-    '<span class="tool-name"' +
-    (label === name ? "" : ' title="' + escapeHtml(name) + '"') +
-    ">" +
-    toolIcon(name) +
-    escapeHtml(label) +
-    "</span>" +
-    (target ? '<span class="tool-path" title="' + escapeHtml(target) + '">' + escapeHtml(target) + "</span>" : "") +
-    "</div>" +
-    '<div class="tool-details collapsed">' +
-    '<div class="tool-input"><span class="tool-label">Input</span><pre class="tool-args">' +
-    argsHtml +
-    "</pre></div>" +
-    '<div class="tool-output"><span class="tool-label">Output</span><pre class="tool-result">' +
-    SPINNER +
-    " running…</pre></div>" +
-    "</div>";
-  wireCollapsible(div, setBodyFold);
-  if (beforeEl && beforeEl.parentNode) beforeEl.parentNode.insertBefore(div, beforeEl);
-  else messagesEl.appendChild(div);
-  return div;
 }
 
 // ── Collapse all ───────────────────────────────────────────────────────────
@@ -503,17 +414,6 @@ function collapseAllSections(): number {
 // What the panel keeps is the fold itself (below) and the things the mode may read; the mode — what
 // "armed" means, per session, and which section that opens — is `createFocus`.
 
-/** Fold `body` exactly as its own header would: body class, arrow and announced state together.
- *  Closing also RELEASES a selection inside it: the text is about to be `display: none`, so it
- *  cannot be copied any more — and an invisible range left armed is a permanent freeze (see
- *  `selectionWithin`). EVERY hand-driven fold goes through here for exactly that reason. */
-function setBodyFold(body: Element, open: boolean): void {
-  if (open === !body.classList.contains("collapsed")) return;
-  if (!open) releaseSelectionWithin(body);
-  body.classList.toggle("collapsed", !open);
-  setFold(body.previousElementSibling, open);
-}
-
 const focus = createFocus({
   getState: () => vscode.getState() as Record<string, unknown> | undefined,
   setState: (state) => vscode.setState(state),
@@ -525,10 +425,6 @@ const focus = createFocus({
   pill: focusModeBtn,
   onFold: updateTranscriptActions,
 });
-
-/** Recognizable "history/clock" glyph shown before the synthetic
- * "Summary of past interactions" prompt that replaces a compacted span. */
-const SYNTHETIC_SUMMARY_ICON = icon("history", 13, 'class="synthetic-icon"');
 
 /** The sub-agent bubbles: chip, nested live log, report — see `subagent-bubbles.ts`. */
 const subAgents = createSubAgentBubbles({
@@ -562,164 +458,12 @@ function runningToolName(): string | undefined {
   return pending[pending.length - 1]?.dataset.tool;
 }
 
-/**
- * The rule that marks where the CONTEXT WINDOW starts.
- *
- * Everything ABOVE it is still in the session — in the transcript, readable,
- * searchable — but is no longer sent to the model; everything from the summary
- * below it is. It exists because a long session otherwise looks like it is
- * growing without bound while the context bar stays put, with nothing on screen
- * explaining why.
- */
-function addWindowDivider(outOfWindow: number): HTMLDivElement {
-  const div = document.createElement("div");
-  div.className = "ctx-divider";
-  div.textContent =
-    outOfWindow > 0
-      ? `${outOfWindow} message${outOfWindow === 1 ? "" : "s"} above · kept in the session, out of the context window`
-      : "out of the context window";
-  messagesEl.appendChild(div);
-  return div;
-}
-
-/**
- * One row for the checkpoints that are NO LONGER the boundary.
- *
- * Their content is already inside the newest summary — a compaction folds the previous
- * one in, a trim carries it verbatim — so re-rendering their bodies says nothing new and
- * is pure noise in a long transcript. Their existence is still worth a line, because it
- * is how you know the window has moved more than once.
- */
-function addOldSummariesLine(count: number): HTMLDivElement {
-  const div = document.createElement("div");
-  div.className = "old-summaries";
-  div.textContent = `${count} earlier summar${count === 1 ? "y" : "ies"}, folded into the one below`;
-  messagesEl.appendChild(div);
-  return div;
-}
-
+// The transcript's renderers live in `transcript-render.ts`: the rebuild is theirs, and the lock
+// that follows a rebuild is this file's.
 function renderMessages(msgs: ChatMsg[]): boolean {
-  // A transcript that SHRANK was rewritten in the middle (a compaction, a ✂ cut, a
-  // branch): the positionally-keyed open sections no longer point at what they did.
-  viewMemory.noteSize(clock.activeId(), msgs.length);
-  turn.noteHistory(msgs.length);
-  const outputs = new Map<string, string>();
-  for (const m of msgs) {
-    if (m.role === "tool" && m.toolCallId && m.content) outputs.set(m.toolCallId, m.content);
-  }
-  // Where the window begins (see checkpointStart). The summary BODY is the pair's
-  // second half, so it can be styled as the card the label opens instead of as a
-  // normal answer — one implementation, shared with the request itself.
-  const boundary = checkpointStart(msgs);
-  const summaryBody = msgs[boundary]?.synthetic ? boundary + 1 : -1;
-  const outOfWindow = msgs.slice(0, boundary).filter((m) => !m.synthetic).length;
-  // The checkpoints ABOVE the boundary are history (see addOldSummariesLine).
-  const oldPairs = new Set<number>();
-  for (let i = 0; i < boundary; i++) if (msgs[i].synthetic) oldPairs.add(i);
-  const firstOldPair = oldPairs.size > 0 ? Math.min(...oldPairs) : -1;
-  let hasVisible = false;
-  for (let i = 0; i < msgs.length; i++) {
-    const m = msgs[i];
-    if (m.role === "system" || m.role === "tool") continue;
-    if (oldPairs.has(i)) {
-      if (i === firstOldPair) {
-        addOldSummariesLine(oldPairs.size / 2);
-        hasVisible = true;
-      }
-      continue;
-    }
-    hasVisible = true;
-    // The marker sits just above the checkpoint, where the window opens.
-    if (i === boundary && boundary > 0) addWindowDivider(outOfWindow);
-    if (m.role === "assistant") {
-      // Historical thinking blocks are NOT live: no streaming pulse.
-      if (m.thinking) addThinkingBlock(m.thinking, undefined, { pulse: false });
-      // Chronology MUST match the live stream: the turn's answer bubble comes
-      // BEFORE its tool/sub-agent bubbles (the model emits text, then calls;
-      // the live path appends the result bubble on the first text delta and
-      // the tool bubbles afterwards). Rendering tools first made a preamble
-      // like "I'll split this into 4 sub-tasks" jump BELOW the sub-agent
-      // bubbles after the completion `refresh` re-rendered the transcript.
-      const content = m.content || "";
-      if (content.trim() && !content.startsWith("🔧 ")) {
-        const bubble = bubbles.addMessage("assistant", content);
-        // The summary that OPENS the window: the body of the checkpoint card, not
-        // an answer — it must not read as something the model just said.
-        if (i === summaryBody) bubble.classList.add("synthetic-body");
-        if (content.startsWith("❌")) bubble.classList.add("error");
-        else if (content.startsWith("🔁")) bubble.classList.add("loop");
-        // Loop notices are system annotations, not branchable messages.
-        if (!content.startsWith("🔁")) bubbleActions.attach(bubble, i, content, "branch");
-        // Prepared-but-not-applied changes: re-render the static note from the
-        // message FLAG (reliable on reload). The ACTION is the one-shot host
-        // modal; the transcript keeps only the informational note.
-        if (m.previewPrepared) bubbles.addSwitchToBuildBanner("preview");
-        // Blocked by the mode instead: nothing was prepared because nothing COULD be, so the
-        // note names the step, not a file.
-        if (m.buildRequired) bubbles.addSwitchToBuildBanner("blocked");
-      }
-      if (m.toolCalls && m.toolCalls.length > 0) {
-        for (const tc of m.toolCalls) {
-          const id = tc.id ?? tc.name;
-          const el = tc.name === "Delegate" ? subAgents.add(tc.arguments) : addToolCall(tc.name, tc.arguments);
-          el.classList.remove("tool-call-pending");
-          el.dataset.toolCallId = id;
-          const out = el.querySelector(".tool-result");
-          if (out) {
-            const text = outputs.get(id);
-            if (tc.name === "Delegate") out.innerHTML = renderMarkdown((text ?? "").slice(0, 12000));
-            else toolOutput.renderToolOutput(out as HTMLPreElement, text !== undefined ? text.slice(0, 12000) : "");
-          }
-          if (tc.name === "Delegate") {
-            const report = outputs.get(id) ?? "";
-            subAgents.setStatus(
-              el,
-              // Legacy transcripts may say "interrupted": sub-agents have ONE
-              // terminal stop state, so both map to "aborted".
-              /aborted/i.test(report) || /interrupted/i.test(report)
-                ? "aborted"
-                : report.includes(" failed:")
-                  ? "failed"
-                  : "done",
-            );
-          }
-        }
-      }
-      // Badge at the END of the turn (after the text bubble AND its tool
-      // bubbles), matching the live `turnMeta` injection.
-      if (m.meta) {
-        const badge = bubbles.metaBadge(m.meta);
-        if (badge) messagesEl.appendChild(badge);
-      }
-    } else if (m.role === "user" && m.harness) {
-      // Harness-injected prompt: robot icon + markdown, no ✂ cut key.
-      bubbles.addHarnessMessage(m.displayText ?? (m.content || ""));
-    } else {
-      const text = m.displayText ?? (m.content || "");
-      const el = bubbles.addMessage(m.role, text, m.attachments, m.images);
-      // A mid-run soft-steer user message: a thin accent bar marks it.
-      if (m.role === "user" && m.steer) el.classList.add("steer-msg");
-      // The synthetic compacted prompt gets a recognizable "history" icon.
-      if (m.role === "user" && m.synthetic) {
-        el.classList.add("synthetic-summary");
-        el.insertAdjacentHTML("afterbegin", SYNTHETIC_SUMMARY_ICON);
-        // …and it wears NO sign-off: the checkpoint is written by the compaction, not by
-        // the user, and the history mark already says where it came from. The marker class
-        // goes with it — a full-width card with the bubble's reserved margin would sit off
-        // the panel's right edge for no reason.
-        el.querySelector(":scope > .user-avatar")?.remove();
-        el.classList.remove("has-avatar");
-      }
-      // The ✂ cut-from-here lives on the USER prompt bubbles: cutting removes
-      // the prompt and everything after it, so you can retype a cleaner one.
-      // (`text` — what the bubble shows — is what its copy key puts on the clipboard.)
-      if (m.role === "user") bubbleActions.attach(el, i, text, "cut");
-    }
-  }
-  // A rebuild always starts from collapsed sections, so nothing is left to
-  // collapse (or nothing is there at all after a switch/clear).
+  const visible = transcript.render(msgs);
   updateTranscriptActions();
-  return hasVisible;
+  return visible;
 }
 
 // ── Actions ──
@@ -974,6 +718,19 @@ const clipboard = createClipboard(
 const bubbleActions = createBubbleActions({
   clipboard,
   post: (message) => vscode.postMessage(message),
+});
+
+// The transcript's renderers (see transcript-render.ts). Built here — after the pieces they paint
+// with, before the handlers that rebuild the transcript — and asked, never reached into.
+const transcript = createTranscriptRender({
+  messages: messagesEl,
+  viewMemory,
+  turn,
+  clock,
+  bubbles,
+  bubbleActions,
+  subAgents,
+  toolOutput,
 });
 
 // ⌘F / Ctrl+F opens find; Esc closes it. The modifier is the host OS's, like every other one.
@@ -1542,7 +1299,8 @@ window.addEventListener("message", (e) => {
       // A Delegate call is always a SUB-AGENT bubble. The host hides the tool
       // when Parallel is OFF, so gating the UI on the (async) Parallel state
       // only caused a race that rendered it as a plain tool.
-      const toolEl = msg.name === "Delegate" ? subAgents.add(msg.arguments) : addToolCall(msg.name, msg.arguments);
+      const toolEl =
+        msg.name === "Delegate" ? subAgents.add(msg.arguments) : transcript.toolCall(msg.name, msg.arguments);
       pendingToolCalls.set(msg.id, toolEl);
       toolEl.dataset.toolCallId = msg.id;
       // Focus: this bubble is where the agent works now, so it opens and the previous one folds
@@ -1622,7 +1380,7 @@ window.addEventListener("message", (e) => {
         if (msg.ok) {
           // Should not normally happen (a real compaction wiped this bubble with the
           // rebuild), but if it does, keep it truthful.
-          makeThinkingBlock("🧹 Conversation compacted.", "The summary now opens the context window.", compaction);
+          transcript.thinking("🧹 Conversation compacted.", "The summary now opens the context window.", compaction);
         } else {
           // Nothing was moved: the provisional bubble must not claim it was.
           compaction.remove();
@@ -2321,7 +2079,7 @@ function restoreLiveStream(state: {
 function replayLiveTurn(lt: SessionLiveProjection | undefined): void {
   if (!lt) return;
   for (const tc of lt.toolCalls ?? []) {
-    const el = tc.name === "Delegate" ? subAgents.add(tc.args) : addToolCall(tc.name, tc.args);
+    const el = tc.name === "Delegate" ? subAgents.add(tc.args) : transcript.toolCall(tc.name, tc.args);
     el.dataset.toolCallId = tc.id;
     // Kept registered: the run continues, so the next live event for this call
     // must land HERE (otherwise it would be dropped — no bubble to paint).

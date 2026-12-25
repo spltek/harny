@@ -1,4 +1,5 @@
 import { icon } from "../icons";
+import { releaseSelectionWithin } from "./stream-md";
 
 /**
  * How a FOLD looks, in one place.
@@ -31,4 +32,15 @@ export function setToggle(el: Element | null | undefined, open: boolean): void {
 export function setFold(header: Element | null | undefined, open: boolean): void {
   setToggle(header?.querySelector(".toggle, .tool-toggle"), open);
   header?.setAttribute("aria-expanded", String(open));
+}
+
+/** Fold `body` exactly as its own header would: body class, arrow and announced state together.
+ *  Closing also RELEASES a selection inside it: the text is about to be `display: none`, so it
+ *  cannot be copied any more — and an invisible range left armed is a permanent freeze (see
+ *  `selectionWithin`). EVERY hand-driven fold goes through here for exactly that reason. */
+export function setBodyFold(body: Element, open: boolean): void {
+  if (open === !body.classList.contains("collapsed")) return;
+  if (!open) releaseSelectionWithin(body);
+  body.classList.toggle("collapsed", !open);
+  setFold(body.previousElementSibling, open);
 }

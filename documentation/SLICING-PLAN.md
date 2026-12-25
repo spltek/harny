@@ -115,10 +115,22 @@ Order (one commit each):
       the tick's timer. `webview.conf.json`'s two `view.ts` ranges for that code (725-755, 777-795)
       collapse into `bubble-actions.ts:1-98`; the six anchors move to the module's own key in
       `ratchet-anchors.test.ts`. Stryker 58/58 (100%), config in the same commit
-- [ ] `transcript-render.ts` — declared facade (no state), deps ≤ 8
-- [ ] rewire the last `view.ts` ranges of `tests/mutation/webview.conf.json` to the new owner files:
-      `905-926` (visibility), `1359-1382` (`endTurn`), `1759-1796` (the `host` message), `1916-1930`
-      (the active switch); `attach-gesture.conf.json` holds `view.ts:1712-1725` (the refused action)
+- [x] `transcript-render.ts` — declared facade (no state), deps ≤ 8 (`messages`, `bubbles`,
+      `bubbleActions`, `subAgents`, `toolOutput`, `viewMemory`, `turn`, `clock`): `makeThinkingBlock` + `toolCall` + `addWindowDivider` + `addOldSummariesLine` + `render`, all lifted out whole.
+      `view.ts` keeps a thin `renderMessages` wrapper (the module rebuilds, the wrapper updates the
+      transcript actions). `webview.conf.json`'s four ranges move to the module
+      (`transcript-render.ts:1-315`), the eleven anchors to its own key in `ratchet-anchors.test.ts`.
+      The guards whose mutants could never be seen went with it: the thinking block is built as two
+      ELEMENTS (no re-query, no null checks), the else branch is always a user prompt (the role test
+      was unreachable), the tool-call loop walks `m.toolCalls ?? []`, the old-summaries line is
+      drawn ONCE behind a flag instead of at `Math.min(...oldPairs)`, and only a `tool` message
+      feeds the output map. Stryker 268/271 (98.89%), config in the same commit; the three known
+      holes are unobservable by construction: two `</span>`/`</div>` closes the HTML parser repairs
+      into the same tree, and the `?? ""` on a report whose only reader is a status regex (an absent
+      report and a junk one both read as "done")
+- [x] rewire the last `view.ts` ranges of `tests/mutation/webview.conf.json` to the new owner files:
+      `649-670` (visibility), `1116-1139` (`endTurn`), `1517-1554` (the `host` message), `1674-1688`
+      (the active switch); `attach-gesture.conf.json` holds `view.ts:1470-1483` (the refused action)
 
 Every slice that touches `view.ts` MOVES the line ranges of the configs that anchor into it
 (`webview`, `attach-gesture`): re-derive them from the pre-slice commit (first/last non-blank line
