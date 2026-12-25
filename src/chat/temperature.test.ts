@@ -19,6 +19,16 @@ describe("temperature helpers", () => {
     expect(toTemperature(null)).toBeUndefined();
     expect(toTemperature(undefined)).toBeUndefined();
   });
+
+  it("coerces a JSON value: numbers pass through, numeric strings are parsed", () => {
+    // A number is not coerced through a string round-trip (Math coercions would be
+    // looser than `Number`): what arrives as "0.8" becomes the same 0.8.
+    expect(toTemperature(0.5)).toBe(0.5);
+    expect(toTemperature(2)).toBe(2);
+    expect(toTemperature("0.8")).toBe(0.8);
+    expect(toTemperature("9")).toBe(2); // clamped like any other value
+    expect(toTemperature(true)).toBe(1); // booleans coerce too: true === 1
+  });
 });
 describe("top_p clamp", () => {
   it("clamps to 0.0–1.0 with one decimal; invalid -> Auto (undefined)", () => {
@@ -30,6 +40,8 @@ describe("top_p clamp", () => {
 
   it("toTopP coerces JSON values (null/undefined/NaN -> Auto)", () => {
     expect(toTopP("0.8")).toBe(0.8);
+    expect(toTopP(0.5)).toBe(0.5);
+    expect(toTopP("1.7")).toBe(1); // clamped like any other value
     expect(toTopP(null)).toBeUndefined();
     expect(toTopP(undefined)).toBeUndefined();
     expect(toTopP("nope")).toBeUndefined();

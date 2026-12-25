@@ -69,7 +69,7 @@ commit `test(<mod>): kill the survivors`.
 - [x] `notice-policy`
 - [x] `panel-width`
 - [x] `pending-open`
-- [ ] `temperature`
+- [x] `temperature`
 - [ ] `telemetry`
 - [ ] `workspace-trust`
 - [ ] `workspace-watch`

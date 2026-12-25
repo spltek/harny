@@ -20,8 +20,10 @@ export function clampTemperature(v: number): number | undefined {
  * null / undefined / NaN -> undefined ("Auto", not sent).
  */
 export function toTemperature(v: unknown): number | undefined {
-  if (v === null || v === undefined) return undefined;
-  return clampTemperature(typeof v === "number" ? v : Number(v));
+  // null is "Auto" and must NOT be coerced: Number(null) is 0, a real temperature.
+  // undefined needs no branch — Number(undefined) is NaN, and NaN is Auto above.
+  if (v === null) return undefined;
+  return clampTemperature(Number(v));
 }
 
 /** top_p is a probability threshold: 0.0–1.0, one decimal, Auto = undefined. */
@@ -33,6 +35,6 @@ export function clampTopP(v: number): number | undefined {
 
 /** Coerce a JSON message value to a top_p (null/NaN -> Auto). */
 export function toTopP(v: unknown): number | undefined {
-  if (v === null || v === undefined) return undefined;
-  return clampTopP(typeof v === "number" ? v : Number(v));
+  if (v === null) return undefined; // as above: Number(null) is 0, not "Auto"
+  return clampTopP(Number(v));
 }

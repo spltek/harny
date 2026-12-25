@@ -1180,6 +1180,11 @@
       "measured": "2026-12-25",
       "mutants": 37,
       "survivors": []
+    },
+    "temperature": {
+      "measured": "2026-12-25",
+      "mutants": 24,
+      "survivors": []
     }
   }
 }
