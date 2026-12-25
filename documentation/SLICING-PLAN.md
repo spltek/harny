@@ -66,7 +66,7 @@ commit `test(<mod>): kill the survivors`.
 - [x] `guardrails` (`webview/`)
 - [x] `pending-input-queue`
 - [x] `panel-modal-queue`
-- [ ] `notice-policy`
+- [x] `notice-policy`
 - [ ] `panel-width`
 - [ ] `pending-open`
 - [ ] `temperature`
