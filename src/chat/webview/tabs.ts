@@ -9,11 +9,13 @@
  * drag in flight (the ghost, the slot, the grab point) and the grace window a drag leaves behind so
  * the trailing click does not switch session. The ORDER is the host's until a drag commits a new
  * one, and everything the tabs READ — the session on screen, the open tabs, the working sessions,
- * the sessions themselves — is asked to the panel through `deps`, because all of it moves without
- * the strip being touched (a turn starts, a session is renamed, a switch lands).
+ * the sessions themselves — is asked to the session CLOCK (`clock`, see session-clock.ts), because
+ * all of it moves without the strip being touched (a turn starts, a session is renamed, a switch
+ * lands). It is also where a committed drag hands its order to.
  */
 import { icon } from "../icons";
 import { setTip } from "./tips";
+import type { SessionClock } from "./session-clock";
 import type { SessionInfo } from "./state";
 
 /** Window after a drag in which the trailing click must NOT switch tab. */
@@ -32,16 +34,11 @@ export interface TabsElements {
 export interface TabsDeps {
   /** The panel's single way out (a `vscode.postMessage`). */
   post(message: unknown): void;
-  /** The session ON SCREEN: its tab is marked `active` and clicking it reloads nothing. */
-  activeId(): string | undefined;
-  /** The open tabs, in the order the strip must draw them. */
-  openIds(): string[];
-  /** The order a COMMITTED drag leaves behind: the strip is the truth until the host answers. */
-  setOpenIds(ids: string[]): void;
-  /** Sessions with a turn in flight: their × is inert, and their tab says so. */
-  workingIds(): ReadonlySet<string>;
-  /** The sessions on screen: a cancelled drag redraws the order the host still believes in. */
-  sessions(): SessionInfo[];
+  /** Where we are: the session on screen (its tab is `active` and clicking it reloads nothing),
+   *  the open tabs in the order to draw, who is working (their × is inert) and the sessions a
+   *  CANCELLED drag redraws the order of. A committed drag COMMITS its order here — the strip is
+   *  the truth until the host answers. */
+  clock: SessionClock;
   /** Say that a session is opening, before the host answers (see `showSwitchVeil`). */
   veil(name?: string): void;
 }
@@ -71,10 +68,10 @@ export function createTabs(els: TabsElements, deps: TabsDeps): Tabs {
   let dragEndedAt = 0;
 
   function render(sessions: SessionInfo[]): void {
-    const activeId = deps.activeId();
+    const activeId = deps.clock.activeId();
     strip.innerHTML = "";
     const byId = new Map(sessions.map((s) => [s.id, s]));
-    for (const id of deps.openIds()) {
+    for (const id of deps.clock.openIds()) {
       const s = byId.get(id);
       const tab = document.createElement("div");
       tab.className = "tab" + (id === activeId ? " active" : "");
@@ -95,7 +92,7 @@ export function createTabs(els: TabsElements, deps: TabsDeps): Tabs {
       close.addEventListener("click", (e) => {
         e.stopPropagation();
         // A WORKING session's tab cannot be closed: stop it first.
-        if (deps.workingIds().has(id)) return;
+        if (deps.clock.workingIds().has(id)) return;
         deps.post({ type: "closeTab", id });
       });
       tab.appendChild(label);
@@ -105,7 +102,7 @@ export function createTabs(els: TabsElements, deps: TabsDeps): Tabs {
         // A drag that just ended still fires a CLICK on the tab it started on: the
         // tab was being moved, so it must not also switch session.
         if (Date.now() - dragEndedAt < DRAG_CLICK_GRACE_MS) return;
-        if (id === deps.activeId()) return;
+        if (id === deps.clock.activeId()) return;
         // Veil AT ONCE: the host cannot post the new state until it has rebuilt the
         // config, and a switch that looks like a lost click is worse than a spinner.
         deps.veil(s?.name);
@@ -263,15 +260,15 @@ export function createTabs(els: TabsElements, deps: TabsDeps): Tabs {
     dragEndedAt = Date.now();
     if (!commit || !tab.isConnected) {
       // Cancelled: the strip goes back to the order the host still believes in.
-      if (tab.isConnected) render(deps.sessions());
+      if (tab.isConnected) render(deps.clock.sessions());
       return;
     }
     const ids = [...strip.querySelectorAll<HTMLElement>(".tab")].map((t) => t.dataset.id ?? "").filter(Boolean);
-    const openIds = deps.openIds();
+    const openIds = deps.clock.openIds();
     // Only a REAL change travels: dropping a tab where it already was must not
     // cost the host a message.
     if (ids.length !== openIds.length || ids.some((id, i) => id !== openIds[i])) {
-      deps.setOpenIds(ids); // the strip IS the order until the host sends the next state
+      deps.clock.adoptTabs(ids); // the strip IS the order until the host sends the next state
       deps.post({ type: "reorderTabs", ids });
     }
   }
@@ -281,7 +278,7 @@ export function createTabs(els: TabsElements, deps: TabsDeps): Tabs {
 
   /** Disable the × of every WORKING session's tab (switching stays allowed). */
   function applyLocks(): void {
-    const workingIds = deps.workingIds();
+    const workingIds = deps.clock.workingIds();
     for (const tab of strip.querySelectorAll<HTMLElement>(".tab")) {
       const w = workingIds.has(tab.dataset.id ?? "");
       tab.classList.toggle("is-working", w);

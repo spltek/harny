@@ -983,7 +983,7 @@
       ]
     },
     "attach-gesture": {
-      "measured": "2026-12-21",
+      "measured": "2026-12-25",
       "mutants": 222,
       "survivors": [
         {
@@ -1020,6 +1020,36 @@
           "file": "src/chat/webview/attachments.ts",
           "mutator": "StringLiteral",
           "replacement": "\"Stryker was here!\"",
+          "count": 2
+        },
+        {
+          "file": "src/chat/webview/view.ts",
+          "mutator": "CallExpression",
+          "replacement": ";",
+          "count": 5
+        },
+        {
+          "file": "src/chat/webview/view.ts",
+          "mutator": "ConditionalExpression",
+          "replacement": "false",
+          "count": 1
+        },
+        {
+          "file": "src/chat/webview/view.ts",
+          "mutator": "ConditionalExpression",
+          "replacement": "true",
+          "count": 2
+        },
+        {
+          "file": "src/chat/webview/view.ts",
+          "mutator": "EqualityOperator",
+          "replacement": "taken === null",
+          "count": 1
+        },
+        {
+          "file": "src/chat/webview/view.ts",
+          "mutator": "StringLiteral",
+          "replacement": "\"\"",
           "count": 2
         }
       ]
@@ -1229,6 +1259,11 @@
     "live-turn": {
       "measured": "2026-12-25",
       "mutants": 237,
+      "survivors": []
+    },
+    "session-clock": {
+      "measured": "2026-12-25",
+      "mutants": 82,
       "survivors": []
     }
   }

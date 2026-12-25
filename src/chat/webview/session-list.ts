@@ -8,14 +8,15 @@
  * debounce of the field. The ORDER is the host's (`SessionManager.list()` sorts most recent
  * first, `sessionsForView()` keeps this folder's sessions ahead of ones open elsewhere), so a
  * render draws the list it is given and nothing else. Everything the rows READ — the session on
- * screen, the open tabs, the sessions with a turn in flight, home mode — is asked to the panel
- * through `deps`, because every one of those moves without this list being touched (a tab opens,
- * a turn starts, a workspace is picked).
+ * screen, the open tabs, the sessions with a turn in flight, home mode — is asked to the session
+ * CLOCK (`clock`, see session-clock.ts), because every one of those moves without this list being
+ * touched (a tab opens, a turn starts, a workspace is picked).
  */
 import { icon } from "../icons";
 import { fmtDate } from "./sessions-manager";
 import { folderAction, folderActionLabel } from "./session-folder";
 import { setTip } from "./tips";
+import type { SessionView } from "./session-clock";
 import type { SessionInfo } from "./state";
 
 /** How long the field waits before asking the host: one query per pause, not one per key. */
@@ -31,16 +32,10 @@ export interface SessionListElements {
 export interface SessionListDeps {
   /** The panel's single way out (a `vscode.postMessage`). */
   post(message: unknown): void;
-  /** The session ON SCREEN: its own row must not reload anything. */
-  activeId(): string | undefined;
-  /** The open tabs: their rows are marked `open`. */
-  openIds(): string[];
-  /** Sessions with a turn in flight: their row actions are inert. */
-  workingIds(): ReadonlySet<string>;
-  /** No workspace folder: a row picks a folder instead of opening a session. */
-  homeMode(): boolean;
-  /** The list on screen: filtering re-renders from it, without asking the host. */
-  sessions(): SessionInfo[];
+  /** Where we are: the session on screen (its row reloads nothing), the open tabs (their rows
+   *  are marked `open`), who is working (their row actions are inert), home mode (a row picks a
+   *  folder instead of opening a session) and the list to filter. */
+  clock: SessionView;
   /** Say that a session is opening, before the host answers (see `showSwitchVeil`). */
   veil(name?: string): void;
   /** Collapse the section: the gesture of PICKING a session. */
@@ -63,9 +58,9 @@ export function createSessionList(els: SessionListElements, deps: SessionListDep
     // The main list only ever holds the CURRENT folder's sessions, so the search
     // filter acts on that subset (a match in another folder never shows here).
     const visible = searchIds ? sessions.filter((s) => searchIds!.has(s.id)) : sessions;
-    const home = deps.homeMode();
-    const working = deps.workingIds();
-    const active = deps.activeId();
+    const home = deps.clock.homeMode();
+    const working = deps.clock.workingIds();
+    const active = deps.clock.activeId();
     list.innerHTML = "";
     if (visible.length === 0) {
       const p = document.createElement("div");
@@ -78,7 +73,7 @@ export function createSessionList(els: SessionListElements, deps: SessionListDep
       list.appendChild(p);
       return;
     }
-    const openSet = new Set(deps.openIds());
+    const openSet = new Set(deps.clock.openIds());
     for (const s of visible) {
       // Home: the row is a WORKSPACE choice, not a session — a different control.
       if (home) {
@@ -302,7 +297,7 @@ export function createSessionList(els: SessionListElements, deps: SessionListDep
     window.clearTimeout(searchTimer);
     if (!q) {
       searchIds = null;
-      render(deps.sessions());
+      render(deps.clock.sessions());
       return;
     }
     searchTimer = window.setTimeout(
@@ -317,7 +312,7 @@ export function createSessionList(els: SessionListElements, deps: SessionListDep
       // Ignore a STALE reply: the user may have kept typing, so only apply it if it matches the field.
       if (query !== search.value.trim()) return;
       searchIds = new Set(matches.map((m) => m.sessionId));
-      render(deps.sessions());
+      render(deps.clock.sessions());
     },
   };
 }

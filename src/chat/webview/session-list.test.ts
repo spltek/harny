@@ -3,6 +3,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { createSessionList, type SessionList } from "./session-list";
 import { fmtDate } from "./sessions-manager";
 import { KEY_ATTR, ARGS_ATTR } from "./tips";
+import { createSessionClock, type SessionClock } from "./session-clock";
 import type { SessionInfo } from "./state";
 
 /**
@@ -22,14 +23,7 @@ let veil: ReturnType<typeof vi.fn<(name?: string) => void>>;
 let collapse: ReturnType<typeof vi.fn<() => void>>;
 let ui: SessionList;
 
-/** The panel's state, read through the deps on every render (it moves while the list stands still). */
-let state: {
-  activeId: string | undefined;
-  openIds: string[];
-  workingIds: Set<string>;
-  homeMode: boolean;
-  sessions: SessionInfo[];
-};
+let clock: SessionClock;
 
 const session = (id: string, extra: Partial<SessionInfo> = {}): SessionInfo =>
   ({
@@ -56,16 +50,12 @@ beforeEach(() => {
   post = vi.fn<(message: unknown) => void>();
   veil = vi.fn<(name?: string) => void>();
   collapse = vi.fn<() => void>();
-  state = { activeId: undefined, openIds: [], workingIds: new Set(), homeMode: false, sessions: [] };
+  clock = createSessionClock({ sessions: [], openIds: [], messages: [], config: {} as never });
   ui = createSessionList(
     { list, search },
     {
       post,
-      activeId: () => state.activeId,
-      openIds: () => state.openIds,
-      workingIds: () => state.workingIds,
-      homeMode: () => state.homeMode,
-      sessions: () => state.sessions,
+      clock,
       veil,
       collapse,
     },
@@ -82,13 +72,13 @@ describe("an empty list", () => {
     expect(list.textContent).toBe("No sessions in this folder. Create a new session.");
     expect(list.querySelector(".empty")!.className).toBe("empty");
 
-    state.homeMode = true;
+    clock.adoptHome(true);
     ui.render([]);
     expect(list.textContent).toBe("No sessions yet. Open a folder to start one.");
 
-    state.homeMode = false;
-    state.sessions = [session("a")];
-    ui.render(state.sessions);
+    clock.adoptHome(false);
+    clock.adoptList([session("a")]);
+    ui.render(clock.sessions());
     search.value = "zzz";
     ui.applySearch("zzz", []);
     expect(list.textContent).toBe("No session matches the search.");
@@ -108,8 +98,8 @@ describe("the rows", () => {
   });
 
   it("mark the open session and the one with a turn in flight", () => {
-    state.openIds = ["a"];
-    state.workingIds = new Set(["b"]);
+    clock.adoptTabs(["a"]);
+    clock.adoptBusy(["b"]);
     ui.render([session("a"), session("b"), session("c")]);
     expect(rowOf("a").className).toBe("srow open");
     expect(rowOf("b").className).toBe("srow is-working");
@@ -124,7 +114,7 @@ describe("the rows", () => {
   });
 
   it("say where an open session of ANOTHER folder lives, instead of pretending it is local", () => {
-    state.openIds = ["a", "b"];
+    clock.adoptTabs(["a", "b"]);
     ui.render([
       session("a", { foreign: true, folder: "/elsewhere" }),
       session("b", { foreign: true, folder: undefined }),
@@ -149,7 +139,7 @@ describe("the rows", () => {
   });
 
   it("make the keys of a working session inert, each with its own reason", () => {
-    state.workingIds = new Set(["a"]);
+    clock.adoptBusy(["a"]);
     ui.render([session("a")]);
     const [branch, rename, del] = actionsOf(rowOf("a"));
     expect([branch.disabled, rename.disabled, del.disabled]).toEqual([true, true, true]);
@@ -163,7 +153,7 @@ describe("the rows", () => {
 
 describe("picking a session", () => {
   it("posts openSession for another session, veils it, and collapses the list", () => {
-    state.activeId = "a";
+    clock.adoptActive("a");
     ui.render([session("a"), session("b", { name: "Second" })]);
     nameOf(rowOf("b")).dispatchEvent(new MouseEvent("click", { bubbles: true }));
     expect(post).toHaveBeenCalledWith({ type: "openSession", id: "b" });
@@ -172,7 +162,7 @@ describe("picking a session", () => {
   });
 
   it("reloads nothing for the session already on screen: no message, no veil — the gesture only gets out of the way", () => {
-    state.activeId = "a";
+    clock.adoptActive("a");
     ui.render([session("a")]);
     nameOf(rowOf("a")).dispatchEvent(new MouseEvent("click", { bubbles: true }));
     expect(post).not.toHaveBeenCalled();
@@ -211,7 +201,7 @@ describe("picking a session", () => {
 
 describe("the home list", () => {
   it("makes the WHOLE row the control: a click, Enter and Space pick its folder", () => {
-    state.homeMode = true;
+    clock.adoptHome(true);
     ui.render([session("a")]);
     const row = rowOf("a");
     expect(row.getAttribute("role")).toBe("button");
@@ -233,7 +223,7 @@ describe("the home list", () => {
   });
 
   it("does not pick the workspace for a key that belongs to one of the row's own buttons", () => {
-    state.homeMode = true;
+    clock.adoptHome(true);
     ui.render([session("a")]);
     const renameBtn = rowOf("a").querySelector(".rename") as HTMLButtonElement;
     renameBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
@@ -243,7 +233,7 @@ describe("the home list", () => {
   });
 
   it("offers rename and delete but never branch: a branch is a session, and home has no folder for it", () => {
-    state.homeMode = true;
+    clock.adoptHome(true);
     ui.render([session("a")]);
     const keys = actionsOf(rowOf("a"));
     expect(keys.map((b) => b.className)).toEqual(["rename", "del"]);
@@ -252,8 +242,8 @@ describe("the home list", () => {
   });
 
   it("keeps a working session's keys inert here too, with the same wording as the normal row", () => {
-    state.homeMode = true;
-    state.workingIds = new Set(["a"]);
+    clock.adoptHome(true);
+    clock.adoptBusy(["a"]);
     ui.render([session("a")]);
     const [rename, del] = actionsOf(rowOf("a"));
     expect([rename.disabled, del.disabled]).toEqual([true, true]);
@@ -264,7 +254,7 @@ describe("the home list", () => {
   });
 
   it("labels the click by what it does: open a session that has a folder, repair one that has none", () => {
-    state.homeMode = true;
+    clock.adoptHome(true);
     ui.render([session("a", { folder: "/here" }), session("b", { folder: "/gone", folderMissing: true })]);
     const open = rowOf("a");
     expect(open.querySelector(".srow-open")!.textContent).toBe("Open session");
@@ -297,8 +287,8 @@ describe("the search", () => {
 
   it("does not ask about an empty field: it brings the whole list back", () => {
     vi.useFakeTimers();
-    state.sessions = [session("a"), session("b")];
-    ui.render(state.sessions);
+    clock.adoptList([session("a"), session("b")]);
+    ui.render(clock.sessions());
     search.value = "a";
     ui.applySearch("a", [{ sessionId: "a" }]);
     expect(rows().map((r) => r.dataset.id)).toEqual(["a"]);
@@ -311,8 +301,8 @@ describe("the search", () => {
   });
 
   it("filters the list on the host's reply, and drops a STALE one", () => {
-    state.sessions = [session("a"), session("b")];
-    ui.render(state.sessions);
+    clock.adoptList([session("a"), session("b")]);
+    ui.render(clock.sessions());
     search.value = "b";
     // A reply for a query the field no longer holds describes a list the user has left.
     ui.applySearch("a", [{ sessionId: "a" }]);
@@ -322,13 +312,13 @@ describe("the search", () => {
   });
 
   it("keeps the filtered list through a re-render from the host, until the field is emptied", () => {
-    state.sessions = [session("a"), session("b")];
-    ui.render(state.sessions);
+    clock.adoptList([session("a"), session("b")]);
+    ui.render(clock.sessions());
     search.value = "b";
     ui.applySearch("b", [{ sessionId: "b" }]);
     // A fresh list arrives (a turn ended, a session was renamed) but the field still holds a query.
-    state.sessions = [session("a2"), session("b2")];
-    ui.render(state.sessions);
+    clock.adoptList([session("a2"), session("b2")]);
+    ui.render(clock.sessions());
     expect(list.textContent).toBe("No session matches the search.");
     ui.applySearch("b", [{ sessionId: "b2" }]);
     expect(rows().map((r) => r.dataset.id)).toEqual(["b2"]);

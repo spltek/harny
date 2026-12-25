@@ -42,7 +42,9 @@ const ANCHORS: Record<string, string[]> = {
     // half-track repair is, so a range that slides off it must fail here, not ratchet nothing
     "follow.recoverPosition(follow.following());",
     "function releaseActive(): void {",
-    "if (activeId) workingIds.delete(activeId);",
+    // the release is the CLOCK's now (session-clock.ts, tested at 100%): the panel still says WHO
+    // ended, and the range must keep covering the sentence that says it
+    "clock.release();",
     "else if (msg.active === false) releaseActive();",
     // the COPY key — the pill's left half: what it copies, what it answers, and how long for
     "const COPIED_MS = 1200;",

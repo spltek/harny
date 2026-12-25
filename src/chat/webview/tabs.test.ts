@@ -2,6 +2,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { createTabs, type Tabs } from "./tabs";
 import { KEY_ATTR, ARGS_ATTR } from "./tips";
+import { createSessionClock, type SessionClock } from "./session-clock";
 import type { SessionInfo } from "./state";
 
 /**
@@ -18,16 +19,9 @@ import type { SessionInfo } from "./state";
 let strip: HTMLDivElement;
 let post: ReturnType<typeof vi.fn<(message: unknown) => void>>;
 let veil: ReturnType<typeof vi.fn<(name?: string) => void>>;
-let setOpenIds: ReturnType<typeof vi.fn<(ids: string[]) => void>>;
 let ui: Tabs;
 
-/** The panel's state, read through the deps every time (it moves while the strip stands still). */
-let state: {
-  activeId: string | undefined;
-  openIds: string[];
-  workingIds: Set<string>;
-  sessions: SessionInfo[];
-};
+let clock: SessionClock;
 
 const session = (id: string, extra: Partial<SessionInfo> = {}): SessionInfo =>
   ({
@@ -50,17 +44,12 @@ beforeEach(() => {
   strip = document.getElementById("tabs") as HTMLDivElement;
   post = vi.fn<(message: unknown) => void>();
   veil = vi.fn<(name?: string) => void>();
-  setOpenIds = vi.fn<(ids: string[]) => void>();
-  state = { activeId: undefined, openIds: [], workingIds: new Set(), sessions: [] };
+  clock = createSessionClock({ sessions: [], openIds: [], messages: [], config: {} as never });
   ui = createTabs(
     { strip },
     {
       post,
-      activeId: () => state.activeId,
-      openIds: () => state.openIds,
-      setOpenIds,
-      workingIds: () => state.workingIds,
-      sessions: () => state.sessions,
+      clock,
       veil,
     },
   );
@@ -72,10 +61,10 @@ afterEach(() => {
 
 describe("drawing the strip", () => {
   it("draws one tab per open session, in the order it is given, with the active one marked", () => {
-    state.openIds = ["a", "b", "c"];
-    state.activeId = "b";
-    state.sessions = [session("a"), session("b"), session("c")];
-    ui.render(state.sessions);
+    clock.adoptTabs(["a", "b", "c"]);
+    clock.adoptActive("b");
+    clock.adoptList([session("a"), session("b"), session("c")]);
+    ui.render(clock.sessions());
 
     expect(order()).toEqual(["a", "b", "c"]);
     expect(tabs().map((t) => t.classList.contains("active"))).toEqual([false, true, false]);
@@ -83,18 +72,18 @@ describe("drawing the strip", () => {
   });
 
   it("names an open id the host has not listed yet, rather than drawing an empty tab", () => {
-    state.openIds = ["ghost"];
-    state.sessions = [];
-    ui.render(state.sessions);
+    clock.adoptTabs(["ghost"]);
+    clock.adoptList([]);
+    ui.render(clock.sessions());
 
     expect(order()).toEqual(["ghost"]);
     expect(tabOf("ghost").textContent).toBe("Session");
   });
 
   it("says on the TAB when the folder is gone: the label cannot explain why tools will fail", () => {
-    state.openIds = ["a", "b"];
-    state.sessions = [session("a"), session("b", { folderMissing: true })];
-    ui.render(state.sessions);
+    clock.adoptTabs(["a", "b"]);
+    clock.adoptList([session("a"), session("b", { folderMissing: true })]);
+    ui.render(clock.sessions());
 
     expect(tabOf("b").classList.contains("missing")).toBe(true);
     expect(tabOf("b").getAttribute(KEY_ATTR)).toBe("tabs.folderGone");
@@ -108,18 +97,18 @@ describe("drawing the strip", () => {
     });
     HTMLElement.prototype.scrollIntoView = spy;
 
-    state.openIds = ["a", "b"];
-    state.activeId = "a";
-    state.sessions = [session("a"), session("b")];
-    ui.render(state.sessions);
+    clock.adoptTabs(["a", "b"]);
+    clock.adoptActive("a");
+    clock.adoptList([session("a"), session("b")]);
+    ui.render(clock.sessions());
     expect(scrolled).toEqual(["a"]);
 
     // Same active tab, new render: the strip must not be yanked again.
-    ui.render(state.sessions);
+    ui.render(clock.sessions());
     expect(scrolled).toEqual(["a"]);
 
-    state.activeId = "b";
-    ui.render(state.sessions);
+    clock.adoptActive("b");
+    ui.render(clock.sessions());
     expect(scrolled).toEqual(["a", "b"]);
     spy.mockRestore();
   });
@@ -127,10 +116,10 @@ describe("drawing the strip", () => {
 
 describe("the gestures a tab answers to", () => {
   it("asks the host to switch and raises the veil at once, naming the session", () => {
-    state.openIds = ["a", "b"];
-    state.activeId = "a";
-    state.sessions = [session("a"), session("b")];
-    ui.render(state.sessions);
+    clock.adoptTabs(["a", "b"]);
+    clock.adoptActive("a");
+    clock.adoptList([session("a"), session("b")]);
+    ui.render(clock.sessions());
 
     tabOf("b").dispatchEvent(new MouseEvent("click", { bubbles: true }));
 
@@ -139,10 +128,10 @@ describe("the gestures a tab answers to", () => {
   });
 
   it("does nothing for the tab already on screen", () => {
-    state.openIds = ["a"];
-    state.activeId = "a";
-    state.sessions = [session("a")];
-    ui.render(state.sessions);
+    clock.adoptTabs(["a"]);
+    clock.adoptActive("a");
+    clock.adoptList([session("a")]);
+    ui.render(clock.sessions());
 
     tabOf("a").dispatchEvent(new MouseEvent("click", { bubbles: true }));
 
@@ -151,10 +140,10 @@ describe("the gestures a tab answers to", () => {
   });
 
   it("closes a tab on the ×, without the × counting as a switch", () => {
-    state.openIds = ["a", "b"];
-    state.activeId = "a";
-    state.sessions = [session("a"), session("b")];
-    ui.render(state.sessions);
+    clock.adoptTabs(["a", "b"]);
+    clock.adoptActive("a");
+    clock.adoptList([session("a"), session("b")]);
+    ui.render(clock.sessions());
 
     closeOf("b").dispatchEvent(new MouseEvent("click", { bubbles: true }));
 
@@ -163,10 +152,10 @@ describe("the gestures a tab answers to", () => {
   });
 
   it("refuses to close a WORKING session's tab, and says so on the ×", () => {
-    state.openIds = ["a"];
-    state.workingIds = new Set(["a"]);
-    state.sessions = [session("a")];
-    ui.render(state.sessions);
+    clock.adoptTabs(["a"]);
+    clock.adoptBusy(["a"]);
+    clock.adoptList([session("a")]);
+    ui.render(clock.sessions());
 
     closeOf("a").dispatchEvent(new MouseEvent("click", { bubbles: true }));
 
@@ -177,12 +166,12 @@ describe("the gestures a tab answers to", () => {
   });
 
   it("reads the working set at gesture time: a turn that starts after the render still locks", () => {
-    state.openIds = ["a"];
-    state.sessions = [session("a")];
-    ui.render(state.sessions);
+    clock.adoptTabs(["a"]);
+    clock.adoptList([session("a")]);
+    ui.render(clock.sessions());
     expect(closeOf("a").getAttribute(KEY_ATTR)).toBe("tabs.close");
 
-    state.workingIds = new Set(["a"]);
+    clock.adoptBusy(["a"]);
     closeOf("a").dispatchEvent(new MouseEvent("click", { bubbles: true }));
     expect(post).not.toHaveBeenCalled();
 
@@ -191,12 +180,12 @@ describe("the gestures a tab answers to", () => {
   });
 
   it("paints the lock in place, so a status message does not rebuild the strip", () => {
-    state.openIds = ["a", "b"];
-    state.sessions = [session("a"), session("b")];
-    ui.render(state.sessions);
+    clock.adoptTabs(["a", "b"]);
+    clock.adoptList([session("a"), session("b")]);
+    ui.render(clock.sessions());
     const before = tabOf("a");
 
-    state.workingIds = new Set(["b"]);
+    clock.adoptBusy(["b"]);
     ui.applyLocks();
 
     expect(tabOf("a")).toBe(before);
@@ -208,9 +197,9 @@ describe("the gestures a tab answers to", () => {
 
 describe("the wheel", () => {
   it("scrolls the strip sideways on a vertical wheel, and only then claims the event", () => {
-    state.openIds = ["a", "b"];
-    state.sessions = [session("a"), session("b")];
-    ui.render(state.sessions);
+    clock.adoptTabs(["a", "b"]);
+    clock.adoptList([session("a"), session("b")]);
+    ui.render(clock.sessions());
     Object.defineProperty(strip, "scrollLeft", { value: 0, writable: true, configurable: true });
 
     const vertical = new WheelEvent("wheel", { deltaY: 40, deltaX: 0, cancelable: true });
@@ -252,9 +241,9 @@ describe("dragging a tab", () => {
   };
 
   it("lifts the tab into a ghost and leaves a slot that hops to where it will land", () => {
-    state.openIds = ["a", "b", "c"];
-    state.sessions = [session("a"), session("b"), session("c")];
-    ui.render(state.sessions);
+    clock.adoptTabs(["a", "b", "c"]);
+    clock.adoptList([session("a"), session("b"), session("c")]);
+    ui.render(clock.sessions());
     const box = () =>
       [...strip.children].map((el) =>
         el.classList.contains("tab-placeholder") ? "SLOT" : (el as HTMLElement).dataset.id,
@@ -279,23 +268,24 @@ describe("dragging a tab", () => {
   });
 
   it("commits the new order and tells the host", () => {
-    state.openIds = ["a", "b"];
-    state.sessions = [session("a"), session("b")];
-    ui.render(state.sessions);
+    clock.adoptTabs(["a", "b"]);
+    clock.adoptList([session("a"), session("b")]);
+    ui.render(clock.sessions());
 
     pointerDown("a");
     window.dispatchEvent(new MouseEvent("pointermove", { clientX: 120 }));
     window.dispatchEvent(new MouseEvent("pointerup"));
 
     expect(order()).toEqual(["b", "a"]);
-    expect(setOpenIds).toHaveBeenCalledWith(["b", "a"]);
+    // …and the order the strip just committed IS the clock's until the host answers.
+    expect(clock.openIds()).toEqual(["b", "a"]);
     expect(post).toHaveBeenCalledWith({ type: "reorderTabs", ids: ["b", "a"] });
   });
 
   it("posts nothing when the tab lands where it already was", () => {
-    state.openIds = ["a", "b"];
-    state.sessions = [session("a"), session("b")];
-    ui.render(state.sessions);
+    clock.adoptTabs(["a", "b"]);
+    clock.adoptList([session("a"), session("b")]);
+    ui.render(clock.sessions());
     // jsdom has no layout: two tabs of 50px side by side are the strip a drop is judged against.
     layout([0, 50]);
 
@@ -306,13 +296,13 @@ describe("dragging a tab", () => {
 
     expect(order()).toEqual(["a", "b"]);
     expect(post).not.toHaveBeenCalled();
-    expect(setOpenIds).not.toHaveBeenCalled();
+    expect(clock.openIds()).toEqual(["a", "b"]);
   });
 
   it("cancelling snaps the strip back to the host's order and posts nothing", () => {
-    state.openIds = ["a", "b"];
-    state.sessions = [session("a"), session("b")];
-    ui.render(state.sessions);
+    clock.adoptTabs(["a", "b"]);
+    clock.adoptList([session("a"), session("b")]);
+    ui.render(clock.sessions());
 
     pointerDown("a");
     window.dispatchEvent(new MouseEvent("pointermove", { clientX: 120 }));
@@ -326,10 +316,10 @@ describe("dragging a tab", () => {
   it("a drag does not also switch session on the click it leaves behind", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
-    state.openIds = ["a", "b"];
-    state.activeId = "a";
-    state.sessions = [session("a"), session("b")];
-    ui.render(state.sessions);
+    clock.adoptTabs(["a", "b"]);
+    clock.adoptActive("a");
+    clock.adoptList([session("a"), session("b")]);
+    ui.render(clock.sessions());
 
     pointerDown("b");
     window.dispatchEvent(new MouseEvent("pointermove", { clientX: 200 }));
@@ -345,9 +335,9 @@ describe("dragging a tab", () => {
   });
 
   it("gives up on a drag whose tab was rebuilt out from under it", () => {
-    state.openIds = ["a", "b"];
-    state.sessions = [session("a"), session("b")];
-    ui.render(state.sessions);
+    clock.adoptTabs(["a", "b"]);
+    clock.adoptList([session("a"), session("b")]);
+    ui.render(clock.sessions());
     pointerDown("a");
     window.dispatchEvent(new MouseEvent("pointermove", { clientX: 120 }));
 
@@ -362,9 +352,9 @@ describe("dragging a tab", () => {
   });
 
   it("ignores a pointerdown that is not a drag handle: the × and anything outside a tab", () => {
-    state.openIds = ["a"];
-    state.sessions = [session("a")];
-    ui.render(state.sessions);
+    clock.adoptTabs(["a"]);
+    clock.adoptList([session("a")]);
+    ui.render(clock.sessions());
 
     closeOf("a").dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 10 }));
     window.dispatchEvent(new MouseEvent("pointermove", { clientX: 120 }));
@@ -380,9 +370,9 @@ describe("dragging a tab", () => {
   });
 
   it("scrolls the strip while the pointer is held near one of its edges", () => {
-    state.openIds = ["a", "b"];
-    state.sessions = [session("a"), session("b")];
-    ui.render(state.sessions);
+    clock.adoptTabs(["a", "b"]);
+    clock.adoptList([session("a"), session("b")]);
+    ui.render(clock.sessions());
     Object.defineProperty(strip, "scrollLeft", { value: 100, writable: true });
     strip.getBoundingClientRect = () =>
       ({ left: 0, right: 200, width: 200, top: 0, bottom: 20, height: 20 }) as DOMRect;

@@ -23,6 +23,9 @@ import { createFocus } from "./focus";
 import { icon, toolIcon } from "../icons";
 import { setFold, toggleMarkup } from "./fold";
 import { createSessionList } from "./session-list";
+// Which session is on screen, the tabs, who is working, the window's folder and the two sequence
+// counters that refuse a stale push: state and rules in one place, handed to the lists that draw it.
+import { createSessionClock } from "./session-clock";
 // The tab strip: its tabs, the wheel that scrolls it sideways, the drag that reorders it and the
 // lock a working session holds over its own × (see tabs.ts).
 import { createTabs } from "./tabs";
@@ -194,16 +197,11 @@ const init = JSON.parse(
   (document.getElementById("harny-view-init") as HTMLScriptElement).textContent ?? "{}",
 ) as InitState;
 
-let activeId: string | undefined = init.activeId;
-let openIds: string[] = init.openIds || [];
-let currentSessions: SessionInfo[] = init.sessions || [];
-/** Folders open in the window (host truth): 1 is the only state Harny can work in. */
-let workspaceFolderCount = init.config?.workspaceFolderCount ?? 0;
-/** The window's root path as the host reports it — it may no longer exist on disk. */
-let workspaceFolder: string | undefined = init.config?.workspaceFolder;
-/** No single folder open: the HOME state, where a list row chooses a WORKSPACE. */
-let homeMode = init.config?.workspaceReady === false;
-let workingIds = new Set<string>(init.workingIds || []);
+// ── Where we are ──
+// Which session is on screen, the open tabs, who is working, the window's folder and the two
+// sequence counters that refuse a stale push: all of it is the session CLOCK (see session-clock.ts),
+// handed to the surfaces that draw a session instead of a fistful of thunks.
+const clock = createSessionClock(init);
 
 // ── The live turn ──
 // The streaming surfaces and the state that decides which of them a chunk belongs to live in
@@ -236,7 +234,7 @@ const attach = createAttachments({
 // back as text and the drafts that survive a webview reload live in `composition.ts`. Here is
 // only the box and the chip queue it reads and writes.
 const compositions = createCompositions({
-  activeId: () => activeId,
+  activeId: () => clock.activeId(),
   text: () => inputEl.value,
   setText: (text) => {
     inputEl.value = text;
@@ -264,11 +262,7 @@ const sessionList = createSessionList(
   { list: sessionsEl, search: sessionSearchInput },
   {
     post: (message) => vscode.postMessage(message),
-    activeId: () => activeId,
-    openIds: () => openIds,
-    workingIds: () => workingIds,
-    homeMode: () => homeMode,
-    sessions: () => currentSessions,
+    clock,
     veil: showSwitchVeil,
     collapse: () => setSessionsExpanded(false),
   },
@@ -283,13 +277,7 @@ const tabs = createTabs(
   { strip: tabsEl },
   {
     post: (message) => vscode.postMessage(message),
-    activeId: () => activeId,
-    openIds: () => openIds,
-    setOpenIds: (ids) => {
-      openIds = ids;
-    },
-    workingIds: () => workingIds,
-    sessions: () => currentSessions,
+    clock,
     veil: showSwitchVeil,
   },
 );
@@ -302,7 +290,7 @@ const { render: renderTabs, applyLocks: applyTabLocks } = tabs;
  *  every status message while a session works. */
 function applyWorkingRows(): void {
   for (const row of document.querySelectorAll<HTMLElement>(".srow")) {
-    const w = workingIds.has(row.dataset.id ?? "");
+    const w = clock.workingIds().has(row.dataset.id ?? "");
     row.classList.toggle("is-working", w);
     for (const b of row.querySelectorAll("button")) b.disabled = w;
   }
@@ -366,7 +354,7 @@ const toolOutput = createToolOutput({ syncLedger: () => follow.syncLedger() });
 const homeShell = createHomeShell({
   messages: messagesEl,
   init,
-  workspace: () => ({ folder: workspaceFolder, count: workspaceFolderCount }),
+  workspace: () => clock.workspace(),
   post: (msg) => vscode.postMessage(msg as Parameters<typeof vscode.postMessage>[0]),
   afterPaint: updateTranscriptActions,
   expandSessions: () => setSessionsExpanded(true),
@@ -555,7 +543,7 @@ const focus = createFocus({
   getState: () => vscode.getState() as Record<string, unknown> | undefined,
   setState: (state) => vscode.setState(state),
   draftKey,
-  activeId: () => activeId,
+  activeId: () => clock.activeId(),
   pendingTools: () => pendingToolCalls.values(),
   currentThinking: () => turn.thinking(),
   fold: setBodyFold,
@@ -638,7 +626,7 @@ function addOldSummariesLine(count: number): HTMLDivElement {
 function renderMessages(msgs: ChatMsg[]): boolean {
   // A transcript that SHRANK was rewritten in the middle (a compaction, a ✂ cut, a
   // branch): the positionally-keyed open sections no longer point at what they did.
-  viewMemory.noteSize(activeId, msgs.length);
+  viewMemory.noteSize(clock.activeId(), msgs.length);
   turn.noteHistory(msgs.length);
   const outputs = new Map<string, string>();
   for (const m of msgs) {
@@ -873,12 +861,13 @@ const steer = createSteer({
 });
 
 function send(): void {
+  const activeId = clock.activeId();
   if (!activeId) return;
   // A dead workspace folder: the run must not even START. The host refuses it anyway, but the
   // optimistic "Working…" this function paints would then hang for ever — nothing would ever
   // arrive to clear it (reported from the field: play with an image, "Working…" until reload).
   // One gesture is left: re-point the session, which is the only way forward.
-  if (currentSessions.find((s) => s.id === activeId)?.folderMissing) {
+  if (clock.sessions().find((s) => s.id === activeId)?.folderMissing) {
     vscode.postMessage({ type: "openSessionFolder", id: activeId });
     return;
   }
@@ -1239,7 +1228,7 @@ sessionHead.addEventListener("click", () => {
 // indicator anymore — the tone is the color/label of the bubble + this blink.
 // The two in-panel dialogs the host asks for: `modal` in, `modalResponse` out (modals.ts).
 const alertDialog = createAlertModal({ post: (m) => vscode.postMessage(m) });
-const nameDialog = createNameModal({ post: (m) => vscode.postMessage(m), sessions: () => currentSessions });
+const nameDialog = createNameModal({ post: (m) => vscode.postMessage(m), sessions: () => clock.sessions() });
 
 // DB compaction (VACUUM): the modal, the report and the "All sessions" knobs live in db-vacuum.ts.
 const dbVacuum = createDbVacuum({ post: (m) => vscode.postMessage(m) });
@@ -1264,7 +1253,7 @@ const guardrails = createGuardrails({
   post: (message) => vscode.postMessage(message),
   setTip,
   label,
-  activeId: () => activeId,
+  activeId: () => clock.activeId(),
   locked: () => runChrome.isActive(),
 });
 const skillsCard = document.getElementById("skills-card") as HTMLDivElement;
@@ -1511,19 +1500,13 @@ function endTurn(): void {
  * (a run ending, a terminal message, a status that drops the list), so it is written once. Deleting
  * an id we do not have is not an error and not a case: the guard is for the type, not for a state. */
 function releaseActive(): void {
-  if (activeId) workingIds.delete(activeId);
+  clock.release();
 }
 
 // ── Mode + Parallel: the two behaviour pills, and what the run in flight enforces ──
 // The CHOICE on screen, the policy the run is actually using, what a click would do to it, what
 // Restricted Mode refuses to offer and the dropdown's own gestures all live in `policy.ts`. Here
 // is the state it reads that the panel owns (a run is live) and the lock table it re-patches.
-/** Highest config sequence applied: older async config pushes are IGNORED, so a
- * slow response can never clobber the current mode/controls with a stale one. */
-let lastConfigSeq = -1;
-/** Last `switchView` applied (see the stale-switch guard). */
-let lastSwitchSeq = 0;
-
 const policy = createPolicy({
   els: {
     modeSelect: modeSelectEl,
@@ -1549,7 +1532,7 @@ const policy = createPolicy({
 // sentences, and every reader of `isActive()` above is a closure that runs later.
 const runChrome = createRunChrome({
   els: { sendBtn, abortBtn, attachBtn, inputEl },
-  activeSession: () => activeId,
+  activeSession: () => clock.activeId(),
   releaseActive,
   applyWorkingLock,
   applyWorkingRows,
@@ -1623,7 +1606,7 @@ window.addEventListener("message", (e) => {
   // just switched TO can arrive before its `switchView` (the switch awaits a config
   // build), and it must never be drawn into the tab you are leaving. Dropping it
   // loses nothing: the switchView replays that session's whole live turn.
-  if (typeof msg.sessionId === "string" && msg.sessionId !== activeId) return;
+  if (typeof msg.sessionId === "string" && msg.sessionId !== clock.activeId()) return;
   switch (msg.type) {
     case "toolScope": {
       // The HOST is the truth (it persisted the value). The scope normally rides on every `config`
@@ -1898,7 +1881,7 @@ window.addEventListener("message", (e) => {
       const wasAtEnd = follow.atEnd();
       // Sections survive the rebuild too (the ANCHOR below owns the scroll): folding
       // everything back on every run-end refresh is the same loss as on a switch.
-      viewMemory.stash(activeId);
+      viewMemory.stash(clock.activeId());
       follow.wipeTranscript();
       // The reset drops the stale reference to any previously appended compaction bubble (already
       // wiped with the container) so a later auto-compaction shows a fresh one.
@@ -1906,7 +1889,7 @@ window.addEventListener("message", (e) => {
       document.body.classList.remove("no-workspace");
       if (homeShell.workspaceLocked({ workspaceReady: msg.workspaceReady })) {
         homeShell.renderWorkspaceShell();
-      } else if (!activeId) {
+      } else if (!clock.activeId()) {
         homeShell.renderEmptyShell();
       } else if (!renderMessages(msg.messages || [])) {
         homeShell.addWelcome();
@@ -1927,7 +1910,7 @@ window.addEventListener("message", (e) => {
       // to the prompt so the user can keep typing from the clean point.
       if (Array.isArray(msg.skills)) renderSkills(msg.skills);
       // Open sections back, scroll NOT (the anchor below is authoritative there).
-      viewMemory.restore(activeId);
+      viewMemory.restore(clock.activeId());
       // The content is settled: the END for whoever was at it, the ANCHOR for whoever had parked.
       // Off the clock is not a reason to refuse: this position belonged to the reader.
       follow.recoverPosition(wasAtEnd, () => follow.restoreAnchor(anchor));
@@ -1965,7 +1948,7 @@ window.addEventListener("message", (e) => {
       for (const m of meta) {
         // A row exists only for a session this list knows: anything else (another
         // folder's session, a stale id) has nothing to patch.
-        const known = currentSessions.find((s) => s.id === m?.id);
+        const known = clock.sessions().find((s) => s.id === m?.id);
         if (!known) continue;
         known.updatedAt = m.updatedAt;
         known.createdAt = m.createdAt;
@@ -1986,8 +1969,8 @@ window.addEventListener("message", (e) => {
       // the ranks are the HOST's (`SessionManager.list()` sorts most recent first,
       // `sessionsForView()` keeps this folder ahead of sessions open elsewhere), so the
       // view only has to draw it. Nothing else is touched — this is not a switchView.
-      currentSessions = Array.isArray(msg.sessions) ? (msg.sessions as SessionInfo[]) : [];
-      renderSessions(currentSessions);
+      clock.adoptList(Array.isArray(msg.sessions) ? (msg.sessions as SessionInfo[]) : []);
+      renderSessions(clock.sessions());
       break;
     }
     case "modal": {
@@ -2047,7 +2030,7 @@ window.addEventListener("message", (e) => {
       break;
     }
     case "status":
-      if (Array.isArray(msg.workingIds)) workingIds = new Set(msg.workingIds as string[]);
+      if (Array.isArray(msg.workingIds)) clock.adoptBusy(msg.workingIds as string[]);
       // …and when the host says THIS session is not streaming while sending no list at all, the list
       // we are holding is the previous one: a set that outlives the turn keeps `sessionBusy()` true
       // and the Follow lit over nothing (see `endTurn`, the same sentence from the other side). The
@@ -2065,7 +2048,7 @@ window.addEventListener("message", (e) => {
       // The host is loading/activating a session right now. The name is resolved from
       // the list we ALREADY have (the tab's own title): asking the host for it would
       // add a `SELECT *` to the very click we are trying to make feel fast.
-      showSwitchVeil(typeof msg.id === "string" ? currentSessions.find((s) => s.id === msg.id)?.name : undefined);
+      showSwitchVeil(typeof msg.id === "string" ? clock.sessions().find((s) => s.id === msg.id)?.name : undefined);
       break;
     case "switchView": {
       // Incremental tab switch WITHOUT reloading the page: the streaming state
@@ -2077,10 +2060,9 @@ window.addEventListener("message", (e) => {
       // older one last would show the tab you already left — with the config of the
       // current one.
       if (typeof msg.switchSeq === "number") {
-        if (msg.switchSeq < lastSwitchSeq) break;
-        lastSwitchSeq = msg.switchSeq;
+        if (!clock.acceptSwitch(msg.switchSeq, undefined)) break;
       }
-      if (typeof msg.configSeq === "number") lastConfigSeq = Math.max(lastConfigSeq, msg.configSeq);
+      clock.acceptSwitch(undefined, msg.configSeq);
       // The state is here: whatever was being opened is on screen now.
       hideSwitchVeil();
       renderViewState({
@@ -2139,8 +2121,7 @@ window.addEventListener("message", (e) => {
       // Ignore a STALE config push: an older async response can resolve after a
       // newer one and would otherwise revert the mode/controls it carries.
       if (typeof msg.configSeq === "number") {
-        if (msg.configSeq < lastConfigSeq) break;
-        lastConfigSeq = msg.configSeq;
+        if (!clock.acceptConfig(msg.configSeq)) break;
       }
       modelController.render(msg.config || {});
       renderThinkingSelect(msg.config || {});
@@ -2206,7 +2187,8 @@ window.addEventListener("message", (e) => {
 // "is this session running" they are fed with, and the pass every path to a run goes through.
 /** Is the session ON SCREEN streaming? The one reading the per-session locks use. */
 function sessionBusy(): boolean {
-  return runChrome.isActive() || (!!activeId && workingIds.has(activeId));
+  const activeId = clock.activeId();
+  return runChrome.isActive() || (!!activeId && clock.workingIds().has(activeId));
 }
 
 const locks = createLockTable({
@@ -2257,7 +2239,7 @@ function applyLocks(): void {
   // the worst one, since a send is when a reload costs a run.
   const snap: LockSnapshot = {
     activeBusy: sessionBusy(),
-    anyBusy: workingIds.size > 0 || runChrome.isActive(),
+    anyBusy: clock.workingIds().size > 0 || runChrome.isActive(),
     thinkingCapable,
   };
   locks.apply(snap);
@@ -2317,9 +2299,9 @@ function renderViewState(state: {
   config: ConfigState;
   workingIds?: string[];
 }): void {
-  openIds = state.openIds || [];
-  const prevActiveId = activeId;
-  activeId = state.activeId;
+  clock.adoptTabs(state.openIds || []);
+  const activeId = state.activeId;
+  const prevActiveId = clock.adoptActive(activeId);
   // The prompt AND its attachments belong to the SESSION: park the one you are
   // leaving, bring back the one you are entering. Nothing is thrown away, so a
   // half-written prompt (and the files picked for it) survives a tab switch.
@@ -2329,30 +2311,29 @@ function renderViewState(state: {
     viewMemory.stash(prevActiveId);
   }
   // A session that no longer exists (closed tab, deleted): free its draft.
-  compositions.prune(openIds);
-  viewMemory.prune(openIds);
+  compositions.prune(clock.openIds());
+  viewMemory.prune(clock.openIds());
   // Focus is per session too: a closed tab's arming goes with it (see `focus.prune`)…
-  focus.prune(openIds);
+  focus.prune(clock.openIds());
   // …and the mode on screen is THIS session's, applied before anything is drawn: a switch back to
   // a working session re-opens the section it is inside in `restoreLiveStream` right after, and
   // that replay asks `focus.armed()` — so the value must already be the new session's.
   focus.applyFor(activeId);
   // The HOME state is decided per RENDER: the same list selects sessions with a root and
   // chooses a WORKSPACE without one (see `renderHomeRow` in session-list.ts).
-  workspaceFolderCount = state.config?.workspaceFolderCount ?? workspaceFolderCount;
-  workspaceFolder = state.config?.workspaceFolder ?? workspaceFolder;
+  clock.adoptWorkspace(state.config);
   // …but a SESSION that is open wins: with no usable folder the workspace is what the user
   // has to replace, and replacing it needs no chat — while taking the chat away from a
   // session that is still RUNNING leaves a live turn with no STOP button and a transcript
   // streaming into a hero (seen in the field). Home is for "nothing to talk to".
   const showHome = homeShell.workspaceLocked(state.config || {}) && !activeId;
-  homeMode = showHome;
+  clock.adoptHome(showHome);
   // An omitted list means "unchanged": keep the one already rendered (see the
   // `sessions?` note on the parameter type).
-  if (state.sessions) currentSessions = state.sessions;
-  workingIds = new Set(state.workingIds || []);
-  renderSessions(currentSessions);
-  renderTabs(currentSessions);
+  clock.adoptList(state.sessions);
+  clock.adoptBusy(state.workingIds);
+  renderSessions(clock.sessions());
+  renderTabs(clock.sessions());
   modelController.render(state.config || {});
   renderThinkingSelect(state.config || {});
   // Trust BEFORE the mode: applyMode decides what the menu may offer.
@@ -2528,8 +2509,8 @@ ctlToggle.setAttribute("aria-expanded", String(!collapsedDefault));
 // stack above, and BEFORE the first transcript render — so the first live section of a run that
 // resumes with the panel reopening (a reload mid-stream) opens exactly as it would have without
 // the reload.
-focus.seedLegacy(activeId);
-focus.applyFor(activeId);
+focus.seedLegacy(clock.activeId());
+focus.applyFor(clock.activeId());
 // The HOST is authoritative for mode + Parallel: the panel reflects
 // `init.config` and must NOT reset them to defaults on load. A webview can also be
 // recreated under us (a window reload, an extension update — the view is registered
@@ -2548,12 +2529,12 @@ restoreLiveStream(init);
 if (init.compacting) turn.ensureCompaction();
 // The initial render did not switch session (prev === active), so the parked draft
 // of the session we are opening is restored HERE.
-compositions.restore(activeId);
+compositions.restore(clock.activeId());
 runChrome.setStreaming(!!init.streaming);
 pending.render(init.pending || []);
-if (activeId) vscode.postMessage({ type: "getConfig" });
+if (clock.activeId()) vscode.postMessage({ type: "getConfig" });
 // Opening the panel on a session lands the caret in the prompt.
-if (activeId) focusPrompt();
+if (clock.activeId()) focusPrompt();
 
 // ── Esc closes the TOP-MOST overlay only (LIFO) ──
 // ONE dispatcher instead of a listener per modal: with nested modals open (e.g.
