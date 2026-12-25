@@ -67,7 +67,7 @@ commit `test(<mod>): kill the survivors`.
 - [x] `pending-input-queue`
 - [x] `panel-modal-queue`
 - [x] `notice-policy`
-- [ ] `panel-width`
+- [x] `panel-width`
 - [ ] `pending-open`
 - [ ] `temperature`
 - [ ] `telemetry`
