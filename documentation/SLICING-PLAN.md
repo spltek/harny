@@ -74,7 +74,7 @@ commit `test(<mod>): kill the survivors`.
 - [x] `workspace-trust`
 - [x] `workspace-watch`
 - [x] `workspace-actions`
-- [ ] `context-over-notes`
+- [x] `context-over-notes`
 - [ ] `session-live-state`
 - [ ] `session-registry`
 - [ ] `stream-tee`

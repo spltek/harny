@@ -1205,6 +1205,11 @@
       "measured": "2026-12-25",
       "mutants": 30,
       "survivors": []
+    },
+    "context-over-notes": {
+      "measured": "2026-12-25",
+      "mutants": 33,
+      "survivors": []
     }
   }
 }

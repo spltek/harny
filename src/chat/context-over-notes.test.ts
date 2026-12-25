@@ -11,6 +11,9 @@ describe("context-over-notes", () => {
     expect(compactTokens(412_000)).toBe("412k");
     expect(compactTokens(1_500_000)).toBe("1.5M");
     expect(compactTokens(1_000_000)).toBe("1M");
+    // The ".0" is DROPPED, not truncated: the whole suffix goes, and nothing else.
+    expect(compactTokens(2_000_000)).toBe("2M");
+    expect(compactTokens(1_250_000)).toBe("1.3M");
   });
 
   it("is over the context only when the fill is STRICTLY above what it can read", () => {
@@ -35,5 +38,7 @@ describe("context-over-notes", () => {
     // must say that the compaction already had its turn — otherwise the reader retries it.
     expect(note).toContain("compacting made no room");
     expect(note).toContain("not sent");
+    // A refusal that names no way out is a dead end: the two exits are in the same breath.
+    expect(note).toContain("Use a bigger model or raise the context.");
   });
 });

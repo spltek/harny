@@ -21,10 +21,16 @@ export interface ContextOverFacts {
   usable: number;
 }
 
+/** One decimal, but only when it says something: 1.0 → "1", 1.5 → "1.5". */
+function oneDecimal(value: number): string {
+  const fixed = value.toFixed(1);
+  return fixed.endsWith(".0") ? fixed.slice(0, -2) : fixed;
+}
+
 /** 412000 → "412k", 1500000 → "1.5M": the shape the panel's footer prints. */
 export function compactTokens(n: number): string {
-  if (n >= 1_000_000) return (n / 1_000_000).toFixed(1).replace(/\.0$/, "") + "M";
-  if (n >= 1_000) return (n / 1_000).toFixed(1).replace(/\.0$/, "") + "k";
+  if (n >= 1_000_000) return oneDecimal(n / 1_000_000) + "M";
+  if (n >= 1_000) return oneDecimal(n / 1_000) + "k";
   return String(n);
 }
 
