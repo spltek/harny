@@ -181,8 +181,6 @@ export function createGuardrails(deps: GuardrailsDeps): Guardrails {
 
   /** Build the editable fields once, from the host-provided ranges. */
   function buildLgFields(): void {
-    if (lgRanges.length === 0) return;
-    lgFields.innerHTML = "";
     for (const r of lgRanges) {
       // The label NAMES the parameter and the tip EXPLAINS it: one catalog key per field, so a
       // translation can never leave the two describing different things.
@@ -213,22 +211,20 @@ export function createGuardrails(deps: GuardrailsDeps): Guardrails {
       range.setAttribute("aria-label", nameText);
       // Each field carries its own domain (the host sends min/max/step per parameter), so the
       // box masks and steps exactly like the track beside it — no table of constants to sync.
-      lgFieldMap.set(
-        r.key,
-        createNumberField({
-          input: value,
-          range,
-          bounds: { min: r.min, max: r.max, step: r.step, integer: r.integer === true },
-          commit: (v) => {
-            if (v === null) return;
-            setLgField(r.key, v);
-            sendLoopGuardOverrides();
-          },
-        }),
-      );
+      const field = createNumberField({
+        input: value,
+        range,
+        bounds: { min: r.min, max: r.max, step: r.step, integer: r.integer === true },
+        commit: (v) => {
+          if (v === null) return;
+          setLgField(r.key, v);
+          sendLoopGuardOverrides();
+        },
+      });
+      lgFieldMap.set(r.key, field);
       // Live drag: mirror the value into its box and push (rAF-throttled).
       range.addEventListener("input", () => {
-        lgFieldMap.get(r.key)?.render(Number(range.value));
+        field.render(Number(range.value));
         sendLoopGuardOverridesThrottled();
       });
       range.addEventListener("change", sendLoopGuardOverrides);
@@ -358,7 +354,7 @@ export function createGuardrails(deps: GuardrailsDeps): Guardrails {
     let needFill = lgLastLevel !== level || lgLastSession !== session;
     const ranges = lgRangesOf(config.loopGuardRanges);
     if (ranges) {
-      if (JSON.stringify(ranges) !== JSON.stringify(lgRanges)) lgRanges = ranges;
+      lgRanges = ranges;
       if (!lgFieldsBuilt) {
         buildLgFields();
         needFill = true;

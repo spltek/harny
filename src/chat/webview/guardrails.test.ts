@@ -263,6 +263,195 @@ describe("the Loop Guard sensitivity", () => {
   });
 });
 
+describe("the push, when the host sends something odd", () => {
+  /** A push with fields the host is not supposed to send: the card reads them defensively. */
+  const odd = (patch: Record<string, unknown>): ConfigState =>
+    ({ loopGuardRanges: RANGES, loopGuardPresets: PRESETS, loopGuard: "medium", ...patch }) as unknown as ConfigState;
+
+  it("a cap that is not a finite number falls back to the default 4, not to the ceiling", () => {
+    for (const bad of [Number.POSITIVE_INFINITY, Number.NaN, Number.NEGATIVE_INFINITY]) {
+      guardrails.render(config({ maxParallelSubAgents: bad }));
+      expect(parValue().value, String(bad)).toBe("4");
+      expect(parRange().value, String(bad)).toBe("4");
+    }
+  });
+
+  it("keeps the ranges it has when the push sends none, an empty list or plain garbage", () => {
+    guardrails.render(odd({ loopGuardRanges: {}, loopGuard: "low" }));
+    expect(lgFields().querySelectorAll(".lg-field").length).toBe(2);
+    expect(fieldValue("compactAt").value).toBe("85");
+
+    guardrails.render(odd({ loopGuardRanges: [], loopGuard: "high" }));
+    expect(fieldValue("compactAt").value).toBe("60");
+  });
+
+  it("a push with a different level refills the fields from that level's preset", () => {
+    guardrails.render(config({ loopGuard: "high" }));
+    expect(fieldValue("compactAt").value).toBe("60");
+    expect(fieldValue("reserve").value).toBe("0.6");
+  });
+
+  it("a preset that names no value for a field leaves that field blank", () => {
+    document.body.innerHTML = html;
+    const fresh = createGuardrails({
+      post,
+      setTip: (node, key, args) => setTip(node, key, args),
+      label,
+      activeId: () => activeId,
+      locked: () => locked,
+    });
+    fresh.render(odd({ loopGuardPresets: { medium: { compactAt: 75 } } }));
+    expect(fieldValue("compactAt").value).toBe("75");
+    expect(fieldValue("reserve").value).toBe("");
+
+    // …and the missing value is not quietly written into the track either: on a page whose track
+    // is a plain box, that would show up as NaN.
+    const plain = document.createElement("input");
+    plain.id = "lgr-reserve";
+    plain.type = "text";
+    fieldRange("reserve").replaceWith(plain);
+    activeId = "s2";
+    fresh.render(odd({ loopGuardPresets: { medium: { compactAt: 75 } } }));
+    expect(plain.value).toBe("");
+  });
+});
+
+describe("what the fields are built from and what they refuse", () => {
+  it("builds each field as a plain text box, keyboard by domain, dressed for the grid", () => {
+    const integer = fieldValue("compactAt");
+    expect(integer.type).toBe("text");
+    expect(integer.inputMode).toBe("numeric");
+    expect(integer.className).toBe("num-input lg-value");
+    expect(fieldValue("reserve").inputMode).toBe("decimal");
+    expect(fieldRange("compactAt").className).toBe("lg-range");
+  });
+
+  it("an integer field's box refuses the decimal separator, the track beside it does not", () => {
+    const box = fieldValue("compactAt");
+    box.value = "7";
+    box.setSelectionRange(1, 1);
+    const dot = new InputEvent("beforeinput", { data: ".", inputType: "insertText", cancelable: true });
+    box.dispatchEvent(dot);
+    expect(dot.defaultPrevented).toBe(true);
+
+    const digit = new InputEvent("beforeinput", { data: "1", inputType: "insertText", cancelable: true });
+    box.dispatchEvent(digit);
+    expect(digit.defaultPrevented).toBe(false);
+  });
+});
+
+describe("the saved params against the domain of the field", () => {
+  it("clamps a saved param to the range the host gave the field", () => {
+    activeId = "s2";
+    guardrails.render(config({ loopGuardParams: { compactAt: 200 } }));
+    expect(fieldRange("compactAt").value).toBe("90");
+    expect(fieldValue("compactAt").value).toBe("90");
+  });
+
+  it("still fills the box of a field whose slider left the page", () => {
+    fieldRange("compactAt").remove();
+    radio("low").checked = true;
+    radio("low").dispatchEvent(new Event("change"));
+    expect(fieldValue("compactAt").value).toBe("85");
+  });
+
+  it("shrugs at a range key that arrives after the fields were already built", () => {
+    activeId = "s2";
+    guardrails.render(
+      config({
+        loopGuardRanges: [...RANGES, { key: "ghost", min: 0, max: 10, step: 1, integer: true }],
+        loopGuardPresets: { medium: { compactAt: 75, reserve: 0.4, ghost: 7 } },
+      }),
+    );
+    expect(fieldValue("compactAt").value).toBe("75");
+    expect(sentOf("setLoopGuardOverrides")).toEqual([]);
+  });
+});
+
+describe("a level change starts over", () => {
+  it("drops the saved params for the preset of the level just picked", () => {
+    activeId = "s2";
+    guardrails.render(config({ loopGuardParams: { compactAt: 70 } }));
+    expect(fieldValue("compactAt").value).toBe("70");
+
+    radio("low").checked = true;
+    radio("low").dispatchEvent(new Event("change"));
+    expect(sentOf("setLoopGuard")).toEqual([{ type: "setLoopGuard", value: "low" }]);
+    expect(fieldValue("compactAt").value).toBe("85");
+    expect(fieldValue("reserve").value).toBe("0.2");
+  });
+
+  it("with no radio checked at all the card answers medium", () => {
+    guardrails.render(config({ loopGuard: "high" }));
+    expect(fieldValue("compactAt").value).toBe("60");
+
+    for (const r of radios()) r.checked = false;
+    radio("low").dispatchEvent(new Event("change"));
+    expect(sentOf("setLoopGuard")).toEqual([{ type: "setLoopGuard", value: "medium" }]);
+    expect(fieldValue("compactAt").value).toBe("75");
+    expect(fieldValue("reserve").value).toBe("0.4");
+  });
+});
+
+describe("the drag, end to end", () => {
+  it("posts once per frame, and again on the next frame", async () => {
+    const range = fieldRange("compactAt");
+    range.value = "65";
+    range.dispatchEvent(new Event("input"));
+    range.value = "70";
+    range.dispatchEvent(new Event("input"));
+    expect(sentOf("setLoopGuardOverrides")).toEqual([]);
+    await frame();
+    expect(sentOf("setLoopGuardOverrides")).toEqual([
+      { type: "setLoopGuardOverrides", overrides: { compactAt: 70, reserve: 0.4 } },
+    ]);
+
+    range.value = "60";
+    range.dispatchEvent(new Event("input"));
+    await frame();
+    expect(sentOf("setLoopGuardOverrides").length).toBe(2);
+    expect(sentOf("setLoopGuardOverrides").at(-1)).toEqual({
+      type: "setLoopGuardOverrides",
+      overrides: { compactAt: 60, reserve: 0.4 },
+    });
+  });
+
+  it("a settled drag writes what it sent back into the box", () => {
+    const range = fieldRange("compactAt");
+    range.value = "60";
+    range.dispatchEvent(new Event("change"));
+    expect(fieldValue("compactAt").value).toBe("60");
+    expect(sentOf("setLoopGuardOverrides")).toEqual([
+      { type: "setLoopGuardOverrides", overrides: { compactAt: 60, reserve: 0.4 } },
+    ]);
+  });
+
+  it("leaves out of the map a slider the page no longer has", () => {
+    fieldRange("compactAt").remove();
+    fieldValue("reserve").value = "0.5";
+    fieldValue("reserve").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    expect(sentOf("setLoopGuardOverrides")).toEqual([{ type: "setLoopGuardOverrides", overrides: { reserve: 0.5 } }]);
+  });
+
+  it("leaves out of the map a slider that reports no number at all", () => {
+    const broken = document.createElement("input");
+    broken.id = "lgr-compactAt";
+    broken.type = "text";
+    broken.value = "nope";
+    fieldRange("compactAt").replaceWith(broken);
+    fieldValue("reserve").value = "0.5";
+    fieldValue("reserve").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    expect(sentOf("setLoopGuardOverrides")).toEqual([{ type: "setLoopGuardOverrides", overrides: { reserve: 0.5 } }]);
+  });
+
+  it("a typed decimal in the cap box commits a whole number, rounded", () => {
+    parValue().value = "4.7";
+    parValue().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    expect(sentOf("setMaxParallelSubAgents")).toEqual([{ type: "setMaxParallelSubAgents", value: 5 }]);
+    expect(parValue().value).toBe("5");
+  });
+});
+
 describe("the OFF / locked state", () => {
   it("level off dims the fields and disables the row; the response flag is frozen too", () => {
     guardrails.render(config({ loopGuard: "off" }));

@@ -29,7 +29,8 @@ test split cherry-picks cleanly.
 4. Stryker config for the slice in the **same commit**; `mutation-gate --update` only upward.
 5. No new `as any`. One module per commit. No `Co-Authored-By`.
 6. Before commit: `node build/scripts/build-webview.mjs` (bundle-fresh) then `npm run check`.
-   After commit: `node build/scripts/harny-check-ranges.mjs`.
+   After commit: `npx vitest run --config tests/vitest.config.mts tests/guards/ratchet-anchors.test.ts`
+   (the range anchors — part of `npm run check`; `harny-check-ranges.mjs` never existed here).
 
 ## Phase 0 — reset (5 min)
 
@@ -62,7 +63,7 @@ commit `test(<mod>): kill the survivors`.
 - [x] `modals` (`webview/`)
 - [x] `sessions-manager` (`webview/`)
 - [x] `compaction-policy` (`webview/`)
-- [ ] `guardrails` (`webview/`)
+- [x] `guardrails` (`webview/`)
 - [ ] `pending-input-queue`
 - [ ] `panel-modal-queue`
 - [ ] `notice-policy`
@@ -129,7 +130,7 @@ npx tsc --noEmit && npx tsc -p tsconfig.webview.json --noEmit
 node build/scripts/build-webview.mjs           # required before committing webview source
 npx stryker run tests/mutation/<conf>.json     # writes .cache/mutation/mutation.json
 node build/scripts/mutation-gate.mjs <name> [--update]   # no NEW survivor
-node build/scripts/harny-check-ranges.mjs      # run AFTER the commit (MISMATCH before)
+npx vitest run --config tests/vitest.config.mts tests/guards/ratchet-anchors.test.ts  # range anchors
 ```
 
 ## Traps
