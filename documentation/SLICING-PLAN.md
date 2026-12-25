@@ -1,0 +1,154 @@
+# Slicing plan — reset to `22cb87d` and restart, mutation-first
+
+Working plan. It is committed **after** the reset, and every box is one action.
+
+## Starting point (measured)
+
+| | HEAD `2914886` | `22cb87d` (after reset) |
+|---|---|---|
+| `src/chat` files / lines | 132 / 25.783 | 88 / 22.634 |
+| `view.ts` | 1.345 | 2.970 |
+| `chat-view.ts` | 2.082 | 3.429 |
+| `let` (chat modules) | 57 | 40 |
+| `let` in `view.ts` | 19 | 27 |
+| deps (total / max / ≥10) | 776 / 57 / 27 | 262 / 22 / 6 |
+| mutated lines | 1.345 (5,2%) | 1.335 (5,9%) |
+| tests | ~5.205 | ~4.387 |
+| commits unpushed | 66 | 20 |
+
+Verified: `mergeBase(22cb87d, origin/main) = c879390` (no divergence, no force-push); the 46
+discarded commits are local only; `view.test.ts` at `22cb87d` is byte-identical to `7c3aa06^`, so the
+test split cherry-picks cleanly.
+
+## Slice contract (non-negotiable)
+
+1. A slice **owns state**: at least one of the panel's `let`s moves inside the factory. Stateless
+   modules are **declared facades**, at most one per wave, named as such in the header comment.
+2. `deps` ≤ 8 fields. A derogation is stated in the commit message with the reason.
+3. No accessor bags (`state: { get, set }`), no `ReturnType<typeof createX>` as a contract.
+4. Stryker config for the slice in the **same commit**; `mutation-gate --update` only upward.
+5. No new `as any`. One module per commit. No `Co-Authored-By`.
+6. Before commit: `node build/scripts/build-webview.mjs` (bundle-fresh) then `npm run check`.
+   After commit: `node build/scripts/harny-check-ranges.mjs`.
+
+## Phase 0 — reset (5 min)
+
+- [ ] `git status --short` is empty
+- [ ] `git branch archive/slicing-46 2914886`
+- [ ] `git reset --hard 22cb87d`
+- [ ] `git rev-list --count origin/main..HEAD` → 20
+- [ ] `npm run check` green
+- [ ] commit this file: `docs(slicing): plan for the restart after the 22cb87d reset`
+
+## Phase 1 — recover the test split (10 min)
+
+- [ ] `git cherry-pick 7c3aa06` (16 files: 15 concern suites + harness + `view.test.ts` shrink)
+- [ ] `npm run check` green; on conflict `git cherry-pick --abort` (optional, not blocking)
+
+## Phase 2 — make the contract executable (30 min)
+
+- [ ] optional guard `tests/guards/slice-contract.test.ts`: fails when a `*Deps` has >8 fields, or
+      when `state: {` carries both a getter and a setter; allowlist of today's files to start at 0
+- [ ] confirm `npm run mutate:webview` and `npm run mutate:chat-panel` are green at baseline
+
+## Phase 3 — tranche A: mutation first, no code movement
+
+Recipe per module: config on the **whole file** (`mutate: ["src/chat/<path>.ts"]`), run
+`npx stryker run tests/mutation/<mod>.conf.json`, write tests only, then
+`npm run mutate:<mod>` → `node build/scripts/mutation-gate.mjs <mod> --update` → `npm run check` →
+commit `test(<mod>): kill the survivors`.
+
+- [ ] `db-vacuum` (`webview/`)
+- [ ] `modals` (`webview/`)
+- [ ] `sessions-manager` (`webview/`)
+- [ ] `compaction-policy` (`webview/`)
+- [ ] `guardrails` (`webview/`)
+- [ ] `pending-input-queue`
+- [ ] `panel-modal-queue`
+- [ ] `notice-policy`
+- [ ] `panel-width`
+- [ ] `pending-open`
+- [ ] `temperature`
+- [ ] `telemetry`
+- [ ] `workspace-trust`
+- [ ] `workspace-watch`
+- [ ] `workspace-actions`
+- [ ] `context-over-notes`
+- [ ] `session-live-state`
+- [ ] `session-registry`
+- [ ] `stream-tee`
+
+DoD: config + gate green per module, score monotonically up, zero edits to `view.ts` / `chat-view.ts`.
+
+## Phase 4 — tranche B: state owners in `view.ts`
+
+Inventory of the `let`s at `22cb87d` (line numbers are at that revision):
+
+| cluster | `let` | owner |
+|---|---|---|
+| live turn | `currentResultEl` 207, `currentThinkingBlock` 208, `settledThinkingBlock` 218, `currentThinkingText` 219, `pendingThinking` 229, `optimisticUserEl` 235, `currentRawText` 236, `workingEl` 237, `compactionEl` 238, `aborted` 239, `terminalShown` 242, `pendingSnapshot` 1092, `historyLength` 291 | `live-turn.ts` (13) |
+| session clock | `activeId` 195, `openIds` 196, `currentSessions` 197, `workspaceFolderCount` 199, `workspaceFolder` 201, `homeMode` 203, `workingIds` 204, `lastConfigSeq` 1759, `lastSwitchSeq` 1761 | `session-clock.ts` (9) |
+| gestures / help | `helpOn` 1455, `switchVeilTimer` 363, `pendingSeq` 288 | `page-gestures.ts` |
+| leftovers | `sessionToolScope` 1530, `lastMcpConfig` 1601, `thinkingCapable` 1696 | `tool-scope` / `mcp` / `thinking-select` |
+
+Order (one commit each):
+
+- [ ] `live-turn.ts` — 13 `let` inside the factory, methods only (`begin`, `settle`, `abort`,
+      `terminal`, `snapshot`, `text`), deps ≤ 8, Stryker config in the same commit
+- [ ] `session-clock.ts` — 9 `let`; consumers (`switch`, `session-list`, `tabs`) receive the object,
+      not thunks
+- [ ] `page-gestures.ts` — owns help + veil; order constraint: `createPageGestures` **before**
+      `createOverlayEscape`
+- [ ] `transcript-render.ts` — declared facade (no state), deps ≤ 8
+- [ ] rewire the 7 `view.ts` ranges in `tests/mutation/webview.conf.json`
+      (955-985, 1007-1025, 1250-1271, 1728-1751, 1887-1917, 2214-2251, 2373-2387) to the new owner files
+- [ ] close the root: `view.ts` ≤ 800 lines, ≤ 5 `let`s left, no `state: { get, set }`
+
+## Phase 5 — tranche C: `chat-view.ts` (3.429 lines)
+
+- [ ] `panel-config-build.ts` assembly (never write `src/chat/view-config.ts`)
+- [ ] session facade (ops on the session list / registry / store)
+- [ ] transcript facade (edit / branch / names)
+- [ ] `chat-panel.conf.json`: move the `chat-view.ts:3244-3266` (`refreshTranscript`) anchor to the
+      owner module in the same commit — never leave an anchor on lines that no longer exist
+- [ ] target: `chat-view.ts` ≤ 1.200 lines, mutation ≥ 90% on `refreshTranscript`
+
+## Never again (the lesson of the 46 archived commits)
+
+- accessor-bag slices (`() => x` / `(v) => set(v)`) that own no state
+- interfaces written as `ReturnType<typeof createX>` or as a photo of today's wiring
+- extractions by paragraph of code instead of by state owner
+- commits that move code or add tests without raising the gate
+
+## Commands
+
+```bash
+npm run check                                  # typecheck + prettier + tests (~12 s)
+npx vitest run --config tests/vitest.config.mts <file>
+npx tsc --noEmit && npx tsc -p tsconfig.webview.json --noEmit
+node build/scripts/build-webview.mjs           # required before committing webview source
+npx stryker run tests/mutation/<conf>.json     # writes .cache/mutation/mutation.json
+node build/scripts/mutation-gate.mjs <name> [--update]   # no NEW survivor
+node build/scripts/harny-check-ranges.mjs      # run AFTER the commit (MISMATCH before)
+```
+
+## Traps
+
+- Stryker configs use line ranges: they break on the first move — update them in the same commit, or
+  switch the slice to a whole-file `mutate` entry.
+- `tests/mutation/survivors-baseline.json` is a ratchet: `--update` upward only, and never run
+  `npm run mutate:baseline` to make a red gate green.
+- `bundle-fresh.test.ts` needs `media/view.js` rebuilt; the report file is shared and the gate refuses
+  a report from a different config — run one config at a time.
+- flaky under load: `mcp-client.test.ts`, `tests/guards/mutation-gate.test.ts` — re-run before calling
+  a failure.
+- keep `archive/slicing-46` for targeted cherry-picks, delete it at the end of Phase 5.
+
+## Acceptance
+
+- `let` in `view.ts`: 27 → ≤ 5
+- deps: 262 max 22 → max ≤ 12, no module ≥ 10 except a declared facade
+- `view.ts` ≤ 800 lines; `chat-view.ts` ≤ 1.200 lines
+- every module touched by Phases 4–5 has a Stryker config and a score ≥ 90%; total mutated lines
+  grow only through modules at ≥ 90%
+- `npm run check` green after every commit
