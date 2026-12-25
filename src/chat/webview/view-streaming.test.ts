@@ -521,8 +521,74 @@ describe("view webview client — streaming, thinking and the reason mid-answer"
     expect(sent()).toBe(false); // the bubble is gone
     expect(document.getElementById("working-bar")?.classList.contains("hidden")).toBe(true); // and so is the bar
     const note = document.querySelector("#messages .msg.assistant.error") as HTMLElement;
-    expect(note.textContent).toContain("cannot work here"); // the reason, in the transcript
+    expect(note.textContent?.trim()).toBe("❌ Harny cannot work here: no folder."); // the reason, in the transcript
     expect(document.querySelectorAll("#messages .msg.assistant.error").length).toBe(1);
+    // The turn CLOSED with the reason: the Stop key went out with it.
+    expect((document.getElementById("abort-btn") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("a refusal that has NO paint to take back leaves the live run working (a mode the host will not store)", async () => {
+    // The mode is free to click during a run, and the host may say NO to storing it. That refusal
+    // painted nothing — but the optimistic marker still holds the prompt the ACCEPTED run was
+    // started with, so taking it back would delete a message the model is answering right now.
+    await loadView();
+    (document.getElementById("user-input") as HTMLTextAreaElement).value = "ping";
+    (document.getElementById("send-btn") as HTMLButtonElement).click();
+    hostMessage({ type: "textDelta", content: "sto arrivando" });
+    await new Promise((r) => setTimeout(r, 20));
+    const stillSent = (): boolean =>
+      [...document.querySelectorAll("#messages .msg.user")].some((e) => (e.textContent ?? "").includes("ping"));
+    expect(stillSent()).toBe(true);
+
+    hostMessage({ type: "denied", action: "setMode", reason: "Harny cannot build here." });
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(stillSent()).toBe(true); // the accepted prompt stays
+    expect(document.getElementById("working-bar")?.classList.contains("hidden")).toBe(false); // so does the bar
+    expect((document.getElementById("abort-btn") as HTMLButtonElement).disabled).toBe(false); // and the run is NOT closed
+    // …and the answer keeps streaming into the bubble it already owns.
+    hostMessage({ type: "textDelta", content: " ancora" });
+    await new Promise((r) => setTimeout(r, 40));
+    const answers = [...document.querySelectorAll("#messages .msg.assistant:not(.error)")];
+    expect(answers.length).toBe(1);
+    expect(answers[0].textContent).toContain("sto arrivando ancora");
+    // The reason is written anyway: the user has to know the mode was not stored.
+    expect(document.querySelector("#messages .msg.assistant.error")?.textContent?.trim()).toBe(
+      "❌ Harny cannot build here.",
+    );
+  });
+
+  it("a refused send with NO reason still says why (the fallback sentence)", async () => {
+    await loadView();
+    (document.getElementById("user-input") as HTMLTextAreaElement).value = "ping";
+    (document.getElementById("send-btn") as HTMLButtonElement).click();
+    await new Promise((r) => setTimeout(r, 20));
+    hostMessage({ type: "denied", action: "send" });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(document.querySelector("#messages .msg.assistant.error")?.textContent?.trim()).toBe(
+      "❌ The action was refused.",
+    );
+  });
+
+  it("a refused send ends the turn the run never was: no `(empty response)`, and the next send is clean", async () => {
+    await loadView();
+    (document.getElementById("user-input") as HTMLTextAreaElement).value = "ping";
+    (document.getElementById("send-btn") as HTMLButtonElement).click();
+    await new Promise((r) => setTimeout(r, 20));
+    hostMessage({ type: "denied", action: "send", reason: "no folder" });
+    await new Promise((r) => setTimeout(r, 20));
+    // A terminal was already shown (the reason): a `done` after it adds nothing.
+    hostMessage({ type: "done" });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(document.querySelector("#messages")?.textContent).not.toContain("(empty response)");
+    // …and the streaming state went with the refusal: the next turn streams into its OWN bubble.
+    (document.getElementById("user-input") as HTMLTextAreaElement).value = "secondo";
+    (document.getElementById("send-btn") as HTMLButtonElement).click();
+    hostMessage({ type: "textDelta", content: "risposta nuova" });
+    await new Promise((r) => setTimeout(r, 40));
+    const answers = [...document.querySelectorAll("#messages .msg.assistant:not(.error)")];
+    expect(answers.length).toBe(1);
+    expect(answers[0].textContent).toContain("risposta nuova");
   });
 
   it('a reasoning chunk that is only punctuation opens NO section (the stray ".")', async () => {

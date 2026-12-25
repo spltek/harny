@@ -122,8 +122,13 @@ point. A range re-aligned onto the code it was AUTHORED for can then report hole
 measurement never saw (that measurement had slid onto other code): the lines are real uncovered
 code, so either cover them or record them with `mutation-gate <name> --update` and say so in the
 commit. After `session-clock.ts`, `attach-gesture` reported 5 such holes in the refused-action
-block of `view.ts` (`turn.takeOptimistic()`, `if (taken)`), recorded, no test harness for `view.ts`
-yet (see the optional cherry-pick of `7c3aa06` above).
+block of `view.ts` (`turn.takeOptimistic()`, `if (taken)`): they were REAL uncovered lines, covered
+now by four tests in `view-streaming.test.ts` (a refusal with nothing to take back, the fallback
+sentence, the turn closed by the refusal, the clean next send). Covering them exposed a bug: the
+`denied` handler took back the ACCEPTED prompt when the host refused a `setMode` mid-run — the
+undo is now gated on `msg.action === "send"`, and the redundant `turn.flush()`/`turn.hideWorking()`
+(equivalent mutants, `reset()` does both) went with it. Baseline 11 → 7; ONE hole stays:
+`follow.syncLedger()` after the bubble is removed (the ledger is not observable in jsdom).
 
 - [ ] close the root: `view.ts` ≤ 800 lines, ≤ 5 `let`s left, no `state: { get, set }`
 

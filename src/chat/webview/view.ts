@@ -1768,16 +1768,16 @@ window.addEventListener("message", (e) => {
       // bubble and its "Working…" bar). Undo the paint, then say why in the TRANSCRIPT — the
       // surface the user is looking at — instead of a dialog on top of it.
       //
-      // The undo belongs to THAT paint and happens only when there is one. A refusal with nothing
-      // to take back (a mode the host will not store) can arrive while a run is LIVE — since the
-      // mode is free to click in a run without Parallel — and tearing the streaming state down
-      // there would kill the working bar of a session that is still working.
-      const taken = turn.takeOptimistic();
+      // The undo belongs to THAT paint and happens only when there is one — and only for a refused
+      // SEND. A refusal of something else (a mode the host will not store) arrives while a run may
+      // be LIVE — the mode is free to click in a run without Parallel — and the marker still holds
+      // the prompt that run was started with: taking THAT back would delete a message the model is
+      // answering right now, and tearing the streaming state down would kill a working bar that is
+      // honestly working.
+      const taken = msg.action === "send" ? turn.takeOptimistic() : null;
       const live = taken !== null;
       if (taken) {
-        turn.flush();
-        turn.hideWorking();
-        turn.reset();
+        turn.reset(); // …and the reset puts the Working bar out with the rest of the run
         taken.remove();
         follow.syncLedger(); // the bubble left ABOVE and the reason lands below — not a hand
         // The run never started: no "(empty response)" fallback if a `done` follows.
