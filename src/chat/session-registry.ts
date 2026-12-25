@@ -160,13 +160,15 @@ export class SessionRegistry {
    * make a tab (and a possibly still working agent) vanish from the strip.
    */
   reorder(ids: string[]): void {
-    const next = new Map<string, SessionRuntime>();
-    for (const id of ids) {
-      const rt = this.open.get(id);
-      if (rt && !next.has(id)) next.set(id, rt);
-    }
-    for (const [id, rt] of this.open) if (!next.has(id)) next.set(id, rt);
-    this.open = next;
+    // Rank every open session by the requested strip order: the ones the list forgot rank LAST
+    // (`ids.length`) and `sort` is stable, so they are APPENDED in their previous order — a
+    // partial list never drops a runtime. Ids that are not open have no rank to give, as they
+    // are not entries of this map.
+    const rank = (id: string): number => {
+      const at = ids.indexOf(id);
+      return at === -1 ? ids.length : at;
+    };
+    this.open = new Map([...this.open.entries()].sort(([a], [b]) => rank(a) - rank(b)));
   }
 
   isOpen(id: string): boolean {
@@ -192,7 +194,7 @@ export class SessionRegistry {
     history.adopt(loaded.summary);
     history.replace(loaded.messages);
     const rt = this.spawn(id, history);
-    this.applyStoredSettings(id, loaded.summary);
+    this.applyStoredSettings(rt, loaded.summary);
     if (recovered) rt.recovered = recovered;
     return rt;
   }
@@ -207,9 +209,7 @@ export class SessionRegistry {
    * model falls back to the config chain, the compaction trigger to the default), so a runtime must
    * not keep a value the row no longer has.
    */
-  private applyStoredSettings(id: string, summary: SessionSummary): void {
-    const rt = this.open.get(id);
-    if (!rt) return;
+  private applyStoredSettings(rt: SessionRuntime, summary: SessionSummary): void {
     rt.model = summary.model;
     rt.modelProvider = summary.modelProvider;
     rt.thinkingLevel = summary.thinkingLevel;

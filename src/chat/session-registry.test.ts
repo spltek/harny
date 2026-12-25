@@ -173,6 +173,18 @@ describe("SessionRegistry", () => {
     expect(registry.listOpenIds()).toEqual(["s2", "s1"]);
   });
 
+  it("reorder APPENDS the forgotten sessions in their previous order, behind the named ones", () => {
+    const { registry } = build();
+    registry.create(); // s1
+    registry.create(); // s2
+    registry.create(); // s3
+
+    // s1 and s2 were NOT in the list: they keep their relative order, after s3.
+    registry.reorder(["nope", "s3"]);
+
+    expect(registry.listOpenIds()).toEqual(["s3", "s1", "s2"]);
+  });
+
   it("openOrCreate reuses an already-open runtime", () => {
     const { registry, createAgent } = build();
     registry.create();
@@ -337,6 +349,47 @@ describe("SessionRegistry per-session model", () => {
     // The FRESH agent is synced immediately (not only at the first send).
     expect(agent!.setMode).toHaveBeenCalledWith("agent");
     expect(agent!.setDelegation).toHaveBeenCalledWith(true);
+  });
+
+  it("an OLD row with no mode and no parallel lands on the defaults, not on a blank mode", () => {
+    const store = makeStore();
+    (store.load as ReturnType<typeof vi.fn>).mockReturnValue({
+      summary: { id: "s9", name: "S", createdAt: 1, updatedAt: 1, messageCount: 0 },
+      messages: [],
+    });
+    const sessions = new SessionManager(store);
+    let agent: { setMode: ReturnType<typeof vi.fn>; setDelegation: ReturnType<typeof vi.fn> } | undefined;
+    const registry = new SessionRegistry({
+      sessions,
+      store,
+      configFor: () => ({ get: () => ({}) as never }),
+      createAgent: vi.fn(() => {
+        agent = { addUserMessage: vi.fn(), setMode: vi.fn(), setDelegation: vi.fn() } as never;
+        return agent as unknown as ChatController;
+      }),
+    });
+
+    const rt = registry.openOrCreate("s9");
+
+    expect(rt.mode).toBeUndefined();
+    expect(rt.parallel).toBeUndefined();
+    expect(agent!.setMode).toHaveBeenCalledWith("analyze");
+    expect(agent!.setDelegation).toHaveBeenCalledWith(false);
+  });
+
+  it("a SOUND session carries no `recovered` field at all, a salvaged one carries the count", () => {
+    const { registry, store } = build();
+
+    const sound = registry.openOrCreate("s9");
+    expect("recovered" in sound).toBe(false);
+
+    (store.load as ReturnType<typeof vi.fn>).mockReturnValue({
+      summary: { id: "s10", name: "S", createdAt: 1, updatedAt: 1, messageCount: 0 },
+      messages: [],
+      repaired: { dropped: 2, reason: "unreadable" },
+    });
+    const salvaged = registry.openOrCreate("s10");
+    expect(salvaged.recovered).toEqual({ dropped: 2, reason: "unreadable" });
   });
 
   it("restores the WHOLE row when opening: every setting maps 1:1, so a branch comes back as itself", () => {
