@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { createAlertModal, createNameModal, type AlertModal, type NameModal } from "./modals";
+import { createAlertModal, createNameModal, type AlertField, type AlertModal, type NameModal } from "./modals";
 
 /**
  * The two dialogs the host ASKS for, on their own.
@@ -182,11 +182,239 @@ describe("the alert", () => {
     });
     el<HTMLButtonElement>("alert-cancel").click();
     expect(el("alert-fields").children).toHaveLength(0);
+    expect(el("alert-fields").innerHTML).toBe("");
     expect(el("alert-fields").classList.contains("hidden")).toBe(true);
 
     ask({ alertKind: "confirm" });
     el<HTMLButtonElement>("alert-ok").click();
     expect(post).toHaveBeenLastCalledWith({ type: "modalResponse", id: 7, value: true });
+  });
+
+  const askNumbers = (over: Partial<AlertField> = {}): { range: HTMLInputElement; box: HTMLInputElement } => {
+    ask({
+      alertKind: "confirm",
+      fields: [{ key: "k", label: "Context window", min: 0, max: 128000, step: 1000, value: 32768, ...over }],
+    });
+    const strip = el("alert-fields");
+    return {
+      range: strip.querySelector<HTMLInputElement>(".num-range")!,
+      box: strip.querySelector<HTMLInputElement>(".num-input")!,
+    };
+  };
+
+  it("builds the numeric row the request describes, tooltip on BOTH halves", () => {
+    ask({
+      alertKind: "confirm",
+      fields: [
+        {
+          key: "k",
+          label: "Context window",
+          min: 0,
+          max: 128000,
+          step: 1000,
+          value: 32768,
+          hintKey: "cw.why",
+          hintArgs: { min: 1 },
+        },
+      ],
+    });
+    const strip = el("alert-fields");
+    expect(strip.classList.contains("hidden")).toBe(false);
+    expect(strip.childNodes).toHaveLength(1);
+    const row = strip.querySelector<HTMLElement>(".alert-field")!;
+    expect(row.querySelector(".alert-field-label span")!.textContent).toBe("Context window");
+    expect(row.querySelector(".range-label")!.textContent).toBe("(0 → 128k)");
+    expect(row.querySelector(".num-row")).not.toBeNull();
+    const range = row.querySelector<HTMLInputElement>(".num-range")!;
+    const box = row.querySelector<HTMLInputElement>(".num-input")!;
+    expect(range.type).toBe("range");
+    expect(range.min).toBe("0");
+    expect(range.max).toBe("128000");
+    expect(range.step).toBe("1000");
+    expect(box.type).toBe("text");
+    expect(box.inputMode).toBe("numeric");
+    // The slider is as much a control as the box: it explains itself too.
+    expect(range.getAttribute("data-tip")).toBe("cw.why");
+    expect(range.getAttribute("data-tip-args")).toBe("min=1");
+    expect(box.getAttribute("data-tip")).toBe("cw.why");
+    expect(box.getAttribute("data-tip-args")).toBe("min=1");
+  });
+
+  it("a field the host gave no tooltip gets none, on either half", () => {
+    const { range, box } = askNumbers();
+    expect(range.hasAttribute("data-tip")).toBe(false);
+    expect(box.hasAttribute("data-tip")).toBe(false);
+  });
+
+  it("a fractional step asks for a decimal keypad; a step of zero does not freeze the slider", () => {
+    ask({
+      alertKind: "confirm",
+      fields: [
+        { key: "t", label: "Temperature", min: 0, max: 2, step: 0.5, value: 0.7 },
+        { key: "n", label: "Nudges", min: 0, max: 10, step: 0, value: 3 },
+      ],
+    });
+    const boxes = [...el("alert-fields").querySelectorAll<HTMLInputElement>(".num-input")];
+    const ranges = [...el("alert-fields").querySelectorAll<HTMLInputElement>(".num-range")];
+    expect(boxes[0].inputMode).toBe("decimal");
+    expect(boxes[1].inputMode).toBe("numeric");
+    expect(ranges[0].step).toBe("0.5");
+    expect(ranges[1].step).toBe("1");
+  });
+
+  it("the arrows nudge by the field's grain, and a step of zero means one", () => {
+    const { box } = askNumbers();
+    box.value = "5";
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp" }));
+    expect(box.value).toBe("1005");
+    el<HTMLButtonElement>("alert-ok").click();
+    expect(post).toHaveBeenLastCalledWith({ type: "modalResponse", id: 7, value: { k: 1005 } });
+
+    const zero = askNumbers({ step: 0 });
+    zero.box.value = "5";
+    zero.box.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp" }));
+    expect(zero.box.value).toBe("6");
+    el<HTMLButtonElement>("alert-ok").click();
+    expect(post).toHaveBeenLastCalledWith({ type: "modalResponse", id: 7, value: { k: 6 } });
+  });
+
+  it("a field nobody touched answers with the value the host sent", () => {
+    askNumbers();
+    el<HTMLButtonElement>("alert-ok").click();
+    expect(post).toHaveBeenLastCalledWith({ type: "modalResponse", id: 7, value: { k: 32768 } });
+  });
+
+  it("a draft OUTSIDE the scale moves neither the answer nor the slider", () => {
+    // The mask refuses a digit that would overflow the cap, so this guard is what keeps a pasted
+    // or programmatic number from answering nonsense in either direction.
+    const below = askNumbers({ min: -100, max: 100, step: 1, value: 0 });
+    below.box.value = "-500";
+    below.box.dispatchEvent(new Event("input"));
+    expect(below.range.value).toBe("0");
+    el<HTMLButtonElement>("alert-ok").click();
+    expect(post).toHaveBeenLastCalledWith({ type: "modalResponse", id: 7, value: { k: 0 } });
+
+    const above = askNumbers();
+    above.box.value = "999999";
+    above.box.dispatchEvent(new Event("input"));
+    expect(above.range.value).toBe("32768");
+    el<HTMLButtonElement>("alert-ok").click();
+    expect(post).toHaveBeenLastCalledWith({ type: "modalResponse", id: 7, value: { k: 32768 } });
+  });
+
+  it("an empty box is not an answer: the field keeps the number it had", () => {
+    const { box } = askNumbers();
+    box.value = "";
+    box.dispatchEvent(new Event("input"));
+    el<HTMLButtonElement>("alert-ok").click();
+    expect(post).toHaveBeenLastCalledWith({ type: "modalResponse", id: 7, value: { k: 32768 } });
+  });
+
+  it("the ends of the scale ARE answers", () => {
+    const bottom = askNumbers();
+    bottom.box.value = "0";
+    bottom.box.dispatchEvent(new Event("input"));
+    el<HTMLButtonElement>("alert-ok").click();
+    expect(post).toHaveBeenLastCalledWith({ type: "modalResponse", id: 7, value: { k: 0 } });
+
+    const top = askNumbers();
+    top.box.value = "128000";
+    top.box.dispatchEvent(new Event("input"));
+    el<HTMLButtonElement>("alert-ok").click();
+    expect(post).toHaveBeenLastCalledWith({ type: "modalResponse", id: 7, value: { k: 128000 } });
+  });
+
+  it("a second question starts from a clean strip: the rows of the first are gone", () => {
+    askNumbers({ key: "first" });
+    askNumbers({ key: "second" });
+    expect(el("alert-fields").childNodes).toHaveLength(1);
+    el<HTMLButtonElement>("alert-ok").click();
+    // The key the previous question asked for is NOT in the answer.
+    expect(post).toHaveBeenLastCalledWith({ type: "modalResponse", id: 7, value: { second: 32768 } });
+  });
+
+  it("an extra answer carries a tooltip only when it was given one", () => {
+    ask({
+      alertKind: "confirm",
+      extraActions: [
+        { value: "delete", text: "Delete", title: "Gone for good" },
+        { value: "empty", text: "Empty" },
+      ],
+    });
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>(".alert-extra")];
+    expect(buttons[0].title).toBe("Gone for good");
+    expect(buttons[1].hasAttribute("title")).toBe(false);
+  });
+
+  it("a reopened alert forgets the confirms of the question before it", () => {
+    const confirm = { title: "Really?", message: "M" };
+    ask({ alertKind: "confirm", extraActions: [{ value: "delete", text: "Delete", confirm }] });
+    document.querySelector<HTMLButtonElement>(".alert-extra")!.click();
+    expect(post).not.toHaveBeenCalled();
+    // The same value, asked again WITHOUT a confirm, executes straight away.
+    ask({ alertKind: "confirm", extraActions: [{ value: "delete", text: "Delete" }] });
+    document.querySelector<HTMLButtonElement>(".alert-extra")!.click();
+    expect(post).toHaveBeenCalledWith({ type: "modalResponse", id: 7, value: "delete" });
+  });
+
+  it("a closed alert's extra button stays dead, the confirming one included", () => {
+    const confirm = { title: "Really?", message: "M" };
+    ask({ alertKind: "confirm", extraActions: [{ value: "delete", text: "Delete", confirm }] });
+    alert.close(false);
+    // The button is still in the DOM: clicking a dismissed dialog's answer must not bring the
+    // question back on screen, not even the second step of a destructive one.
+    document.querySelector<HTMLButtonElement>(".alert-extra")!.click();
+    expect(alert.isOpen()).toBe(false);
+  });
+
+  it("a confirm shows Cancel and the danger face; a plain alert forgets both", () => {
+    ask({ alertKind: "confirm", danger: true });
+    expect(el<HTMLButtonElement>("alert-cancel").style.display).toBe("");
+    expect(el<HTMLButtonElement>("alert-ok").textContent).toBe("OK");
+    expect(el<HTMLButtonElement>("alert-ok").classList.contains("danger")).toBe(true);
+
+    // `kind` alone is enough, the words are the host's, and danger is not inherited.
+    ask({ kind: "confirm", confirmText: "Delete it" });
+    expect(el<HTMLButtonElement>("alert-cancel").style.display).toBe("");
+    expect(el<HTMLButtonElement>("alert-ok").textContent).toBe("Delete it");
+    expect(el<HTMLButtonElement>("alert-ok").classList.contains("danger")).toBe(false);
+
+    // A plain alert hides Cancel — and the NEXT confirm shows it again.
+    ask();
+    expect(el<HTMLButtonElement>("alert-cancel").style.display).toBe("none");
+    ask({ alertKind: "confirm" });
+    expect(el<HTMLButtonElement>("alert-cancel").style.display).toBe("");
+  });
+
+  it("the second step brings Cancel back and puts the focus on the safe choice", () => {
+    ask({ confirm: { title: "Sure?", message: "M" } });
+    expect(el<HTMLButtonElement>("alert-cancel").style.display).toBe("none");
+    el<HTMLButtonElement>("alert-ok").click();
+    expect(el<HTMLButtonElement>("alert-cancel").style.display).toBe("");
+    expect(el<HTMLButtonElement>("alert-ok").textContent).toBe("Yes, do it");
+    expect(document.activeElement).toBe(el("alert-cancel"));
+  });
+
+  it("opening puts the focus on OK", () => {
+    el<HTMLButtonElement>("alert-cancel").focus();
+    ask({ alertKind: "confirm" });
+    expect(document.activeElement).toBe(el("alert-ok"));
+  });
+
+  it("a dialog with no id answers nobody; an id of 0 IS an id", () => {
+    alert.open({ kind: "alert", alertKind: "confirm", title: "T", message: "M" });
+    el<HTMLButtonElement>("alert-ok").click();
+    expect(post).not.toHaveBeenCalled();
+
+    alert.open({ id: 0, kind: "alert", alertKind: "confirm", title: "T", message: "M" });
+    el<HTMLButtonElement>("alert-ok").click();
+    expect(post).toHaveBeenCalledWith({ type: "modalResponse", id: 0, value: true });
+  });
+
+  it("a shell without the backdrop does not take the panel down", () => {
+    document.querySelector(".alert-backdrop")!.remove();
+    const bare = createAlertModal({ post });
+    expect(() => bare.open({ modalId: 1, kind: "alert", title: "T", message: "M" })).not.toThrow();
   });
 
   it("the backdrop is a Cancel, and the id falls back to `id`", () => {
@@ -239,6 +467,16 @@ describe("the session-name dialog", () => {
     expect(el("name-error").textContent).toBe("");
   });
 
+  it("the STORED name is trimmed too, so ` Existing ` still collides with `existing`", () => {
+    sessions = [{ id: "s1", name: " Existing " }];
+    name.open({ mode: "create", modalId: 11 });
+    const input = el<HTMLInputElement>("name-input");
+    input.value = "existing";
+    input.dispatchEvent(new Event("input"));
+    expect(el<HTMLButtonElement>("name-ok").disabled).toBe(true);
+    expect(el("name-error").textContent).toContain("already exists");
+  });
+
   it("a RENAME does not collide with its own name", () => {
     name.open({ mode: "rename", modalId: 12, id: "s1", current: "Existing" });
     expect(el<HTMLButtonElement>("name-ok").disabled).toBe(false);
@@ -276,5 +514,90 @@ describe("the session-name dialog", () => {
     sessions.push({ id: "s2", name: "Later" });
     el("name-input").dispatchEvent(new Event("input"));
     expect(el<HTMLButtonElement>("name-ok").disabled).toBe(true);
+  });
+
+  it("a Cancel before any dialog opened, and a prompt without an id, both answer -1", () => {
+    name.cancel();
+    expect(post).toHaveBeenLastCalledWith({ type: "modalResponse", id: -1, value: undefined });
+    name.open({ mode: "create" });
+    name.cancel();
+    expect(post).toHaveBeenLastCalledWith({ type: "modalResponse", id: -1, value: undefined });
+  });
+
+  it("opening puts the focus in the box and selects the name", () => {
+    name.open({ mode: "create", modalId: 11, current: "New Session" });
+    const input = el<HTMLInputElement>("name-input");
+    expect(document.activeElement).toBe(input);
+    expect(input.selectionStart).toBe(0);
+    expect(input.selectionEnd).toBe("New Session".length);
+  });
+
+  it("a session with NO name is neither a conflict nor a crash", () => {
+    sessions.push({ id: "s2" });
+    name.open({ mode: "create", modalId: 11, current: "Fresh" });
+    expect(el<HTMLButtonElement>("name-ok").disabled).toBe(false);
+    const input = el<HTMLInputElement>("name-input");
+    input.value = "Stryker was here!";
+    input.dispatchEvent(new Event("input"));
+    expect(el<HTMLButtonElement>("name-ok").disabled).toBe(false);
+  });
+
+  it("a closed dialog still listens without crashing", () => {
+    name.open({ mode: "create", modalId: 11, current: "Fresh" });
+    name.close();
+    // The listener runs on a dialog that is gone: it must return, not throw. A throwing listener is
+    // reported as an `error` event on the page, so that is what is watched here.
+    const errors: unknown[] = [];
+    const record = (event: ErrorEvent): void => {
+      errors.push(event.error ?? event.message);
+      event.preventDefault();
+    };
+    window.addEventListener("error", record);
+    try {
+      el("name-input").dispatchEvent(new Event("input"));
+    } finally {
+      window.removeEventListener("error", record);
+    }
+    expect(errors).toEqual([]);
+  });
+
+  it("a name emptied behind the button's back cannot be posted", () => {
+    name.open({ mode: "create", modalId: 11, current: "Fresh" });
+    const input = el<HTMLInputElement>("name-input");
+    input.value = "";
+    el<HTMLButtonElement>("name-cancel").focus();
+    name.submit();
+    expect(post).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(input);
+    expect(name.isOpen()).toBe(true);
+  });
+
+  it("submitting an invalid name puts the focus back in the box", () => {
+    name.open({ mode: "create", modalId: 11, current: "Existing" });
+    el<HTMLButtonElement>("name-cancel").focus();
+    name.submit();
+    expect(post).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(el("name-input"));
+  });
+
+  it("Enter and Escape consume the keystroke; any other key is left to the browser", () => {
+    name.open({ mode: "create", modalId: 11, current: "Fresh" });
+    const input = el("name-input");
+    const enter = new KeyboardEvent("keydown", { key: "Enter", cancelable: true });
+    input.dispatchEvent(enter);
+    expect(enter.defaultPrevented).toBe(true);
+    expect(post).toHaveBeenCalledTimes(1);
+
+    name.open({ mode: "create", modalId: 12, current: "Fresh" });
+    const other = new KeyboardEvent("keydown", { key: "a", cancelable: true });
+    input.dispatchEvent(other);
+    expect(other.defaultPrevented).toBe(false);
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(name.isOpen()).toBe(true);
+
+    const esc = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
+    input.dispatchEvent(esc);
+    expect(esc.defaultPrevented).toBe(true);
+    expect(post).toHaveBeenLastCalledWith({ type: "modalResponse", id: 12, value: undefined });
   });
 });

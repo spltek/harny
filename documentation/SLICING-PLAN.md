@@ -58,8 +58,8 @@ Recipe per module: config on the **whole file** (`mutate: ["src/chat/<path>.ts"]
 `npm run mutate:<mod>` → `node build/scripts/mutation-gate.mjs <mod> --update` → `npm run check` →
 commit `test(<mod>): kill the survivors`.
 
-- [ ] `db-vacuum` (`webview/`)
-- [ ] `modals` (`webview/`)
+- [x] `db-vacuum` (`webview/`)
+- [x] `modals` (`webview/`)
 - [ ] `sessions-manager` (`webview/`)
 - [ ] `compaction-policy` (`webview/`)
 - [ ] `guardrails` (`webview/`)
