@@ -1148,6 +1148,18 @@
           "count": 1
         }
       ]
+    },
+    "pending-input-queue": {
+      "measured": "2026-12-25",
+      "mutants": 221,
+      "survivors": [
+        {
+          "file": "src/chat/pending-input-queue.ts",
+          "mutator": "CallExpression",
+          "replacement": ";",
+          "count": 1
+        }
+      ]
     }
   }
 }

@@ -4,17 +4,17 @@ Working plan. It is committed **after** the reset, and every box is one action.
 
 ## Starting point (measured)
 
-| | HEAD `2914886` | `22cb87d` (after reset) |
-|---|---|---|
-| `src/chat` files / lines | 132 / 25.783 | 88 / 22.634 |
-| `view.ts` | 1.345 | 2.970 |
-| `chat-view.ts` | 2.082 | 3.429 |
-| `let` (chat modules) | 57 | 40 |
-| `let` in `view.ts` | 19 | 27 |
-| deps (total / max / ≥10) | 776 / 57 / 27 | 262 / 22 / 6 |
-| mutated lines | 1.345 (5,2%) | 1.335 (5,9%) |
-| tests | ~5.205 | ~4.387 |
-| commits unpushed | 66 | 20 |
+|                          | HEAD `2914886` | `22cb87d` (after reset) |
+| ------------------------ | -------------- | ----------------------- |
+| `src/chat` files / lines | 132 / 25.783   | 88 / 22.634             |
+| `view.ts`                | 1.345          | 2.970                   |
+| `chat-view.ts`           | 2.082          | 3.429                   |
+| `let` (chat modules)     | 57             | 40                      |
+| `let` in `view.ts`       | 19             | 27                      |
+| deps (total / max / ≥10) | 776 / 57 / 27  | 262 / 22 / 6            |
+| mutated lines            | 1.345 (5,2%)   | 1.335 (5,9%)            |
+| tests                    | ~5.205         | ~4.387                  |
+| commits unpushed         | 66             | 20                      |
 
 Verified: `mergeBase(22cb87d, origin/main) = c879390` (no divergence, no force-push); the 46
 discarded commits are local only; `view.test.ts` at `22cb87d` is byte-identical to `7c3aa06^`, so the
@@ -64,7 +64,7 @@ commit `test(<mod>): kill the survivors`.
 - [x] `sessions-manager` (`webview/`)
 - [x] `compaction-policy` (`webview/`)
 - [x] `guardrails` (`webview/`)
-- [ ] `pending-input-queue`
+- [x] `pending-input-queue`
 - [ ] `panel-modal-queue`
 - [ ] `notice-policy`
 - [ ] `panel-width`
@@ -85,12 +85,12 @@ DoD: config + gate green per module, score monotonically up, zero edits to `view
 
 Inventory of the `let`s at `22cb87d` (line numbers are at that revision):
 
-| cluster | `let` | owner |
-|---|---|---|
-| live turn | `currentResultEl` 207, `currentThinkingBlock` 208, `settledThinkingBlock` 218, `currentThinkingText` 219, `pendingThinking` 229, `optimisticUserEl` 235, `currentRawText` 236, `workingEl` 237, `compactionEl` 238, `aborted` 239, `terminalShown` 242, `pendingSnapshot` 1092, `historyLength` 291 | `live-turn.ts` (13) |
-| session clock | `activeId` 195, `openIds` 196, `currentSessions` 197, `workspaceFolderCount` 199, `workspaceFolder` 201, `homeMode` 203, `workingIds` 204, `lastConfigSeq` 1759, `lastSwitchSeq` 1761 | `session-clock.ts` (9) |
-| gestures / help | `helpOn` 1455, `switchVeilTimer` 363, `pendingSeq` 288 | `page-gestures.ts` |
-| leftovers | `sessionToolScope` 1530, `lastMcpConfig` 1601, `thinkingCapable` 1696 | `tool-scope` / `mcp` / `thinking-select` |
+| cluster         | `let`                                                                                                                                                                                                                                                                                               | owner                                    |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
+| live turn       | `currentResultEl` 207, `currentThinkingBlock` 208, `settledThinkingBlock` 218, `currentThinkingText` 219, `pendingThinking` 229, `optimisticUserEl` 235, `currentRawText` 236, `workingEl` 237, `compactionEl` 238, `aborted` 239, `terminalShown` 242, `pendingSnapshot` 1092, `historyLength` 291 | `live-turn.ts` (13)                      |
+| session clock   | `activeId` 195, `openIds` 196, `currentSessions` 197, `workspaceFolderCount` 199, `workspaceFolder` 201, `homeMode` 203, `workingIds` 204, `lastConfigSeq` 1759, `lastSwitchSeq` 1761                                                                                                               | `session-clock.ts` (9)                   |
+| gestures / help | `helpOn` 1455, `switchVeilTimer` 363, `pendingSeq` 288                                                                                                                                                                                                                                              | `page-gestures.ts`                       |
+| leftovers       | `sessionToolScope` 1530, `lastMcpConfig` 1601, `thinkingCapable` 1696                                                                                                                                                                                                                               | `tool-scope` / `mcp` / `thinking-select` |
 
 Order (one commit each):
 

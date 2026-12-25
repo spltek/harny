@@ -46,9 +46,10 @@ export class PendingInputQueue {
   private readonly bySession = new Map<string, PendingInput[]>();
   private readonly draining = new Set<string>();
   private seq = 0;
-  /** Per-session counter: supersedes a stale async steer apply when the item
-   * was cancelled/cleared while its attachment context was building. */
-  private readonly steerVersion = new Map<string, number>();
+  /** Per-session token: supersedes a stale async steer apply when the item was
+   * cancelled/cleared while its attachment context was building. A fresh object
+   * per bump — identity, never order, is what the apply compares. */
+  private readonly steerToken = new Map<string, object>();
 
   constructor(private deps: PendingInputQueueDeps) {}
 
@@ -71,8 +72,11 @@ export class PendingInputQueue {
     const text = typeof msg.text === "string" ? msg.text : "";
     const attachments = msg.attachments ?? [];
     if (!text.trim() && attachments.length === 0) return;
-    const list = this.bySession.get(rt.sessionId) ?? [];
-    if (!this.bySession.has(rt.sessionId)) this.bySession.set(rt.sessionId, list);
+    let list = this.bySession.get(rt.sessionId);
+    if (!list) {
+      list = [];
+      this.bySession.set(rt.sessionId, list);
+    }
     if (msg.mode === "steer") {
       // Each steer stays its OWN pending item (the user can delete individual
       // ones); the AGENT merges them into one message at the turn boundary.
@@ -111,7 +115,7 @@ export class PendingInputQueue {
     item.mode = mode;
     if (mode === "queue") {
       rt.agent.cancelSteer(id);
-      this.bumpVersion(rt.sessionId); // supersede an in-flight apply
+      this.bumpToken(rt.sessionId); // supersede an in-flight apply
     } else if (rt.agent.streaming) {
       // Hand it to the RUNNING loop now, exactly as if it had been typed as one.
       void this.applySteer(rt, item);
@@ -128,10 +132,7 @@ export class PendingInputQueue {
       rt.sessionId,
       list.filter((p) => p.id !== id),
     );
-    if (item.mode === "steer") {
-      rt.agent.cancelSteer(id);
-      this.bumpVersion(rt.sessionId); // supersede any in-flight apply
-    }
+    if (item.mode === "steer") rt.agent.cancelSteer(id);
     this.post(rt.sessionId);
   }
 
@@ -141,7 +142,6 @@ export class PendingInputQueue {
     if (!list || list.length === 0) return;
     for (const p of list) if (p.mode === "steer") rt.agent.cancelSteer(p.id);
     this.bySession.set(rt.sessionId, []);
-    this.bumpVersion(rt.sessionId);
     this.post(rt.sessionId);
   }
 
@@ -152,7 +152,7 @@ export class PendingInputQueue {
    */
   drop(sessionId: string): void {
     this.bySession.delete(sessionId);
-    this.steerVersion.delete(sessionId);
+    this.steerToken.delete(sessionId);
   }
 
   /** The agent applied (merged) the given steer drafts: drop them from the UI. */
@@ -178,16 +178,16 @@ export class PendingInputQueue {
    */
   returnSteers(rt: SessionRuntime): PendingInput[] {
     const list = this.bySession.get(rt.sessionId);
-    const steers = (list ?? []).filter((p) => p.mode === "steer");
+    if (!list) return [];
+    const steers = list.filter((p) => p.mode === "steer");
     if (steers.length === 0) return [];
-    // Cancel in the AGENT too: one may already be in flight at the boundary (the version bump
+    // Cancel in the AGENT too: one may already be in flight at the boundary (the token bump
     // supersedes it). Keeping it here would be a message the run is about to apply anyway.
     for (const p of steers) rt.agent.cancelSteer(p.id);
     this.bySession.set(
       rt.sessionId,
-      (list ?? []).filter((p) => p.mode !== "steer"),
+      list.filter((p) => p.mode !== "steer"),
     );
-    this.bumpVersion(rt.sessionId);
     this.post(rt.sessionId);
     return steers;
   }
@@ -203,8 +203,8 @@ export class PendingInputQueue {
   async drain(rt: SessionRuntime, dispatch: (item: PendingInput) => Promise<boolean>): Promise<void> {
     if (this.draining.has(rt.sessionId)) return;
     this.draining.add(rt.sessionId);
-    // A drain that was told to STOP ends here: the tail below delivers what arrived while the last
-    // item ran, and the caller has just said there must be no next run.
+    // A drain that was told to STOP ends here: the loop re-reads the list after every dispatch,
+    // so there is no second pass that could deliver what arrived while the last item ran.
     let keepGoing = true;
     try {
       let list = this.bySession.get(rt.sessionId) ?? [];
@@ -215,7 +215,7 @@ export class PendingInputQueue {
         // Steers first (they were meant to apply earlier), then queued messages
         // FIFO — matching the UI, where steer bubbles sit above the queue.
         const steerIdx = list.findIndex((p) => p.mode === "steer");
-        const [next] = list.splice(steerIdx >= 0 ? steerIdx : 0, 1);
+        const [next] = list.splice(Math.max(steerIdx, 0), 1);
         this.post(rt.sessionId);
         keepGoing = await dispatch(next);
         // `enqueue` may have appended more while the last item ran.
@@ -224,16 +224,13 @@ export class PendingInputQueue {
     } finally {
       this.draining.delete(rt.sessionId);
     }
-    // A message that arrived while the last item ran must not be stranded.
-    const remaining = this.bySession.get(rt.sessionId) ?? [];
-    if (keepGoing && !rt.engine.working && remaining.length > 0) void this.drain(rt, dispatch);
   }
 
   /** Build the attachment context for the steer DRAFT and hand it to the agent. */
   private async applySteer(rt: SessionRuntime, item: PendingInput): Promise<void> {
-    // Snapshot the item; a later cancel/clear bumps the version and supersedes
+    // Snapshot the item; a later cancel/clear bumps the token and supersedes
     // this call, so a stale apply never delivers a removed steer.
-    const version = this.bumpVersion(rt.sessionId);
+    const token = this.bumpToken(rt.sessionId);
     const draftText = item.text;
     const draftAttachments = item.attachments ? [...item.attachments] : [];
     let text = draftText;
@@ -249,11 +246,12 @@ export class PendingInputQueue {
       attachmentParts = ctx.parts;
       displayText = draftText;
     }
-    // The run may have ended, or the item been cancelled/cleared while the
+    // The run may have ended, or the item been cancelled/cleared/applied while the
     // context was building: never deliver a stale steer.
     if (!rt.agent.streaming) return;
-    if ((this.steerVersion.get(rt.sessionId) ?? 0) !== version) return;
-    if (!this.bySession.get(rt.sessionId)?.some((p) => p.id === item.id)) return;
+    if (this.steerToken.get(rt.sessionId) !== token) return;
+    const pending = this.bySession.get(rt.sessionId);
+    if (!pending || !pending.some((p) => p.id === item.id)) return;
     rt.agent.steer(item.id, text, {
       images,
       attachments: attachmentMeta,
@@ -262,10 +260,10 @@ export class PendingInputQueue {
     });
   }
 
-  private bumpVersion(sessionId: string): number {
-    const v = (this.steerVersion.get(sessionId) ?? 0) + 1;
-    this.steerVersion.set(sessionId, v);
-    return v;
+  private bumpToken(sessionId: string): object {
+    const token = {};
+    this.steerToken.set(sessionId, token);
+    return token;
   }
 
   private post(sessionId: string): void {
