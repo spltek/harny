@@ -98,7 +98,7 @@ Inventory of the `let`s at `22cb87d` (line numbers are at that revision):
 
 Order (one commit each):
 
-- [ ] `live-turn.ts` — 13 `let` inside the factory, methods only (`begin`, `settle`, `abort`,
+- [x] `live-turn.ts` — 13 `let` inside the factory, methods only (`begin`, `settle`, `abort`,
       `terminal`, `snapshot`, `text`), deps ≤ 8, Stryker config in the same commit
 - [ ] `session-clock.ts` — 9 `let`; consumers (`switch`, `session-list`, `tabs`) receive the object,
       not thunks
