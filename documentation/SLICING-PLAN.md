@@ -105,8 +105,11 @@ Order (one commit each):
       `lastSwitchSeq`) inside `createSessionClock(init)`, reads and adopters on the SAME object;
       `session-list` and `tabs` take the clock instead of thunks, and `view.ts` asks it directly.
       Stryker 82/82 (100%), config in the same commit
-- [ ] `page-gestures.ts` — owns help + veil; order constraint: `createPageGestures` **before**
-      `createOverlayEscape`
+- [x] `page-gestures.ts` — owns help + veil + the queued-message ids (`helpOn`, `switchVeilTimer`,
+      `pendingSeq`) behind `createPageGestures`, built BEFORE the lists that raise the veil; what
+      the switch DECIDES stays in the host's memory. The interactive-help range of
+      `attach-gesture.conf.json` now points at the module instead of `view.ts`.
+      Stryker 29/29 (100%), config in the same commit
 - [ ] `transcript-render.ts` — declared facade (no state), deps ≤ 8
 - [ ] rewire the 7 `view.ts` ranges in `tests/mutation/webview.conf.json`
       (955-985, 1007-1025, 1250-1271, 1728-1751, 1887-1917, 2214-2251, 2373-2387) to the new owner files
