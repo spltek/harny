@@ -73,7 +73,7 @@ commit `test(<mod>): kill the survivors`.
 - [x] `telemetry`
 - [x] `workspace-trust`
 - [x] `workspace-watch`
-- [ ] `workspace-actions`
+- [x] `workspace-actions`
 - [ ] `context-over-notes`
 - [ ] `session-live-state`
 - [ ] `session-registry`

@@ -1200,6 +1200,11 @@
       "measured": "2026-12-25",
       "mutants": 25,
       "survivors": []
+    },
+    "workspace-actions": {
+      "measured": "2026-12-25",
+      "mutants": 30,
+      "survivors": []
     }
   }
 }

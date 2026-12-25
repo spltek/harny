@@ -45,11 +45,17 @@ function fakePorts(
   ports: WorkspacePorts;
   pickFolder: ReturnType<typeof vi.fn>;
   openFolder: ReturnType<typeof vi.fn>;
+  currentFolder: ReturnType<typeof vi.fn>;
 } {
   const pickFolder = vi.fn(async () => picked);
   const openFolder = vi.fn(async () => undefined);
   const currentFolder = vi.fn(async () => current);
-  return { ports: { pickFolder, openFolder, currentFolder } as WorkspacePorts, pickFolder, openFolder };
+  return {
+    ports: { pickFolder, openFolder, currentFolder } as WorkspacePorts,
+    pickFolder,
+    openFolder,
+    currentFolder,
+  };
 }
 
 describe("WorkspaceActions", () => {
@@ -93,6 +99,14 @@ describe("WorkspaceActions", () => {
     // A trailing slash is the same folder, not a different one (folder-path.sameFolder).
     await new WorkspaceActions(ports).open("/p/a/");
     expect(openFolder).toHaveBeenCalledTimes(1);
+  });
+
+  it("isCurrent() asks the host only when there IS a folder to ask about", async () => {
+    // No folder named (no root, or an empty string): the answer is no without bothering the host.
+    const { ports, currentFolder } = fakePorts(undefined, "/p/a");
+    expect(await new WorkspaceActions(ports).isCurrent(undefined)).toBe(false);
+    expect(await new WorkspaceActions(ports).isCurrent("")).toBe(false);
+    expect(currentFolder).not.toHaveBeenCalled();
   });
 
   it("isCurrent() answers the question the flows ask, and never guesses", async () => {
@@ -158,6 +172,9 @@ describe("VscodeWorkspacePorts (the real ports)", () => {
     // The whole guard end to end (real ports, mocked host): no command is issued for the folder the
     // window already shows, which is what used to hand the request to VS Code's window heuristic.
     await new VscodeWorkspacePorts().currentFolder().then((f) => expect(f).toBeUndefined());
+    // An EMPTY list, not an absent one: a window with no folder open is still the home screen.
+    state.workspaceFolders = [];
+    expect(await new VscodeWorkspacePorts().currentFolder()).toBeUndefined();
     state.workspaceFolders = [{ uri: { fsPath: "/p/b" } }];
     expect(await new VscodeWorkspacePorts().currentFolder()).toBe("/p/b");
 
