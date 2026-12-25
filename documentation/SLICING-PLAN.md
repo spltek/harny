@@ -77,7 +77,7 @@ commit `test(<mod>): kill the survivors`.
 - [x] `context-over-notes`
 - [x] `session-live-state`
 - [x] `session-registry`
-- [ ] `stream-tee`
+- [x] `stream-tee`
 
 DoD: config + gate green per module, score monotonically up, zero edits to `view.ts` / `chat-view.ts`.
 

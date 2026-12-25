@@ -57,6 +57,7 @@ export class StreamTee {
       // tab it has already left (the switch is async, so a delta of the NEW
       // session can arrive while the OLD one is still on screen).
       const post = (m: object) => this.deps.onPost({ ...m, sessionId: rt.sessionId });
+      // `raw_chunk` is informational (stream log) and has no arm: nothing of it reaches the view.
       switch (event.type) {
         case "text_delta":
           if (active) post({ type: "textDelta", content: event.content });
@@ -152,8 +153,6 @@ export class StreamTee {
           // The turn is committed: show its REAL metrics badge right away.
           if (active) post({ type: "turnMeta", meta: event.meta });
           break;
-        case "raw_chunk":
-          break; // informational (stream log); not routed to the view
       }
     });
     this.subs.set(rt.sessionId, unsub);

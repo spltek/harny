@@ -1220,6 +1220,11 @@
       "measured": "2026-12-25",
       "mutants": 45,
       "survivors": []
+    },
+    "stream-tee": {
+      "measured": "2026-12-25",
+      "mutants": 120,
+      "survivors": []
     }
   }
 }

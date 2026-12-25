@@ -356,3 +356,112 @@ describe("StreamTee — raw_chunk", () => {
     expect(deps.onPost).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * The router is a table: one row per event the agent can emit, with the EXACT message the view
+ * must receive for the session on screen (`undefined` = nothing leaves the host). Anything that
+ * leaks a background session's event, drops the active one, or lands with an empty `type` fails
+ * here — which is the whole contract of this class, per event type.
+ */
+const ROUTED: { event: AgentEvent; post?: object }[] = [
+  { event: { type: "text_delta", content: "hi" }, post: { type: "textDelta", content: "hi" } },
+  { event: { type: "thinking_delta", content: "hm" }, post: { type: "thinkingDelta", content: "hm" } },
+  {
+    event: { type: "tool_call", toolCall: { id: "c1", name: "Read", arguments: { path: "a.ts" } } },
+    post: { type: "toolCall", id: "c1", name: "Read", arguments: { path: "a.ts" } },
+  },
+  { event: { type: "subagent_start", toolCallId: "d1" }, post: { type: "subagentStart", toolCallId: "d1" } },
+  {
+    event: { type: "subagent_event", toolCallId: "d1", event: { type: "text_delta", content: "x" } },
+    post: { type: "subagentEvent", toolCallId: "d1", event: { type: "text_delta", content: "x" } },
+  },
+  {
+    event: { type: "tool_result", toolResult: { toolCallId: "c1", output: "ok", isError: true } },
+    post: { type: "toolResult", toolCallId: "c1", output: "ok", isError: true },
+  },
+  {
+    event: { type: "run_policy", mode: "agent", parallel: true },
+    post: { type: "runPolicy", mode: "agent", parallel: true },
+  },
+  { event: { type: "preview_ready" }, post: { type: "previewReady" } },
+  { event: { type: "build_required" }, post: { type: "previewReady", reason: "blocked" } },
+  {
+    event: { type: "loop_intervention", loopType: "reasoning", level: 2, message: "m" },
+    post: { type: "loopIntervention", loopType: "reasoning", level: 2, message: "m" },
+  },
+  { event: { type: "harness_nudge", content: "n" }, post: { type: "harnessNudge", content: "n" } },
+  {
+    event: { type: "steer_applied", ids: ["s1"], content: "c" },
+    post: { type: "steerApplied", ids: ["s1"], content: "c" },
+  },
+  { event: { type: "done" }, post: { type: "done" } },
+  { event: { type: "error", error: "boom" }, post: { type: "error", error: "boom" } },
+  { event: { type: "turn_meta", meta: { inputTokens: 7 } }, post: { type: "turnMeta", meta: { inputTokens: 7 } } },
+  // Host-side only, and informational: nothing for the view.
+  { event: { type: "usage", usage: { input: 1, output: 1, total: 2 } } },
+  { event: { type: "raw_chunk", chunk: "x", kind: "text" } },
+];
+
+describe("StreamTee — one row per event type", () => {
+  it("posts the EXACT message of every routed event for the session on screen", () => {
+    for (const { event, post } of ROUTED) {
+      const { tee, deps } = makeTee();
+      const a = fakeRuntime("a");
+      tee.attach(a.rt);
+
+      a.emit(event);
+
+      if (!post) {
+        expect(deps.onPost, event.type).not.toHaveBeenCalled();
+        continue;
+      }
+      expect(deps.onPost, event.type).toHaveBeenCalledTimes(1);
+      expect(deps.onPost, event.type).toHaveBeenCalledWith({ ...post, sessionId: "a" });
+    }
+  });
+
+  it("keeps EVERY event of a background session off the view", () => {
+    for (const { event } of ROUTED) {
+      const { tee, deps } = makeTee();
+      deps.isActive.mockReturnValue(false);
+      const a = fakeRuntime("a");
+      tee.attach(a.rt);
+
+      a.emit(event);
+
+      expect(deps.onPost, event.type).not.toHaveBeenCalled();
+      expect(deps.onPreviewReady, event.type).not.toHaveBeenCalled();
+    }
+  });
+
+  it("works when the host asks for no preview prompt at all (the dep is optional)", () => {
+    // `onPreviewReady` is the one optional dep: a host that does not want the one-shot modal must
+    // still get the transcript note, and must not blow up on the missing callback.
+    const onPost = vi.fn<(message: unknown) => void>();
+    const tee = new StreamTee({
+      isActive: () => true,
+      onPost,
+      onUsage: vi.fn(),
+      onSteerApplied: vi.fn(),
+    });
+    const a = fakeRuntime("a");
+    tee.attach(a.rt);
+
+    expect(() => a.emit({ type: "preview_ready" })).not.toThrow();
+    expect(() => a.emit({ type: "build_required" })).not.toThrow();
+    expect(onPost).toHaveBeenCalledWith({ type: "previewReady", sessionId: "a" });
+    expect(onPost).toHaveBeenCalledWith({ type: "previewReady", reason: "blocked", sessionId: "a" });
+  });
+
+  it("detach FORGETS the session, so a later attach subscribes again", () => {
+    const { tee } = makeTee();
+    const a = fakeRuntime("a");
+    tee.attach(a.rt);
+    tee.detach("a");
+
+    tee.attach(a.rt);
+    a.emit({ type: "text_delta", content: "back" });
+
+    expect(a.engine.live.text()).toEqual({ thinking: "", answer: "back" });
+  });
+});
