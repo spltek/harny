@@ -53,7 +53,8 @@ test split cherry-picks cleanly.
       (`state: { get, set }`). 12 interfaces carry the debt today and the allowlist only SHRINKS —
       a new offender, a grown entry, or a fixed entry left behind all fail; the bag list is empty
       and stays empty
-- [ ] confirm `npm run mutate:webview` and `npm run mutate:chat-panel` are green at baseline
+- [x] confirm `npm run mutate:webview` and `npm run mutate:chat-panel` are green at baseline:
+      webview 91.78 % (19 known holes, 0 new), chat-panel 100 % (0 holes)
 
 ## Phase 3 — tranche A: mutation first, no code movement
 
