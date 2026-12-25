@@ -1225,6 +1225,11 @@
       "measured": "2026-12-25",
       "mutants": 120,
       "survivors": []
+    },
+    "live-turn": {
+      "measured": "2026-12-25",
+      "mutants": 237,
+      "survivors": []
     }
   }
 }

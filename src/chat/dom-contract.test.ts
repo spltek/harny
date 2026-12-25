@@ -56,6 +56,7 @@ const MODULES = [
   "view-memory.ts",
   "run-chrome.ts",
   "bubbles.ts",
+  "live-turn.ts",
 ];
 const HTML = src("./view-html.ts");
 /**

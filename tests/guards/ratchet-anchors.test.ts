@@ -21,12 +21,9 @@ const CONFIGS = join(ROOT, "tests", "mutation");
 /** The statements each measured range must still cover. */
 const ANCHORS: Record<string, string[]> = {
   "src/chat/webview/view.ts": [
-    // the streaming block (one range per file is not a rule: this file carries several)
-    'case "textDelta": {',
-    "currentRawText += msg.content;",
-    "if (!currentRawText.trim()) break;",
-    "settleThinkingBlock();",
-    "const resultEl = ensureResult();",
+    // the streaming block (the deltas, the surfaces they paint into) MOVED WHOLE to live-turn.ts.
+    // It needs no anchor: `live-turn.conf.json` mutates the whole FILE, so there is no range that
+    // can slide — and its floor is the file's 100%, re-measured on every run.
     // (the STATIC switch-to-Build banner and the bubbles it sits among moved out whole: see
     // bubbles.ts, whose own tests pin it — "Prepared as previews" vs "needs Build" and the early
     // return that keeps it off the screen while the switch is pending)

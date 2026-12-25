@@ -47,6 +47,8 @@ import { createViewMemory } from "./view-memory";
 // The panel's own clock for "a run is live" and the ONE beat every pulsing surface shares:
 // `harny-pulse`, one origin, and the run's chrome (see run-chrome.ts).
 import { createRunChrome, phaseLockPulse } from "./run-chrome";
+// The live turn: the streaming surfaces and the state that decides which of them a chunk lands in.
+import { createLiveTurn } from "./live-turn";
 // The CHROME every bubble shares (escaping, JSON args, tool name/target, fold wiring, spinner):
 // shared with the sub-agent bubbles so the two headers cannot drift apart.
 import {
@@ -59,7 +61,7 @@ import {
   wireCollapsible,
 } from "./bubble-chrome";
 // Sub-agent (Delegate) bubbles: their chip, nested live log and report live in their own module.
-import { SUBAGENT_ICON, createSubAgentBubbles, type SubAgentStreamEvent } from "./subagent-bubbles";
+import { createSubAgentBubbles, type SubAgentStreamEvent } from "./subagent-bubbles";
 // The bubbles themselves (user, assistant, tool, the harness's nudge), the per-turn metrics
 // badge, the attachment previews inside a user bubble and the image lightbox (see bubbles.ts).
 import { createBubbles } from "./bubbles";
@@ -203,43 +205,9 @@ let workspaceFolder: string | undefined = init.config?.workspaceFolder;
 let homeMode = init.config?.workspaceReady === false;
 let workingIds = new Set<string>(init.workingIds || []);
 
-// ── Streaming session state (chronological, per active chat) ──
-let currentResultEl: HTMLDivElement | null = null;
-let currentThinkingBlock: HTMLDivElement | null = null;
-/**
- * The thinking block of the CURRENT segment once the answer has started: settled (not pulsing)
- * but still the block of this segment. The host keeps ONE `thinking` string per segment (it
- * appends every delta, before AND during the answer — see session-live-state), so the finished
- * transcript renders ONE block, and the replay path does the same. A second live block would be
- * a duplicate that disappears at the next repaint: what the panel showed for a moment and what
- * it shows afterwards must be the same thing. Reasoning that resumes mid-answer therefore
- * EXTENDS this node (`settleThinkingBlock` keeps it) instead of opening another.
- */
-let settledThinkingBlock: HTMLDivElement | null = null;
-let currentThinkingText = "";
-/**
- * Reasoning accumulated BEFORE its block exists. A block used to be opened at the first chunk to
- * keep its POSITION in the transcript — but punctuation alone (a stray `.` some providers emit
- * as a separator) is not a thought, and hiding the block afterwards is not an option: the sheet
- * has NO generic `.hidden` rule (only per-id ones like `#working-bar.hidden`), so a class the
- * panel never styles was invisible to CSS and the block stayed on screen. The buffer waits
- * until there is something to say; the block is created there, still in front of the answer
- * bubble, which is where it gets inserted anyway.
- */
-let pendingThinking = "";
-/**
- * The bubble the panel painted BEFORE the host confirmed the send (see send()). Kept only so a
- * refusal can take it back: showing a message as sent when it never left is worse than no
- * message at all.
- */
-let optimisticUserEl: HTMLElement | null = null;
-let currentRawText = "";
-let workingEl: HTMLDivElement | null = null;
-let compactionEl: HTMLDivElement | null = null;
-let aborted = false;
-/** A terminal bubble (error/interrupted) was already shown for this turn, so
- * `done` must NOT append a bogus "(empty response)" fallback. */
-let terminalShown = false;
+// ── The live turn ──
+// The streaming surfaces and the state that decides which of them a chunk belongs to live in
+// `live-turn.ts`; the panel keeps only what is the TRANSCRIPT's own bookkeeping.
 const pendingToolCalls = new Map<string, HTMLDivElement>();
 
 // ── Pending attachments: files picked via the "+" button, dropped or pasted and queued
@@ -286,21 +254,6 @@ const compositions = createCompositions({
 // pending-section.ts; the host is the source of truth (it re-pushes on reload). ──
 /** Client id counter for the pending messages this panel sends. */
 let pendingSeq = 0;
-/** History length at the last full render; the LIVE user bubble's index for the
- * ✂ cut key is this value (the new message is appended at that position). */
-let historyLength = 0;
-
-// ── Throttled markdown for streaming text ──
-// The pacing, the deferred paint under a selection and the release that lands it live in
-// `stream-md.ts`; what stays here is the two surfaces and the text they read.
-const thinkingMd = createThrottledMd();
-const answerMd = createThrottledMd();
-
-function flushStreamingMd(): void {
-  const tb = currentThinkingBlock?.querySelector(".thinking-body") ?? null;
-  thinkingMd.flush(tb, () => currentThinkingText);
-  answerMd.flush(currentResultEl, () => currentRawText);
-}
 
 // ── Sessions list ──
 // The rows, their two shapes (open a session / pick the folder it lives in) and the search that
@@ -423,7 +376,7 @@ const homeShell = createHomeShell({
 // when asked; the live thinking block is the one that follows the STREAM, not the saved state.
 const viewMemory = createViewMemory({
   sections: () => Array.from(messagesEl.querySelectorAll<HTMLElement>(TRANSCRIPT_SECTIONS)),
-  live: () => currentThinkingBlock,
+  live: () => turn.thinking(),
   setFold: setBodyFold,
 });
 
@@ -604,7 +557,7 @@ const focus = createFocus({
   draftKey,
   activeId: () => activeId,
   pendingTools: () => pendingToolCalls.values(),
-  currentThinking: () => currentThinkingBlock,
+  currentThinking: () => turn.thinking(),
   fold: setBodyFold,
   pill: focusModeBtn,
   onFold: updateTranscriptActions,
@@ -624,171 +577,26 @@ const subAgents = createSubAgentBubbles({
   throttledMd: createThrottledMd,
 });
 
-/** The provisional "Compacting…" bubble (idempotent: one per transcript). */
-function ensureCompactionBubble(): void {
-  if (compactionEl) return;
-  compactionEl = document.createElement("div");
-  compactionEl.className = "working";
-  compactionEl.textContent = "● Compacting…";
-  // Same beat as the Working bar and the play key. This bubble is created mid-run,
-  // so a plain CSS animation would start its cycle at zero and pulse OUT OF PHASE
-  // with everything already on screen — the reported defect.
-  phaseLockPulse(compactionEl);
-  messagesEl.appendChild(compactionEl);
-}
-
-function addWorking(): HTMLDivElement {
-  workingEl = workingBar;
-  workingBar.classList.remove("hidden");
-  setWorkingPhase();
-  // The bar can appear MID-turn (a sub-agent, a resumed run): join the cycle where the
-  // play button already is instead of restarting it from zero.
-  phaseLockPulse(workingBar);
-  return workingBar;
-}
-
-/**
- * The bar's phase: `● Working...` alone, or with the tool that is running RIGHT NOW.
- *
- * ONE place decides it, because the answer used to be written in four and the fourth ("any result
- * resets to plain Working…") was wrong: with two calls in flight — Parallel, or a sub-agent's own
- * tools — the FIRST result wiped the name while the second was still running, so the bar denied
- * work that was happening. The name now belongs to a call that has not finished.
- */
-function setWorkingPhase(toolName?: string): void {
-  if (!workingEl) return;
-  if (!toolName) {
-    workingEl.textContent = "● Working...";
-    return;
-  }
-  workingEl.innerHTML =
-    toolName === "Delegate"
-      ? "● Working... " + SUBAGENT_ICON + " sub-agent"
-      : "● Working... " + toolIcon(toolName) + escapeHtml(toolLabel(toolName));
-}
+// ── The live turn ──
+// The streaming surfaces and their state (see live-turn.ts). Built after `focus` and `subAgents`:
+// its deps talk to them, and the two closures declared ABOVE this line that read a surface ask
+// `turn` only when they run.
+const turn = createLiveTurn({
+  messages: messagesEl,
+  workingBar,
+  render: renderMarkdown,
+  addThinking: addThinkingBlock,
+  focus: (el) => focus.on(el),
+  clearTools: () => {
+    pendingToolCalls.clear();
+    subAgents.clear();
+  },
+});
 
 /** The tool of the most recent call that has NOT finished yet, if any. */
 function runningToolName(): string | undefined {
   const pending = [...pendingToolCalls.values()];
   return pending[pending.length - 1]?.dataset.tool;
-}
-
-function hideWorking(): void {
-  workingEl = null;
-  workingBar.classList.add("hidden");
-}
-
-function ensureResult(): HTMLDivElement | null {
-  if (currentResultEl) return currentResultEl;
-  if (!workingEl) return null;
-  // Each emission segment (after a thinking/tool phase) gets its OWN blue
-  // bubble, appended in chronological order — nothing ever moves. The
-  // "streaming" class pulses its border (same cadence as the play button).
-  currentResultEl = document.createElement("div");
-  currentResultEl.className = "msg assistant streaming";
-  phaseLockPulse(currentResultEl);
-  messagesEl.appendChild(currentResultEl);
-  return currentResultEl;
-}
-
-/** Settle an area's pulse when it stops streaming: the animation ends with a
- * smooth ~0.7s fade to the resting state instead of dropping abruptly. */
-function settlePulse(el: HTMLElement | null): void {
-  if (!el) return;
-  el.classList.remove("streaming");
-  el.classList.add("settling");
-  el.style.animationDelay = "";
-  // The halo's phase offset lives on its own property: leaving it behind would hand it to the
-  // NEXT bubble that reuses this element, out of phase with the clock.
-  el.style.removeProperty("--pulse-delay");
-  window.setTimeout(() => el.classList.remove("settling"), 700);
-}
-
-/**
- * Is this reasoning worth a line in the transcript?
- *
- * Some providers emit a stray `.` (or just punctuation/whitespace) as a separator, and the
- * panel would open a "Thought during this answer" section with a single dot inside it — a
- * block that says nothing but takes space in the story of the run. A block becomes visible
- * when it has a letter or a digit, and is dropped if it never gets one.
- */
-function hasMeaningfulThinking(text: string): boolean {
-  return /[^\s\p{P}\p{S}]/u.test(text);
-}
-
-/** Close the live streaming bubble: stop its border pulse before it becomes
- * a permanent transcript entry (final flush / new segment / reset). */
-function clearStreamingBubble(): void {
-  const el = currentResultEl;
-  if (el) {
-    // The bubble still OWNS the render in flight (`answerMd` was asked to paint it and has not
-    // yet, or the paint was deferred by a selection): commit it HERE, before the reference goes
-    // away. Otherwise the pending render is dropped and an EMPTY blue bubble stays in the
-    // transcript for ever — the answer was written, and the reader sees a blank bar.
-    answerMd.flush(el, () => currentRawText);
-    // What the thinking surface already does (`hasMeaningfulThinking`): a bubble that never said
-    // anything is not a message. Nothing is lost — the next delta opens a fresh one.
-    if (!el.textContent?.trim()) el.remove();
-  }
-  settlePulse(el);
-  currentResultEl = null;
-  // The text goes with the bubble it was written for: a closer owns what it closes, so no call site
-  // has to remember (`clearStreamingBubble(); currentRawText = ""` was written at seven of them, and
-  // the one that forgot repainted a finished answer into a new bubble).
-  currentRawText = "";
-}
-
-/** Stop the live thinking block's pulse and keep it EXTENDABLE (`settledThinkingBlock`):
- * the answer started, but the model may go back to reasoning before the segment ends — and that
- * reasoning belongs in the same block, in the same place (see `settledThinkingBlock`). */
-function settleThinkingBlock(): void {
-  if (!currentThinkingBlock) return;
-  // Commit what this block already owns: the reasoning phase is over, and the reference is
-  // cleared below (the `toolCall`/`done` flush that follows then has no element to aim at —
-  // `flush` falls back to the pending target, but only if the pending render is still there).
-  const liveBody = currentThinkingBlock.querySelector(".thinking-body");
-  if (liveBody) thinkingMd.flush(liveBody, () => currentThinkingText);
-  // The reasoning is over — the answer streams now, or the next step starts. Focus holds nothing
-  // here: what it opened stays open, which is the mode.
-  settlePulse(currentThinkingBlock);
-  // A block that never said anything (a stray "." from the provider) is dropped instead of
-  // staying in the transcript as an empty "Thought during this answer".
-  if (hasMeaningfulThinking(currentThinkingText)) settledThinkingBlock = currentThinkingBlock;
-  else currentThinkingBlock.remove();
-  currentThinkingBlock = null;
-}
-
-/** End the segment's thinking block for good (tool boundary, turn end, reset): nothing more may
- * extend it, so a later reasoning phase opens a block of its own after the tool call. */
-function clearThinkingBlock(): void {
-  settleThinkingBlock();
-  settledThinkingBlock = null;
-  // Same rule as the bubble above: the text is the block's, and leaves with it.
-  currentThinkingText = "";
-}
-
-/** Is this the block the next delta belongs to? A block that is being written must be at the LIVE
- * EDGE: nothing after it but NOTES, or the answer bubble it interrupted (the "Thought during this
- * answer" line, see `thinkingDelta` — one thought per segment, commit 280c155).
- *
- * A note is text the transcript shows but the host does not keep as a message of its own (the
- * Analyze banner): the answer keeps streaming in the SAME bubble across it. Everything else — a
- * nudge, a loop-guard notice, a steer bubble, a metrics badge, an error — is a history entry the host
- * already wrote, and the end-of-run refresh files the continuation in a block of its OWN, BELOW it.
- * So a block that is no longer at the edge is not this text's block: it is closed and the delta opens
- * a fresh one where the refresh will put it. Moving it there instead would show one block for what
- * the host keeps as two (the divergence 280c155 exists to prevent), and would carry the text written
- * BEFORE the boundary under it. */
-function atLiveEdge(node: HTMLElement | null): boolean {
-  if (!node) return false;
-  for (let next = node.nextElementSibling; next; next = next.nextElementSibling) {
-    // The bubble this block interrupted is still the edge for IT ("Thought during this answer"), but
-    // it is skipped over, not accepted: a badge BELOW the bubble is a turn end, and the reasoning
-    // that comes after it belongs to the next turn, in a block of its own.
-    if (next === currentResultEl) continue;
-    if (!next.classList.contains("build-cta-static")) return false;
-  }
-  return true;
 }
 
 /**
@@ -831,7 +639,7 @@ function renderMessages(msgs: ChatMsg[]): boolean {
   // A transcript that SHRANK was rewritten in the middle (a compaction, a ✂ cut, a
   // branch): the positionally-keyed open sections no longer point at what they did.
   viewMemory.noteSize(activeId, msgs.length);
-  historyLength = msgs.length;
+  turn.noteHistory(msgs.length);
   const outputs = new Map<string, string>();
   for (const m of msgs) {
     if (m.role === "tool" && m.toolCallId && m.content) outputs.set(m.toolCallId, m.content);
@@ -1024,40 +832,6 @@ function attachBubbleActions(el: HTMLElement, index: number, text: string, kind:
   el.appendChild(pill);
 }
 
-function finishStream(): void {
-  hideWorking();
-  // When interrupted or an error bubble was already shown, never append a
-  // stray "(empty response)" fallback for that case.
-  if (!currentResultEl && !aborted && !terminalShown) {
-    const el = document.createElement("div");
-    el.className = "msg assistant";
-    el.innerHTML = "<em>(empty response)</em>";
-    messagesEl.appendChild(el);
-  }
-  resetStreamState();
-}
-
-function resetStreamState(): void {
-  terminalShown = false;
-  // Close the surfaces BEFORE the coalescers are reset: closing is what commits the renders
-  // still in flight (see `clearStreamingBubble`/`settleThinkingBlock`), and `reset()` destroys
-  // them. Reset first and every run end left the transcript one chunk short — the last of a
-  // reasoning block, the last of an answer.
-  clearStreamingBubble();
-  clearThinkingBlock();
-  thinkingMd.reset();
-  answerMd.reset();
-  pendingThinking = "";
-  hideWorking();
-  aborted = false;
-  pendingToolCalls.clear();
-  // The compaction bubble is DOM-only state pointing at a node that is about to be
-  // thrown away: keeping it would make `compactStart` skip re-creating it, so the
-  // bubble never came back after a tab switch.
-  compactionEl = null;
-  subAgents.clear();
-}
-
 // ── Actions ──
 const MAX_INPUT_HEIGHT = 240; // must match #user-input max-height in view-html.ts
 function resizeInput(): void {
@@ -1086,10 +860,6 @@ const pending = createPendingSection({
     }
   },
 });
-
-/** The footer as last rendered (`id:mode` per item), so a CHANGE — added, cancelled,
- *  converted — can be told from the initial push the host sends on reload. */
-let pendingSnapshot: string | null = null;
 
 // ── The insert hint (Queue vs Steer) and the modifier that chooses between them ──
 // The module owns the flag, the macOS key rule, the paint and the recovery when the keyup is lost
@@ -1147,24 +917,18 @@ function send(): void {
     steer.render();
     return;
   }
-  clearStreamingBubble();
-  clearThinkingBlock();
-  pendingThinking = "";
-  aborted = false;
-  terminalShown = false;
-  pendingToolCalls.clear();
+  turn.begin();
   // Show the user's message immediately (don't wait for the turn to finish).
   // Attachments render as chips; the bubble text is just the typed prompt.
-  // `optimisticUserEl` remembers it: if the HOST refuses the send, this bubble must be taken
+  // `turn.markOptimistic` remembers it: if the HOST refuses the send, this bubble must be taken
   // back — a message shown as sent that never was is worse than no message at all.
   const userEl = bubbles.addMessage("user", text, attachments);
-  optimisticUserEl = userEl;
+  turn.markOptimistic(userEl);
   // The action pill on the LIVE bubble too: the ✂ cut key (disabled while working, like every
   // other) and, beside it, a copy key that stays live; the index is the position the host is
   // about to append it at.
-  attachBubbleActions(userEl, historyLength, text, "cut");
-  historyLength += 1;
-  workingEl = addWorking();
+  attachBubbleActions(userEl, turn.takeHistoryIndex(), text, "cut");
+  turn.showWorking();
   vscode.postMessage({ type: "send", text, ...(attachments.length > 0 ? { attachments } : {}) });
   runChrome.setStreaming(true); // the run starts where the reader is looking: the Follow grants itself
 }
@@ -1253,7 +1017,7 @@ document.addEventListener("visibilitychange", () => {
     follow.rememberGap();
     return;
   }
-  flushStreamingMd();
+  turn.flush();
   for (const bubble of Array.from(messagesEl.querySelectorAll(".msg.tool.subagent"))) {
     subAgents.flush(bubble);
   }
@@ -1791,7 +1555,7 @@ const runChrome = createRunChrome({
   applyWorkingRows,
   refreshMcpSwitches: (busy) => mcpCardUi.refreshSwitches(busy),
   ensureWorking: () => {
-    if (!workingEl) addWorking();
+    turn.ensureWorking();
   },
   policy,
   steer,
@@ -1888,109 +1652,31 @@ window.addEventListener("message", (e) => {
       // Ignore empty chunks (some providers emit a trailing/leading empty
       // content delta).
       if (!msg.content) break;
-      // No `atLiveEdge` guard here, and the mutation run is what proved it: every boundary that can
-      // be written after the bubble (a steer bubble, a badge, a nudge) closes the segment ITSELF, so
-      // `currentResultEl` is already null when this line runs — the guard could not be entered, and
-      // `clearStreamingBubble()` is also what releases `currentRawText` (a new bubble that kept the
-      // old text would repaint the finished answer on top of itself).
-      // Accumulate ALWAYS, but only CREATE the bubble once the segment has
-      // MEANINGFUL text: a whitespace-only chunk (e.g. a lone newline after a
-      // thinking/tool phase) must not create an empty bubble.
-      currentRawText += msg.content;
-      if (!currentRawText.trim()) break;
-      // Thinking phase is over (the answer is streaming now): the thinking
-      // block stops pulsing and settles, instead of animating until done.
-      // ONLY once the answer is REAL: a padding chunk that may not create a bubble
-      // must not be enough to settle the reasoning either — closing it there split ONE
-      // thought into two blocks, the second completing the sentence of the first (the
-      // reported defect: reason, a lone newline, reason again).
-      // No `if (currentThinkingBlock)` here: settling a block that was never opened is the
-      // function's own first line, and a guard repeating it is a branch no test can
-      // distinguish (the mutation run said so: `if (true)` survived).
-      settleThinkingBlock();
-      const resultEl = ensureResult();
-      if (resultEl) {
-        // `push` schedules a paint; the geometry net takes the end after that paint, once. A scroll
-        // HERE would be one forced layout per delta, even when the coalescer never painted.
-        answerMd.push(resultEl, () => currentRawText);
-      }
+      // The segment's own bookkeeping — when a bubble exists, when the reasoning settles, what the
+      // coalescer paints — is in `live-turn.ts` (`text`).
+      turn.text(msg.content);
       break;
     }
     case "thinkingDelta": {
       // Empty thinking chunks must not create an empty thinking block.
       if (!msg.content) break;
-      // The open block is no longer at the live edge: a boundary was written after it (a nudge, a
-      // loop-guard notice, a badge) and the host already saved that as one `thinking` segment. This
-      // text is the NEXT segment — a block of its own, below, exactly as a tool call leaves it.
-      if (currentThinkingBlock && !atLiveEdge(currentThinkingBlock)) {
-        clearThinkingBlock();
-      }
-      if (!currentThinkingBlock && settledThinkingBlock?.isConnected && atLiveEdge(settledThinkingBlock)) {
-        // Reasoning RESUMED while the answer streams: extend the segment's own block (it is
-        // still on screen, just above the bubble) instead of opening a second one that the
-        // next repaint would fold away. The "must say something" rule still applies, or a
-        // stray "." would re-pulse a settled block.
-        pendingThinking += msg.content;
-        if (!hasMeaningfulThinking(pendingThinking)) break;
-        currentThinkingBlock = settledThinkingBlock;
-        settledThinkingBlock = null;
-        currentThinkingBlock.classList.remove("settling"); // re-pulsing, not fading out
-        currentThinkingBlock.classList.add("streaming");
-        phaseLockPulse(currentThinkingBlock);
-        // Reasoning resumed in the block that settled a moment ago ("Thought during this
-        // answer"): it is the live section again, so Focus re-opens what it had folded.
-        focus.on(currentThinkingBlock);
-        currentThinkingText += pendingThinking;
-        pendingThinking = "";
-      } else if (!currentThinkingBlock) {
-        // Buffer until the reasoning SAYS something (see pendingThinking): a lone "." must not
-        // leave a section behind — neither now nor after a repaint (appendLiveText applies the
-        // same rule, or the guard would only hold until the next switchView).
-        pendingThinking += msg.content;
-        if (!hasMeaningfulThinking(pendingThinking)) break;
-        const openingText = pendingThinking;
-        pendingThinking = "";
-        // A reasoning phase BEFORE the answer opens its own block (the common case:
-        // reason, then answer) and the answer that follows gets its own bubble.
-        // One that arrives DURING the answer is a different thing: closing the bubble
-        // there cuts the sentence in two, and the continuation reads like a response
-        // that lost its beginning (the model reasoned mid-sentence). So the answer
-        // keeps ONE bubble and the reasoning becomes a collapsible line just ABOVE
-        // it — where the model actually paused — with the text continuing below.
-        const duringAnswer = Boolean(currentResultEl && currentRawText.trim() && atLiveEdge(currentResultEl));
-        flushStreamingMd();
-        if (duringAnswer) {
-          currentThinkingBlock = addThinkingBlock(openingText, currentResultEl, {
-            label: icon("thinking", 13) + "Thought during this answer",
-          });
-          currentThinkingText = openingText;
-          // NOTE: the bubble is NOT closed and `currentRawText` is NOT reset: the
-          // next deltas repaint the SAME bubble with the whole answer.
-        } else {
-          currentThinkingBlock = addThinkingBlock(openingText);
-          currentThinkingText = openingText;
-          clearStreamingBubble();
-        }
-      } else {
-        currentThinkingText += msg.content;
-      }
-      const body = currentThinkingBlock.querySelector(".thinking-body");
-      // `push`/`paint` scrolls (see the answer path).
-      if (body) thinkingMd.push(body, () => currentThinkingText);
+      // Which block this chunk belongs to (the buffer, the settled block it may resume, the
+      // "Thought during this answer" line) is in `live-turn.ts` (`thinkingDelta`).
+      turn.thinkingDelta(msg.content);
       break;
     }
     case "turnMeta":
       // A turn just ended: append its REAL metrics badge at the end of the
       // transcript (no re-render). Nothing is closed here on purpose: the badge
       // belongs AFTER this turn's answer, and closing the segment would leave
-      // `currentResultEl` empty for `finishStream` (a stray "(empty response)").
+      // the answer bubble empty for `finish` (a stray "(empty response)").
       // The next delta closes the segment itself, through `atLiveEdge`.
       bubbles.appendTurnBadge(msg.meta);
       break;
     case "toolCall": {
       // A tool phase ends the current answer segment: commit pending renders
       // and close the bubble — later text becomes a NEW blue bubble.
-      flushStreamingMd();
+      turn.flush();
       // Sub-agents get their own visible bubble (goal + status + resources).
       // A Delegate call is always a SUB-AGENT bubble. The host hides the tool
       // when Parallel is OFF, so gating the UI on the (async) Parallel state
@@ -2002,9 +1688,9 @@ window.addEventListener("message", (e) => {
       // (one step late, so a tool's output is still readable when it lands). No name test here:
       // a sub-agent bubble is excluded inside `focusTargetOf`, in one place instead of two.
       focus.on(toolEl);
-      setWorkingPhase(msg.name);
-      clearThinkingBlock();
-      clearStreamingBubble();
+      turn.setPhase(msg.name);
+      turn.clearThinking();
+      turn.clearAnswer();
       break;
     }
     case "subagentStart": {
@@ -2048,16 +1734,14 @@ window.addEventListener("message", (e) => {
       }
       // Another call may still be running (Parallel, or a sub-agent's tools): the bar keeps a name
       // until the LAST one lands, then goes back to plain "Working…".
-      setWorkingPhase(runningToolName());
+      turn.setPhase(runningToolName());
       break;
     }
     case "interrupted": {
       // User cancelled the run: keep any partial output, stop the working
       // state and append a red bubble. State resets when `done` arrives.
-      flushStreamingMd();
-      aborted = true;
-      terminalShown = true;
-      hideWorking();
+      turn.flush();
+      turn.abort();
       const stopEl = bubbles.addMessage("assistant", "❌ ⏹ Processing interrupted.");
       stopEl.classList.add("error");
       // The turn closes on the STOP line, not before it: `endTurn` takes the end, and a line written
@@ -2068,20 +1752,20 @@ window.addEventListener("message", (e) => {
     }
     case "compactStart": {
       // Animated in-chat bubble while the LLM-backed compaction is running.
-      ensureCompactionBubble();
+      turn.ensureCompaction();
       break;
     }
     case "compactDone": {
-      if (compactionEl) {
+      const compaction = turn.endCompaction();
+      if (compaction) {
         if (msg.ok) {
           // Should not normally happen (a real compaction wiped this bubble with the
           // rebuild), but if it does, keep it truthful.
-          makeThinkingBlock("🧹 Conversation compacted.", "The summary now opens the context window.", compactionEl);
+          makeThinkingBlock("🧹 Conversation compacted.", "The summary now opens the context window.", compaction);
         } else {
           // Nothing was moved: the provisional bubble must not claim it was.
-          compactionEl.remove();
+          compaction.remove();
         }
-        compactionEl = null;
       }
       // A real compaction leaves its card at the HEAD of the window (see addCompactedHint).
       if (msg.ok) bubbles.addCompactedHint();
@@ -2105,8 +1789,8 @@ window.addEventListener("message", (e) => {
     case "loopIntervention": {
       // The loop guard broke a degenerate loop and the run CONTINUES: settle the
       // interrupted segment and show an amber notice (not a red error).
-      flushStreamingMd();
-      clearStreamingBubble();
+      turn.flush();
+      turn.clearAnswer();
       const el = bubbles.addMessage("assistant", `🔁 **Loop guard** [${msg.loopType}] — ${msg.message}`);
       el.classList.add("loop");
       break;
@@ -2114,8 +1798,8 @@ window.addEventListener("message", (e) => {
     case "harnessNudge": {
       // A corrective HARNESS prompt: show the light-blue "Nudge" bubble LIVE
       // (not only on the end-of-run refresh, which an error stop skips).
-      flushStreamingMd();
-      clearStreamingBubble();
+      turn.flush();
+      turn.clearAnswer();
       bubbles.addHarnessMessage(String(msg.content || ""));
       break;
     }
@@ -2127,8 +1811,7 @@ window.addEventListener("message", (e) => {
       // FIRST render only primes the baseline: on reload the host re-pushes the list, and
       // following the footer there would fight the restored reading position.
       const ids = items.map((i) => `${i.id}:${i.mode}`).join("|");
-      if (pendingSnapshot !== null && ids !== pendingSnapshot) followAndFocus();
-      pendingSnapshot = ids;
+      if (turn.pendingChanged(ids)) followAndFocus();
       break;
     }
     case "userMessage": {
@@ -2149,8 +1832,8 @@ window.addEventListener("message", (e) => {
       break;
     }
     case "done":
-      flushStreamingMd();
-      finishStream();
+      turn.flush();
+      turn.finish();
       endTurn();
       focusPrompt();
       break;
@@ -2163,16 +1846,16 @@ window.addEventListener("message", (e) => {
       // to take back (a mode the host will not store) can arrive while a run is LIVE — since the
       // mode is free to click in a run without Parallel — and tearing the streaming state down
       // there would kill the working bar of a session that is still working.
-      const live = optimisticUserEl !== null;
-      if (optimisticUserEl) {
-        flushStreamingMd();
-        hideWorking();
-        resetStreamState();
-        optimisticUserEl.remove();
-        optimisticUserEl = null;
+      const taken = turn.takeOptimistic();
+      const live = taken !== null;
+      if (taken) {
+        turn.flush();
+        turn.hideWorking();
+        turn.reset();
+        taken.remove();
         follow.syncLedger(); // the bubble left ABOVE and the reason lands below — not a hand
         // The run never started: no "(empty response)" fallback if a `done` follows.
-        terminalShown = true;
+        turn.terminal();
       }
       const whyEl = bubbles.addMessage("assistant", "❌ " + (msg.reason || "The action was refused."));
       whyEl.classList.add("error");
@@ -2183,11 +1866,12 @@ window.addEventListener("message", (e) => {
       break;
     }
     case "error": {
-      flushStreamingMd();
-      hideWorking();
-      if (currentResultEl) {
-        currentResultEl.classList.add("error");
-        currentResultEl.innerHTML = "<strong>" + escapeHtml(msg.error) + "</strong>";
+      turn.flush();
+      turn.hideWorking();
+      const answerEl = turn.answer();
+      if (answerEl) {
+        answerEl.classList.add("error");
+        answerEl.innerHTML = "<strong>" + escapeHtml(msg.error) + "</strong>";
       } else {
         // Always surface an error: dropping it when no bubble was open made
         // the run look like it silently stopped.
@@ -2196,10 +1880,10 @@ window.addEventListener("message", (e) => {
       }
       // The turn closes on the ERROR, not before it (see `endTurn`).
       endTurn();
-      resetStreamState();
+      turn.reset();
       // An error already produced a visible terminal bubble: suppress the
       // "(empty response)" fallback when `done` follows (it always does).
-      terminalShown = true;
+      turn.terminal();
       focusPrompt();
       break;
     }
@@ -2216,11 +1900,9 @@ window.addEventListener("message", (e) => {
       // everything back on every run-end refresh is the same loss as on a switch.
       viewMemory.stash(activeId);
       follow.wipeTranscript();
-      resetStreamState();
-      // A refresh rebuilds the transcript from host messages; drop the stale
-      // reference to any previously appended compaction bubble (already wiped
-      // with the container) so a later auto-compaction shows a fresh one.
-      compactionEl = null;
+      // The reset drops the stale reference to any previously appended compaction bubble (already
+      // wiped with the container) so a later auto-compaction shows a fresh one.
+      turn.reset();
       document.body.classList.remove("no-workspace");
       if (homeShell.workspaceLocked({ workspaceReady: msg.workspaceReady })) {
         homeShell.renderWorkspaceShell();
@@ -2417,7 +2099,7 @@ window.addEventListener("message", (e) => {
       restoreLiveStream(msg); // replay the in-flight thinking/answer
       // A compaction that was running when you left must come back too: the bubble
       // is DOM-only, so without this the session looks idle until it finishes.
-      if (msg.compacting) ensureCompactionBubble();
+      if (msg.compacting) turn.ensureCompaction();
       runChrome.setStreaming(!!msg.streaming);
       // …and the run we are now following has ITS OWN policies: a marker taken for the
       // previous session would be a lie about this one (see applyRunPolicy).
@@ -2695,7 +2377,7 @@ function renderViewState(state: {
   // would keep the control stack hidden for good.
   document.body.classList.remove("no-workspace");
   follow.wipeTranscript();
-  resetStreamState();
+  turn.reset();
   if (showHome) {
     homeShell.renderWorkspaceShell();
   } else if (activeId) {
@@ -2749,46 +2431,26 @@ function restoreLiveStream(state: {
   liveTurn?: SessionLiveProjection;
 }): void {
   if (!state.streaming) return;
-  if (!workingEl) addWorking();
+  turn.ensureWorking();
   const thinking = String(state.liveThinking || "");
   const answer = String(state.liveAnswer || "");
   const lt = state.liveTurn;
   const hasBubbles = (lt?.toolCalls?.length ?? 0) > 0 || Object.keys(lt?.subAgents ?? {}).length > 0;
   // Text written BEFORE the tool calls belongs ABOVE their bubbles (the live DOM
-  // never removes it: clearStreamingBubble only drops the reference). Text
+  // never removes it: `turn.clearAnswer` only drops the reference). Text
   // written after a tool result belongs below.
   const textFirst = !lt?.textAfterTools;
-  if (textFirst) appendLiveText(thinking, answer);
+  if (textFirst) turn.appendLive(thinking, answer);
   replayLiveTurn(lt);
   // With bubbles replayed BELOW it, the restored text is no longer the bubble the
   // next delta must extend (the live path drops the reference on `toolCall` for
   // the same reason). Without this, post-rebuild text would keep growing above
   // the sub-agent bubbles.
   if (textFirst && hasBubbles) {
-    clearStreamingBubble();
-    clearThinkingBlock();
+    turn.clearAnswer();
+    turn.clearThinking();
   }
-  if (!textFirst) appendLiveText(thinking, answer);
-}
-
-/** Append the current segment's thinking + answer text as live bubbles. */
-function appendLiveText(thinking: string, answer: string): void {
-  // The SAME rule as the delta path: a repaint must not resurrect what a chunk was not allowed
-  // to create (that is exactly how a lone "." came back at every switchView).
-  if (thinking && hasMeaningfulThinking(thinking)) {
-    currentThinkingText = thinking;
-    currentThinkingBlock = addThinkingBlock(thinking);
-  }
-  // Trimmed: a whitespace-only live answer is nothing to show, and painting it would leave an
-  // empty bubble that no delta ever fills (the rebuilds are the only thing that would create it).
-  if (answer.trim()) {
-    currentRawText = answer;
-    currentResultEl = document.createElement("div");
-    currentResultEl.className = "msg assistant streaming";
-    phaseLockPulse(currentResultEl);
-    currentResultEl.innerHTML = renderMarkdown(answer);
-    messagesEl.appendChild(currentResultEl);
-  }
+  if (!textFirst) turn.appendLive(thinking, answer);
 }
 
 /**
@@ -2833,7 +2495,7 @@ function replayLiveTurn(lt: SessionLiveProjection | undefined): void {
       }
     } else {
       // The in-flight call is the run's current phase: say so on the bar.
-      setWorkingPhase(tc.name);
+      turn.setPhase(tc.name);
     }
   }
   // Then the nested logs, through the SAME handler the live events use
@@ -2883,7 +2545,7 @@ renderViewState({
   workingIds: init.workingIds || [],
 });
 restoreLiveStream(init);
-if (init.compacting) ensureCompactionBubble();
+if (init.compacting) turn.ensureCompaction();
 // The initial render did not switch session (prev === active), so the parked draft
 // of the session we are opening is restored HERE.
 compositions.restore(activeId);
