@@ -91,6 +91,7 @@ import { PanelLifecycleMessageHandler } from "./message-handlers/panel-lifecycle
 import { ModelLimitStore } from "./model-limit-store";
 import { SessionConfigService } from "./session-config-service";
 import { SessionMetaPatches } from "./session-meta-patches";
+import { TokenMetricFlush } from "./token-metric-flush";
 import type { ChatHistory } from "../core/history/chat-history";
 import type { ChatMessage } from "../core/history/types";
 
@@ -100,14 +101,6 @@ import type { ChatMessage } from "../core/history/types";
  * large enough to swallow a whole turn's worth of noise from several sessions.
  */
 const CONFIG_COALESCE_MS = 120;
-
-/**
- * Coalescing window for the context-token METRIC write (see `persistContextTokensSoon`).
- * Generous on purpose: the value is recomputed by the next turn, so a lost tail is
- * worth nothing, while one transaction per turn per session is a real cost on the
- * single host thread.
- */
-const CONTEXT_TOKENS_FLUSH_MS = 400;
 
 /**
  * Cache-busting token for a file handed to the panel as a URI (the webview bundle, the brand
@@ -202,8 +195,7 @@ export class ChatViewProvider implements WebviewViewProvider {
   /** Coalesced config push in flight (see pushConfigSoon). */
   private configSoonTimer: ReturnType<typeof setTimeout> | undefined;
   /** Sessions whose context-token metric is waiting for its coalesced write. */
-  private readonly pendingTokenFlush = new Set<string>();
-  private tokenFlushTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly tokenMetric: TokenMetricFlush;
   /** The one-shot startup vacuum check (cleared on dispose). */
   private startupVacuumTimer: ReturnType<typeof setTimeout> | undefined;
   /** The session row's date patch, coalesced (see session-meta-patches.ts). */
@@ -324,6 +316,12 @@ export class ChatViewProvider implements WebviewViewProvider {
           : modelList.fetchModels({ baseUrl, apiKey }).then((ids) => ids.map((id) => ({ id }))),
       now: () => Date.now(),
       log: (message) => infoLog(message),
+    });
+    // The metric write is coalesced: it is read from memory, never from the store.
+    this.tokenMetric = new TokenMetricFlush({
+      runtime: (id) => this.registry.get(id),
+      save: (id, tokens) => this.sessions.saveSettings(id, { contextTokens: tokens }),
+      log: (message, error) => infoLog(message, error),
     });
     this.sessionConfigService =
       options.sessionConfig ?? new SessionConfigService({ config: this.config, registry, providers, modelLimits });
@@ -1222,8 +1220,8 @@ export class ChatViewProvider implements WebviewViewProvider {
     if (this.isWorking(id)) return;
     // The tab is going away and its metric is not on disk yet: write it while the
     // runtime still exists (the flush reads `rt.contextTokens`).
-    this.pendingTokenFlush.add(id);
-    this.flushContextTokens();
+    this.tokenMetric.note(id);
+    this.tokenMetric.flush();
     this.streamTee.detach(id);
     this.registry.close(id);
     this.pendingQueue.drop(id);
@@ -1508,7 +1506,7 @@ export class ChatViewProvider implements WebviewViewProvider {
     this.modals.cancelAll();
     this.modalGuard.disarm();
     // Last chance for the metric: the store is still open at this point.
-    this.flushContextTokens();
+    this.tokenMetric.flush();
   }
 
   /**
@@ -2090,7 +2088,7 @@ export class ChatViewProvider implements WebviewViewProvider {
       onRunFinished: (hadError) => {
         // The turn is over: flush the coalesced metric NOW, so the number on disk is
         // the run's last one even if the panel is never touched again.
-        this.flushContextTokens();
+        this.tokenMetric.flush();
         // Same moment, same reason, for the session list: the turn is what moved
         // `updatedAt`, and it is not going to move again until the next one. BEFORE
         // the active-tab guard below, on purpose — a background session's row is on
@@ -2570,8 +2568,8 @@ export class ChatViewProvider implements WebviewViewProvider {
       if (!rt) return;
       rt.contextTokens = usage.input;
       // The metric is already where every reader looks (memory); the DB write is
-      // COALESCED — see persistContextTokensSoon.
-      this.persistContextTokensSoon(rt);
+      // COALESCED — see TokenMetricFlush.
+      this.tokenMetric.note(rt.sessionId);
       if (typeof usage.cached === "number") rt.cachedTokens = usage.cached;
       if (typeof usage.cachedWrite === "number") rt.cachedWriteTokens = usage.cachedWrite;
       // The numbers the config shows belong to the ACTIVE session: a hidden
@@ -3127,47 +3125,6 @@ export class ChatViewProvider implements WebviewViewProvider {
       void this.pushConfig();
     }, CONFIG_COALESCE_MS);
     this.configSoonTimer.unref?.();
-  }
-
-  /**
-   * Persist the context-token METRIC, coalesced.
-   *
-   * It used to be one `saveSettings` — a synchronous, single-threaded SQLite
-   * transaction (upsert + a count query) — on EVERY usage report, i.e. every turn of
-   * every session. With ten sessions streaming that is ten transactions per turn for
-   * a number that is (a) recomputed from scratch by the next turn and (b) read by the
-   * UI from MEMORY (`rt.contextTokens`), never from the DB. So the writes bought
-   * nothing and cost the host thread the thing it has least of.
-   *
-   * Coalesced, not dropped: the last value lands on the debounce, and IMMEDIATELY when
-   * the run ends or the session is closed (a closed session would otherwise lose it).
-   */
-  private persistContextTokensSoon(rt: SessionRuntime): void {
-    this.pendingTokenFlush.add(rt.sessionId);
-    if (this.tokenFlushTimer !== undefined) return;
-    this.tokenFlushTimer = setTimeout(() => this.flushContextTokens(), CONTEXT_TOKENS_FLUSH_MS);
-    this.tokenFlushTimer.unref?.();
-  }
-
-  /** Write every pending metric NOW (run end, tab close, or the debounce firing). */
-  private flushContextTokens(): void {
-    if (this.tokenFlushTimer !== undefined) {
-      clearTimeout(this.tokenFlushTimer);
-      this.tokenFlushTimer = undefined;
-    }
-    if (this.pendingTokenFlush.size === 0) return;
-    const ids = [...this.pendingTokenFlush];
-    this.pendingTokenFlush.clear();
-    for (const id of ids) {
-      const rt = this.registry.get(id);
-      if (!rt || typeof rt.contextTokens !== "number") continue;
-      try {
-        this.sessions.saveSettings(id, { contextTokens: rt.contextTokens });
-      } catch (e: any) {
-        // A metric must never take a run down with it.
-        infoLog("could not persist the token metric:", e?.message || String(e));
-      }
-    }
   }
 
   private async pushConfig(): Promise<void> {

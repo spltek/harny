@@ -1371,6 +1371,11 @@
       "measured": "2026-12-26",
       "mutants": 34,
       "survivors": []
+    },
+    "token-metric-flush": {
+      "measured": "2026-12-26",
+      "mutants": 23,
+      "survivors": []
     }
   }
 }
