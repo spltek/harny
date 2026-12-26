@@ -1,8 +1,8 @@
 import { vscode } from "./bootstrap";
-import type { ChatMsg, InitState, SessionInfo } from "./state";
+import type { ChatMsg, InitState } from "./state";
 import { createModelController } from "./model-controller";
-import { createAlertModal, createNameModal, type AlertRequest } from "./modals";
-import { createDbVacuum, type DbVacuumResult } from "./db-vacuum";
+import { createAlertModal, createNameModal } from "./modals";
+import { createDbVacuum } from "./db-vacuum";
 import { createSessionsManager, fmtDate } from "./sessions-manager";
 import { createProvidersController } from "./providers-controller";
 import { renderMarkdown } from "./markdown";
@@ -27,7 +27,7 @@ import { createSessionClock } from "./session-clock";
 import { createTabs } from "./tabs";
 import { createFind } from "./find";
 import { createConfigPanel } from "./config-panel";
-import { createCompactionPolicy, type CompactionPreview } from "./compaction-policy";
+import { createCompactionPolicy } from "./compaction-policy";
 import { createGuardrails } from "./guardrails";
 import { createAttachments } from "./attachments";
 import { createCompositions, draftKey } from "./composition";
@@ -58,6 +58,9 @@ import { createStreamMessages } from "./stream-messages";
 // What the host says about the session's CONFIGURATION — the `config` push, the skills/MCP answers,
 // the tool scope and the provider editor's replies (see config-routes.ts).
 import { createConfigRoutes } from "./config-routes";
+// What the host says about the sessions list, its dialogs and the all-sessions window (see
+// session-routes.ts).
+import { createSessionRoutes } from "./session-routes";
 // What SHOWING a session does — the clock's list, the config paint, the rebuilt transcript and the
 // live turn still in flight, in the one order every path must use (see session-show.ts).
 import { createSessionShow } from "./session-show";
@@ -1060,6 +1063,18 @@ const configRoutes = createConfigRoutes({
   providers: providersController,
 });
 
+// The sessions list, its dialogs and the all-sessions window: seven collaborators that already
+// own the state, and the table that routes to them.
+const sessionRoutes = createSessionRoutes({
+  clock,
+  lists: { renderSessions },
+  modals: { alertDialog, nameDialog, dbVacuum },
+  manager: sessionsManager,
+  search: { applySessionSearch },
+  dates: { fmtDate },
+  tips: { setTip },
+});
+
 createHostRouter({
   activeId: () => clock.activeId(),
   // A hand-back is SESSION-SCOPED without being about the visible tab: the words go to the box of
@@ -1068,6 +1083,7 @@ createHostRouter({
   routes: {
     ...streamMessages.handlers,
     ...configRoutes.handlers,
+    ...sessionRoutes.handlers,
     openFind: () => {
       // The host's keybinding (⌘F/Ctrl+F while this view has the focus) lands here: VS Code keeps
       // the chord for itself otherwise, opening its own find and taking the focus away from us.
@@ -1085,113 +1101,6 @@ createHostRouter({
     // The rebuild of the transcript from the committed messages the host sends (a compaction, a
     // cut, a new model) — see session-show.ts.
     refresh: (msg) => show.refresh(msg),
-    renameSession: (msg) => {
-      // In-place label update (manual rename). NO rebuild, so the streaming UI
-      // (working bubble, partial output) is preserved.
-      const rid = msg.id as string;
-      if (typeof rid !== "string") return;
-      const name = (msg.name as string) || "Session";
-      for (const el of document.querySelectorAll(`.srow[data-id="${rid}"] .name`)) el.textContent = name;
-      const tabLabel = document.querySelector(`.tab[data-id="${rid}"] span:first-child`);
-      if (tabLabel) tabLabel.textContent = name;
-      const tab = document.querySelector<HTMLElement>(`.tab[data-id="${rid}"]`);
-      if (tab) tab.title = name;
-      // The rename bumped updatedAt: refresh the meta dates too (when provided).
-      if (typeof msg.createdAt === "number" && typeof msg.updatedAt === "number") {
-        for (const el of document.querySelectorAll(`.srow[data-id="${rid}"] .smeta`)) {
-          el.textContent = "created " + fmtDate(msg.createdAt) + " · updated " + fmtDate(msg.updatedAt);
-        }
-      }
-    },
-    sessionMeta: (msg) => {
-      // The host's history write moved a session's `updatedAt`: patch the dates of
-      // that row IN PLACE, exactly like a rename does. No rebuild, so the working
-      // rows and their buttons do not flash, and the order is left alone (re-sorting
-      // rows under the pointer is worse than a stale order — the next real render
-      // sorts, and opening the section IS that render: see `refreshSessions`). The
-      // All-sessions form is NOT patched on purpose: it reads the whole list from the
-      // store when it opens.
-      const meta = Array.isArray(msg.meta) ? (msg.meta as { id: string; createdAt: number; updatedAt: number }[]) : [];
-      for (const m of meta) {
-        // A row exists only for a session this list knows: anything else (another
-        // folder's session, a stale id) has nothing to patch.
-        const known = clock.sessions().find((s) => s.id === m?.id);
-        if (!known) continue;
-        known.updatedAt = m.updatedAt;
-        known.createdAt = m.createdAt;
-        const text = "created " + fmtDate(known.createdAt) + " · updated " + fmtDate(known.updatedAt);
-        const args = {
-          created: new Date(known.createdAt).toLocaleString(),
-          updated: new Date(known.updatedAt).toLocaleString(),
-        };
-        for (const el of document.querySelectorAll<HTMLElement>(`.srow[data-id="${known.id}"] .smeta`)) {
-          el.textContent = text;
-          setTip(el, "sessions.dates", args);
-        }
-      }
-    },
-    sessions: (msg) => {
-      // A fresh list because the section was just opened (see setSessionsExpanded):
-      // the ranks are the HOST's (`SessionManager.list()` sorts most recent first,
-      // `sessionsForView()` keeps this folder ahead of sessions open elsewhere), so the
-      // view only has to draw it. Nothing else is touched — this is not a switchView.
-      clock.adoptList(Array.isArray(msg.sessions) ? (msg.sessions as SessionInfo[]) : []);
-      renderSessions(clock.sessions());
-    },
-    modal: (msg) => {
-      if (msg.kind === "alert") {
-        alertDialog.open(msg as AlertRequest);
-      } else if (msg.kind === "name") {
-        nameDialog.open({ mode: msg.mode, id: msg.id, current: msg.current, modalId: msg.modalId });
-      } else if (msg.kind === "dbVacuum") {
-        dbVacuum.open(msg);
-      }
-    },
-    dbVacuumRunning: () => {
-      dbVacuum.running();
-    },
-    dbVacuumSkipped: () => {
-      dbVacuum.skipped();
-    },
-    dbVacuumSettings: (msg) => {
-      dbVacuum.applySettings(msg.threshold, msg.minFreeMB);
-    },
-    dbVacuumResult: (msg) => {
-      dbVacuum.showResult(msg.result as DbVacuumResult | undefined);
-    },
-    sessionsManager: (msg) => {
-      // Re-render the rows. The modal only OPENS when the host says so (gear
-      // click); silent refreshes after open/close/delete never pop the form.
-      sessionsManager.renderData({
-        sessions: msg.sessions || [],
-        currentFolder: msg.currentFolder,
-        vacuum: msg.vacuum,
-      });
-      if (msg.show) sessionsManager.show();
-    },
-    sessionsManagerClose: () => {
-      // The open was LAUNCHED (the host says this only once the gesture really went through — a
-      // cancelled picker never gets here), so the list has done its job and steps aside. It must
-      // never POP the form: the home list opens sessions with the same host path and has no form
-      // to close, so silence when it is not up is the whole contract.
-      if (sessionsManager.isOpen()) sessionsManager.close();
-    },
-    compactionPreview: (msg) => {
-      // The host's OWN plan for the values currently in the form (same functions the
-      // compaction runs): the strip is a fact, not an estimate made up here.
-      compactionCard.renderPreview(msg as CompactionPreview);
-    },
-    sessionsSearchResult: (msg) => {
-      // Full-text matches from the host (SQLite FTS5). The `scope` says which field asked: the
-      // MAIN list answers for itself (a STALE reply is dropped there, against the field's text),
-      // the all-sessions window for its own.
-      const matches = (msg.matches as { sessionId: string; snippet: string }[] | undefined) ?? [];
-      if (msg.scope === "main") {
-        applySessionSearch(String(msg.query ?? ""), matches);
-        return;
-      }
-      sessionsManager.applySearch(String(msg.query ?? ""), matches);
-    },
     status: (msg) => {
       if (Array.isArray(msg.workingIds)) clock.adoptBusy(msg.workingIds as string[]);
       // …and when the host says THIS session is not streaming while sending no list at all, the list

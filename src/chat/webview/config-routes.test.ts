@@ -42,6 +42,7 @@ function setup(over: Partial<ConfigRoutesDeps> = {}): {
       },
       compactionCard: {
         applyPolicy: (p: unknown) => calls.push("compaction:" + JSON.stringify(p)),
+        renderPreview: (p: unknown) => calls.push("preview:" + JSON.stringify(p)),
       },
     },
     policy: {
@@ -90,6 +91,7 @@ describe("the config push", () => {
   it("routes every key the host can send", () => {
     const { handlers } = setup();
     expect(Object.keys(handlers).sort()).toEqual([
+      "compactionPreview",
       "config",
       "mcpSaved",
       "mcpServers",
@@ -232,6 +234,12 @@ describe("the config push", () => {
     set.handlers.config({ config: { presencePenalty: 0.5, frequencyPenalty: 0.25 } });
     expect(set.rec.calls).toContain("presence:0.5");
     expect(set.rec.calls).toContain("frequency:0.25");
+  });
+
+  it("hands the compaction preview straight to the card", () => {
+    const { rec, handlers } = setup();
+    handlers.compactionPreview({ threshold: 70, target: 15, before: 100, after: 40 });
+    expect(rec.calls).toEqual(["preview:" + JSON.stringify({ threshold: 70, target: 15, before: 100, after: 40 })]);
   });
 
   it("projects the compaction policy out of the same config", () => {

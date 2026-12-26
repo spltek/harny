@@ -32,7 +32,7 @@ export interface ConfigRoutesDeps {
   panels: {
     modelController: Pick<ModelController, "render">;
     configPanel: Pick<ConfigPanel, "renderThinkingSelect" | "renderControl" | "applyToolScope" | "handle">;
-    compactionCard: Pick<CompactionPolicy, "applyPolicy">;
+    compactionCard: Pick<CompactionPolicy, "applyPolicy" | "renderPreview">;
   };
   /** The two behaviour pills and what the run in flight is enforcing. */
   policy: Pick<Policy, "setTrusted" | "applyMode" | "mode" | "applyParallel" | "applyRunPolicy">;
@@ -109,6 +109,11 @@ export function createConfigRoutes(deps: ConfigRoutesDeps): { handlers: Record<s
       controls.renderFrequency(msg.config && msg.config.frequencyPenalty);
       compactionCard.applyPolicy(compactionPolicyFromConfig(msg.config));
       controls.renderMetrics(msg.config || {});
+    },
+    // The host's OWN plan for the values currently in the compaction form (same functions the
+    // compaction runs): the strip is a fact, not an estimate made up here.
+    compactionPreview(msg) {
+      compactionCard.renderPreview(msg);
     },
     providersEditor(msg) {
       providers.open(msg.data || {});
