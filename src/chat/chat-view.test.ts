@@ -325,6 +325,15 @@ function initOf(html: string): {
 }
 
 /**
+ * Let a fire-and-forget config push LAND (`void configPush.now()`): its build is async, so the
+ * post arrives a few microtasks after the message handler that started it has returned. A test
+ * that reads the posts must wait for the loop to drain, not count the ticks.
+ */
+async function flushConfigPush(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+/**
  * The prerequisites EVERY test in this file shares, in ONE place: the vscode mocks cleared and the
  * state they read reset to its defaults.
  *
@@ -2225,6 +2234,7 @@ describe("ChatViewProvider", () => {
     await handler({ type: "setModel", model: "gpt-4o", provider: undefined });
     await handler({ type: "setThinkingLevel", level: "high" });
     expect(store.saveSettings).toHaveBeenCalledWith("s1", { thinkingLevel: "high" });
+    await flushConfigPush();
     const configPosts = view.webview.postMessage.mock.calls.map((c) => c[0] as any).filter((m) => m.type === "config");
     expect(configPosts[configPosts.length - 1].config.thinkingLevel).toBe("high");
   });
@@ -2244,6 +2254,7 @@ describe("ChatViewProvider", () => {
     expect(rt.mode).toBe("analyze");
     expect(rt.agent.setMode).toHaveBeenCalledWith("analyze");
 
+    await flushConfigPush();
     const configPosts = view.webview.postMessage.mock.calls.map((c) => c[0] as any).filter((m) => m.type === "config");
     expect(configPosts[configPosts.length - 1].config.mode).toBe("analyze");
 
@@ -2396,6 +2407,7 @@ describe("ChatViewProvider", () => {
     expect(rt.parallel).toBe(true);
     expect(rt.agent.setDelegation).toHaveBeenCalledWith(true);
     expect(store.saveSettings).toHaveBeenCalledWith("s1", { parallel: true });
+    await flushConfigPush();
     const configPosts = view.webview.postMessage.mock.calls.map((c) => c[0] as any).filter((m) => m.type === "config");
     expect(configPosts[configPosts.length - 1].config.parallel).toBe(true);
 
@@ -2448,6 +2460,7 @@ describe("ChatViewProvider", () => {
     await handler({ type: "setModel", model: "gpt-4o", provider: undefined }); // runtime needs a model
     await handler({ type: "setOutputTokens", value: 16384 });
     expect(store.saveSettings).toHaveBeenCalledWith("s1", { outputTokens: 16384 });
+    await flushConfigPush();
     const configPosts = view.webview.postMessage.mock.calls.map((c) => c[0] as any).filter((m) => m.type === "config");
     expect(configPosts[configPosts.length - 1].config.outputTokens).toBe(16384);
   });
@@ -2461,6 +2474,7 @@ describe("ChatViewProvider", () => {
     await handler({ type: "setFrequencyPenalty", value: 0.5 });
     expect(store.saveSettings).toHaveBeenCalledWith("s1", { presencePenalty: 1.5 });
     expect(store.saveSettings).toHaveBeenCalledWith("s1", { frequencyPenalty: 0.5 });
+    await flushConfigPush();
     const configPosts = view.webview.postMessage.mock.calls.map((c) => c[0] as any).filter((m) => m.type === "config");
     const cfg = configPosts[configPosts.length - 1].config;
     expect(cfg.presencePenalty).toBe(1.5);
@@ -2474,6 +2488,7 @@ describe("ChatViewProvider", () => {
     await handler({ type: "setMaxParallelSubAgents", value: 6 });
     expect(store.saveSettings).toHaveBeenCalledWith("s1", { maxParallelSubAgents: 6 });
     expect(registry.get("s1")!.agent.setMaxParallelSubAgents).toHaveBeenCalledWith(6);
+    await flushConfigPush();
     const configPosts = view.webview.postMessage.mock.calls.map((c) => c[0] as any).filter((m) => m.type === "config");
     expect(configPosts[configPosts.length - 1].config.maxParallelSubAgents).toBe(6);
 
@@ -2521,6 +2536,7 @@ describe("ChatViewProvider", () => {
     await handler({ type: "setLoopGuard", value: "high" });
     expect(store.saveSettings).toHaveBeenCalledWith("s1", { loopGuard: "high" });
     expect(registry.get("s1")!.agent.setLoopGuardOptions).toHaveBeenCalled();
+    await flushConfigPush();
     const configPosts = view.webview.postMessage.mock.calls.map((c) => c[0] as any).filter((m) => m.type === "config");
     expect(configPosts[configPosts.length - 1].config.loopGuard).toBe("high");
 
@@ -2539,6 +2555,7 @@ describe("ChatViewProvider", () => {
     await handler({ type: "setLoopGuard", value: "off" });
     expect(store.saveSettings).toHaveBeenCalledWith("s1", { loopGuard: "off" });
     expect(agent.setLoopGuardOptions).toHaveBeenCalledWith(expect.objectContaining({ enabled: false }));
+    await flushConfigPush();
     const configPosts = view.webview.postMessage.mock.calls.map((c) => c[0] as any).filter((m) => m.type === "config");
     expect(configPosts[configPosts.length - 1].config.loopGuard).toBe("off");
 
@@ -2742,6 +2759,7 @@ describe("ChatViewProvider", () => {
 
     // The panel wants `write` only.
     await handler({ type: "setMcpToolSelection", server: "my-server", enabled: ["write"] });
+    await flushConfigPush();
 
     // 1. The SCOPE holds the registered spelling. (`mcp` is empty: the session was not using it.)
     expect(registry.get("s1")!.toolScope).toEqual({
@@ -2888,6 +2906,7 @@ describe("ChatViewProvider", () => {
     });
     // The panel learns it from the CONFIG push it already receives (one message, no ordering
     // hazard with the switch view).
+    await flushConfigPush();
     const configPosts = view.webview.postMessage.mock.calls.map((c) => c[0] as any).filter((m) => m.type === "config");
     expect(configPosts[configPosts.length - 1].config.toolScope).toEqual({
       mcp: ["files"],
@@ -3168,6 +3187,7 @@ describe("ChatViewProvider", () => {
     // Now the shared value lands on topP (0.9 valid on the 0–1 scale).
     await handler({ type: "setSamplerValue", value: 0.9 });
     expect(store.saveSettings).toHaveBeenCalledWith("s1", { topP: 0.9 });
+    await flushConfigPush();
     const configPosts = view.webview.postMessage.mock.calls.map((c) => c[0] as any).filter((m) => m.type === "config");
     const cfg = configPosts[configPosts.length - 1].config;
     expect(cfg.sampler).toBe("topP");
@@ -4519,8 +4539,13 @@ describe("ChatViewProvider output tokens reload", () => {
     await handler({ type: "openSession", id: "s9" });
     await handler({ type: "switchTab", id: "s9" }); // makes it the active runtime
     await handler({ type: "getConfig" });
-    const configPosts = view.webview.postMessage.mock.calls.map((c) => c[0] as any).filter((m) => m.type === "config");
-    expect(configPosts[configPosts.length - 1].config.outputTokens).toBe(16384);
+    await flushConfigPush();
+    // Either shape carries the config the page draws: a `config` push, or the `switchView` of a
+    // tab change (the newer build wins the seq race, so only ONE of the two lands).
+    const configs = view.webview.postMessage.mock.calls
+      .map((c) => c[0] as any)
+      .filter((m) => m?.type === "config" || m?.type === "switchView");
+    expect(configs[configs.length - 1].config.outputTokens).toBe(16384);
   });
 });
 
@@ -4536,8 +4561,11 @@ describe("ChatViewProvider temperature reload", () => {
     await handler({ type: "openSession", id: "s9" });
     await handler({ type: "switchTab", id: "s9" }); // makes it the active runtime
     await handler({ type: "getConfig" });
-    const configPosts = view.webview.postMessage.mock.calls.map((c) => c[0] as any).filter((m) => m.type === "config");
-    expect(configPosts[configPosts.length - 1].config.temperature).toBe(0.3);
+    await flushConfigPush();
+    const configs = view.webview.postMessage.mock.calls
+      .map((c) => c[0] as any)
+      .filter((m) => m?.type === "config" || m?.type === "switchView");
+    expect(configs[configs.length - 1].config.temperature).toBe(0.3);
   });
 });
 
@@ -8620,7 +8648,10 @@ describe("Re-picking the session already on screen", () => {
 
     provider.openSession("s1");
     await vi.waitFor(() => expect(registry.get("s1")).toBeDefined());
-    const posts = (view.webview.postMessage.mock.calls as unknown[][]).map((c) => c[0] as { type?: string });
-    expect(posts.some((m) => m?.type === "switchView")).toBe(true);
+    // The switchView carries a built config, so it lands a few microtasks after the runtime exists.
+    await vi.waitFor(() => {
+      const posts = (view.webview.postMessage.mock.calls as unknown[][]).map((c) => c[0] as { type?: string });
+      expect(posts.some((m) => m?.type === "switchView")).toBe(true);
+    });
   });
 });

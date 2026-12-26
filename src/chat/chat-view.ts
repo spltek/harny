@@ -11,7 +11,7 @@ import { Uri, workspace } from "vscode";
 import * as fs from "fs";
 import type { ConfigProvider, HarnyConfig, ProviderCatalog, ThinkingLevel } from "../core/config/types";
 import { requiresApiKey } from "../core/config/requires-api-key";
-import type { ModelInfo, ModelListProvider } from "../core/llm/model-list";
+import type { ModelListProvider } from "../core/llm/model-list";
 import { HostModels } from "./host-models";
 import type { SessionManager } from "../core/sessions/session-manager";
 import type { SessionSettingsPatch, SessionSummary } from "../core/sessions/types";
@@ -66,6 +66,7 @@ import { WorkspaceMessageHandler } from "./message-handlers/workspace-messages";
 import { PanelLifecycleMessageHandler } from "./message-handlers/panel-lifecycle-messages";
 import { ModelLimitStore } from "./model-limit-store";
 import { ModelLimitsResolver, type ModelsDevLimits } from "./model-limits-resolver";
+import { ModelCatalog } from "./model-catalog";
 import { CompactionPreview } from "./compaction-preview";
 import { ConfigPush } from "./config-push";
 import { DbVacuum } from "./db-vacuum";
@@ -132,6 +133,7 @@ export class ChatViewProvider implements WebviewViewProvider {
    * shared with whoever else needs the same numbers. */
   private readonly limits: ModelLimitStore;
   private readonly modelLimits: ModelLimitsResolver;
+  private readonly modelCatalog: ModelCatalog;
   private readonly sessionConfigService: SessionConfigService;
   /** Counts what compaction DID, and says so on the line each event already logs.
    *  A log answers "what happened here"; only a ratio answers "is a span sitting at the
@@ -296,6 +298,13 @@ export class ChatViewProvider implements WebviewViewProvider {
       commit: (persist) => this.commitSetting(persist),
       pushConfig: () => void this.configPush.now(),
       ask: (req) => this.requestPanelModal(req),
+    });
+    // The panel's dropdown list: the LIVE hosts, plus what models.dev knows.
+    this.modelCatalog = new ModelCatalog({
+      hostModels: this.hostModels,
+      limits: modelLimits,
+      modelLimits: this.modelLimits,
+      modelsDev: options.modelsDev,
     });
     // The `config` channel: one id counter, one coalescing timer.
     this.configPush = new ConfigPush({
@@ -1434,35 +1443,37 @@ export class ChatViewProvider implements WebviewViewProvider {
     // used to be a blank area until every provider had answered, because the host-model fetches
     // are part of the config build and the HTML waits for it. Every later refresh is a full one.
     const firstPaint = !this.painted;
-    return this.buildHtml({ firstPaint }).then((html) => {
-      if (!this.view) return;
-      // A LATER refresh started while this one was building (buildHtml is async: config,
-      // skills, MCP status — hundreds of ms). Its HTML is the newer truth, so this one must
-      // not install an older page over it; the panel would show state from before the change
-      // that triggered it, and the user's next click would act on it.
-      if (seq !== this.refreshSeq) return;
-      // A modal can OPEN while `buildHtml()` runs — it is async (config, skills, MCP status,
-      // hundreds of ms), and a timer or a click can land in the middle. Assigning the HTML
-      // now would wipe the modal's DOM for good: its answer would never arrive, the queue
-      // would stay non-empty, and EVERY later refresh would defer behind it — the panel
-      // freezes with a dialog nobody can answer. Defer, exactly like the check above.
-      if (this.modals.hasShown()) {
-        this.refreshDeferred = true;
-        this.modalGuard.arm();
-        return;
-      }
-      this.modalGuard.disarm();
-      this.painted = true;
-      // The document is loading: until it says hello (`case "ready"`) a `postMessage` sent to
-      // it lands nowhere. A modal that WAS on screen went away with the page we are replacing,
-      // so it is marked as not shown — and re-posted (same id, same question) by the new
-      // page's `ready`, instead of waiting for an answer to a dialog that no longer exists.
-      this.modals.pageReplaced();
-      this.view.webview.html = html;
-      // The page has been HANDED to VS Code. Whatever was waiting for it can run — but see the
-      // LAST paragraph of `runWhenReady`: this moment is not yet "the page exists".
-      this.drainReadyActions();
-    });
+    return this.buildHtml({ firstPaint })
+      .then((html) => {
+        if (!this.view) return;
+        // A LATER refresh started while this one was building (buildHtml is async: config,
+        // skills, MCP status — hundreds of ms). Its HTML is the newer truth, so this one must
+        // not install an older page over it; the panel would show state from before the change
+        // that triggered it, and the user's next click would act on it.
+        if (seq !== this.refreshSeq) return;
+        // A modal can OPEN while `buildHtml()` runs — it is async (config, skills, MCP status,
+        // hundreds of ms), and a timer or a click can land in the middle. Assigning the HTML
+        // now would wipe the modal's DOM for good: its answer would never arrive, the queue
+        // would stay non-empty, and EVERY later refresh would defer behind it — the panel
+        // freezes with a dialog nobody can answer. Defer, exactly like the check above.
+        if (this.modals.hasShown()) {
+          this.refreshDeferred = true;
+          this.modalGuard.arm();
+          return;
+        }
+        this.modalGuard.disarm();
+        this.painted = true;
+        // The document is loading: until it says hello (`case "ready"`) a `postMessage` sent to
+        // it lands nowhere. A modal that WAS on screen went away with the page we are replacing,
+        // so it is marked as not shown — and re-posted (same id, same question) by the new
+        // page's `ready`, instead of waiting for an answer to a dialog that no longer exists.
+        this.modals.pageReplaced();
+        this.view.webview.html = html;
+        // The page has been HANDED to VS Code. Whatever was waiting for it can run — but see the
+        // LAST paragraph of `runWhenReady`: this moment is not yet "the page exists".
+        this.drainReadyActions();
+      })
+      .catch((e) => debugLog("panel refresh failed", e));
   }
 
   /**
@@ -2554,48 +2565,8 @@ export class ChatViewProvider implements WebviewViewProvider {
     const declared = cfg.providerModels ?? [];
     const hostProviders = cfg.hostModelProviders ?? [];
     const allNames = [...new Set([...hostProviders, ...declared.map((p) => p.provider)])];
-    const fetched = new Map<string, ModelInfo[]>();
-    const hostModelErrors: { provider: string; error: string }[] = [];
-    if (opts.fetchHosts !== false && allNames.length > 0) {
-      const results = await Promise.allSettled(allNames.map((name) => this.hostModels.models(name)));
-      allNames.forEach((name, i) => {
-        const r = results[i];
-        if (r.status === "fulfilled") fetched.set(name, r.value);
-        else {
-          hostModelErrors.push({
-            provider: name,
-            error: r.reason instanceof Error ? r.reason.message : String(r.reason),
-          });
-        }
-      });
-    }
-
-    // Dropdown lists come from the fetched hosts ONLY (no stale declared
-    // model lists mixed in).
-    const providerModels: { provider: string; model: string; contextLength?: number; maxOutputTokens?: number }[] = [];
-    for (const [name, models] of fetched) {
-      for (const m of models) {
-        providerModels.push({
-          provider: name,
-          model: m.id,
-          ...(m.contextLength ? { contextLength: m.contextLength } : {}),
-          ...(m.maxOutputTokens ? { maxOutputTokens: m.maxOutputTokens } : {}),
-        });
-      }
-    }
-    // Fill in what the host did NOT report from models.dev (opencode-go &
-    // friends), so the LIST matches what selecting adopts. Cached values are
-    // applied now; the still-missing ones are resolved in the background.
-    for (const m of providerModels) {
-      const known = this.limits.known(m.provider, m.model);
-      if (!m.contextLength && known.context) m.contextLength = known.context;
-      if (!m.maxOutputTokens && known.output) m.maxOutputTokens = known.output;
-      // Cache the RESOLVED limits so buildConfig derives the current model's
-      // slider MAXIMA from the same maps. The host models are re-fetched on
-      // every config build, so this also survives a reload.
-      this.limits.remember(m.provider, m.model, { context: m.contextLength, output: m.maxOutputTokens });
-    }
-    this.modelLimits.enrich(providerModels);
+    // The live list: fetched, filled from the cache, and handed to models.dev for the rest.
+    const { providerModels, hostModelErrors, fetched, modelsDevError } = await this.modelCatalog.list(allNames, opts);
 
     let modelMissing = false;
     const rt = this.activeRuntime();
@@ -2619,12 +2590,6 @@ export class ChatViewProvider implements WebviewViewProvider {
     // otherwise the config/provider default. The UI must show THIS (not a bare
     // 8 192) so the slider matches the real max_tokens.
     const cfgOutputDefault = typeof cfg.maxTokens === "number" ? cfg.maxTokens : DEFAULT_OUTPUT_TOKENS;
-
-    // Warn ONLY when the models.dev fallback is unreachable AND some model is
-    // still missing a limit (otherwise the warning would be pure noise).
-    const modelsDevError =
-      this.options.modelsDev?.isReachable?.() === false &&
-      providerModels.some((m) => !m.contextLength || !m.maxOutputTokens);
 
     // The window's root AS IT IS: the home hero must be able to NAME a folder that no
     // longer exists (that is the whole difference between "no folder" and "your folder is

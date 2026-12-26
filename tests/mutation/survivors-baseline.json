@@ -1396,6 +1396,11 @@
       "measured": "2026-12-26",
       "mutants": 23,
       "survivors": []
+    },
+    "model-catalog": {
+      "measured": "2026-12-26",
+      "mutants": 49,
+      "survivors": []
     }
   }
 }

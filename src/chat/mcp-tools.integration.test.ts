@@ -95,6 +95,12 @@ const switchState = (row: HTMLElement): string =>
 const analyzeState = (row: HTMLElement): string =>
   (row.querySelector(".mcp-pop-analyze .harny-switch") as HTMLButtonElement).getAttribute("aria-checked")!;
 
+/**
+ * Let a config push LAND: the host builds it asynchronously and posts it fire-and-forget, so the
+ * page holds the NEW payload only after the loop has drained.
+ */
+const flushConfigPush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+
 beforeEach(() => {
   resetBridge();
   dir = mkdtempSync(join(tmpdir(), "harny-mcp-"));
@@ -290,6 +296,7 @@ describe("MCP tools panel, host ⇄ webview ⇄ server", () => {
     expect(manager.getTools().map((t) => t.analyzePolicy)).toEqual(["refuse", "refuse"]);
 
     // 4. the panel reopens on the SAVED state, with the count saying it.
+    await flushConfigPush();
     toolsKey().click();
     const reopened = [...document.querySelectorAll<HTMLElement>("#mcp-tools-popover .mcp-pop-row")];
     expect(reopened.map(analyzeState)).toEqual(["true", "false"]);
