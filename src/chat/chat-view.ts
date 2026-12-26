@@ -13,7 +13,6 @@ import type { ConfigProvider, HarnyConfig, ProviderCatalog, ThinkingLevel } from
 import { requiresApiKey } from "../core/config/requires-api-key";
 import type { ModelInfo, ModelListProvider } from "../core/llm/model-list";
 import { HostModels } from "./host-models";
-import { modelsDevProviderCandidates } from "../core/llm/models-dev";
 import type { SessionManager } from "../core/sessions/session-manager";
 import type { DbVacuumStats, SessionSettingsPatch, SessionSummary } from "../core/sessions/types";
 import { SESSION_SETTING_KEYS } from "../core/sessions/types";
@@ -41,20 +40,11 @@ import type { PendingOpenAction, PendingOpens } from "./pending-open";
 import { debugLog, infoLog } from "../logger";
 import { renderViewHtml } from "./view-html";
 import {
-  CONTEXT_SLIDER_STEP,
   DEFAULT_CONTEXT_WINDOW,
   DEFAULT_OUTPUT_TOKENS,
-  MAX_CONTEXT_WINDOW,
-  MIN_CONTEXT_WINDOW,
-  MIN_OUTPUT_TOKENS,
-  OUTPUT_SLIDER_STEP,
-  reachableStep,
-  clampAdoptedContextWindow,
   clampAdoptedOutputTokens,
   clampContextWindow,
   clampOutputTokens,
-  toContextWindow,
-  toOutputTokens,
   usableContext,
 } from "../core/config/context-window";
 import { PanelModalQueue } from "./panel-modal-queue";
@@ -89,6 +79,7 @@ import { SessionNavigationMessageHandler } from "./message-handlers/session-navi
 import { WorkspaceMessageHandler } from "./message-handlers/workspace-messages";
 import { PanelLifecycleMessageHandler } from "./message-handlers/panel-lifecycle-messages";
 import { ModelLimitStore } from "./model-limit-store";
+import { ModelLimitsResolver, type ModelsDevLimits } from "./model-limits-resolver";
 import { SessionConfigService } from "./session-config-service";
 import { SessionMetaPatches } from "./session-meta-patches";
 import { TokenMetricFlush } from "./token-metric-flush";
@@ -162,6 +153,7 @@ export class ChatViewProvider implements WebviewViewProvider {
    * the model LIST shows the same window that selecting the model adopts, and
    * shared with whoever else needs the same numbers. */
   private readonly limits: ModelLimitStore;
+  private readonly modelLimits: ModelLimitsResolver;
   private readonly sessionConfigService: SessionConfigService;
   /** Counts what compaction DID, and says so on the line each event already logs.
    *  A log answers "what happened here"; only a ratio answers "is a span sitting at the
@@ -285,14 +277,7 @@ export class ChatViewProvider implements WebviewViewProvider {
       configHome?: string;
       /** Optional models.dev catalog: fallback context window for hosts that
        * do not report it in `/models` (e.g. OpenCode Go). */
-      modelsDev?: {
-        getLimits(
-          modelId: string,
-          providerCandidates: readonly string[],
-        ): Promise<{ context?: number; output?: number }>;
-        /** False when the catalog is currently UNREACHABLE (for the UI warning). */
-        isReachable?(): boolean;
-      };
+      modelsDev?: ModelsDevLimits;
       /** How long `runVacuum` waits for the sessions to go idle before giving up
        * (default 5 min; overridable for tests). */
       vacuumWaitMs?: number;
@@ -322,6 +307,17 @@ export class ChatViewProvider implements WebviewViewProvider {
       runtime: (id) => this.registry.get(id),
       save: (id, tokens) => this.sessions.saveSettings(id, { contextTokens: tokens }),
       log: (message, error) => infoLog(message, error),
+    });
+    // Where a model's limits come from (cache, catalog, user) and in which order.
+    this.modelLimits = new ModelLimitsResolver({
+      limits: modelLimits,
+      catalog: options.modelsDev,
+      providerBaseUrl: (provider) => providers.getProvider(provider)?.baseUrl,
+      isCurrent: (rt, model) => this.activeRuntime() === rt && rt.model === model,
+      save: (id, patch) => sessions.saveSettings(id, patch),
+      commit: (persist) => this.commitSetting(persist),
+      pushConfig: () => this.pushConfig(),
+      ask: (req) => this.requestPanelModal(req),
     });
     this.sessionConfigService =
       options.sessionConfig ?? new SessionConfigService({ config: this.config, registry, providers, modelLimits });
@@ -362,7 +358,7 @@ export class ChatViewProvider implements WebviewViewProvider {
       pushConfig: () => this.pushConfig(),
       fetchHostModels: (provider) => this.hostModels.models(provider),
       ensureModelLimits: (rt, model, provider, alert, adoptedCtx, adoptedOut) =>
-        this.ensureModelLimits(rt, model, provider, alert, adoptedCtx, adoptedOut),
+        this.modelLimits.ensure(rt, model, provider, alert, adoptedCtx, adoptedOut),
       userLimitsFor: (provider, model) => this.limits.userFor(provider, model),
       rememberContext: (provider, model, value) => this.limits.remember(provider, model, { context: value }),
       rememberOutput: (provider, model, value) => this.limits.remember(provider, model, { output: value }),
@@ -1207,7 +1203,7 @@ export class ChatViewProvider implements WebviewViewProvider {
     // no alert on open).
     const rt = this.registry.get(id);
     if (rt?.model && (rt.contextWindow === undefined || rt.outputTokens === undefined)) {
-      void this.ensureModelLimits(rt, rt.model, rt.modelProvider, false);
+      void this.modelLimits.ensure(rt, rt.model, rt.modelProvider, false);
     }
     await this.postSwitchView(sessionsChanged);
   }
@@ -2759,7 +2755,7 @@ export class ChatViewProvider implements WebviewViewProvider {
       // every config build, so this also survives a reload.
       this.limits.remember(m.provider, m.model, { context: m.contextLength, output: m.maxOutputTokens });
     }
-    this.enrichLimitsFromModelsDev(providerModels);
+    this.modelLimits.enrich(providerModels);
 
     let modelMissing = false;
     const rt = this.activeRuntime();
@@ -2877,202 +2873,6 @@ export class ChatViewProvider implements WebviewViewProvider {
       cachedTokens: this.activeRuntime()?.cachedTokens,
       cachedWrite: this.activeRuntime()?.cachedWriteTokens,
     };
-  }
-
-  /**
-   * A selected model whose host did not report a context window: try the cached
-   * models.dev value, then the catalog itself; when NEITHER source knows it, ASK
-   * (in-panel form with the same two sliders as the Window / Output card).
-   */
-  private async ensureModelLimits(
-    rt: SessionRuntime,
-    model: string,
-    provider?: string,
-    alert = true,
-    adoptedCtx?: number,
-    adoptedOut?: number,
-  ): Promise<void> {
-    // "Identified" comes from BOTH sources: the values the HOST reported (passed
-    // in) and the models.dev cache (list enrichment / a previous resolution).
-    const known = provider ? this.limits.known(provider, model) : {};
-    let ctx = adoptedCtx ?? known.context;
-    let out = adoptedOut ?? known.output;
-    // 1) Already resolved (host and/or enrichment): apply it immediately.
-    if (ctx || out) {
-      this.applyLimits(rt, model, { context: ctx, output: out });
-      if (ctx && out) return;
-    }
-    // 2) The USER already sized this model and one side is still missing (the
-    //    other comes from a source added since): fill the gap silently — the
-    //    question was answered, it must not be asked twice for the same model.
-    const answered = provider ? this.limits.userFor(provider, model) : undefined;
-    if (answered && this.activeRuntime() === rt && rt.model === model) {
-      const patch: SessionSettingsPatch = {};
-      if (!ctx) {
-        ctx = answered.context;
-        rt.contextWindow = ctx;
-        patch.contextWindow = ctx;
-      }
-      if (!out) {
-        out = answered.output;
-        rt.outputTokens = out;
-        patch.outputTokens = out;
-      }
-      if (patch.contextWindow !== undefined || patch.outputTokens !== undefined) {
-        this.commitSetting(() => this.sessions.saveSettings(rt.sessionId, patch));
-      }
-      if (ctx && out) return;
-    }
-    // 3) Ask models.dev (cached catalog) for whatever is still missing.
-    const catalog = this.options.modelsDev;
-    if (catalog && provider && (!ctx || !out)) {
-      const entry = this.providers.getProvider(provider);
-      const limits = await catalog
-        .getLimits(model, modelsDevProviderCandidates(provider, entry?.baseUrl))
-        .catch((): { context?: number; output?: number } => ({}));
-      this.limits.remember(provider, model, limits);
-      if (limits.context && !ctx) ctx = limits.context;
-      if (limits.output && !out) out = limits.output;
-    }
-    if (ctx || out) {
-      this.applyLimits(rt, model, { context: ctx, output: out });
-      if (ctx && out) return;
-    }
-    // 4) At least ONE side is unknown everywhere: ASK FOR IT — in the form of the
-    //    same two sliders the Window / Output card has, pre-filled with the values
-    //    in use (so OK without touching anything is exactly today's behaviour).
-    //    A local model whose host reports nothing (llama.cpp & friends) is
-    //    precisely this case, and pointing at another card was a dead end: the
-    //    answer belongs in the question. Skipped for a SILENT (on-open) pass.
-    if (!alert) return;
-    if (this.activeRuntime() !== rt || rt.model !== model) return; // raced
-    const missing = [ctx ? "" : "context window", out ? "" : "max output tokens"].filter(Boolean).join(" and ");
-    const maxCtx = ctx ?? MAX_CONTEXT_WINDOW;
-    // The output track stops where the WINDOW stops (see `ceilingsFor`): asking for an answer
-    // longer than the context that must hold it is a contradiction, not a declaration.
-    const maxOut = out ?? maxCtx;
-    const answer = await this.requestPanelModal({
-      kind: "alert",
-      alertKind: "info",
-      title: "Model limits unknown",
-      message:
-        `Harny could not determine the ${missing} for "${model}" (the host did not report it and it is not in ` +
-        "models.dev), so it applied defaults. The sliders below start from the values in use — set the real " +
-        "ones and auto-compaction and the output cap follow them.",
-      confirmText: "Apply",
-      fields: [
-        {
-          key: "contextWindow",
-          label: "Context window",
-          min: MIN_CONTEXT_WINDOW,
-          max: maxCtx,
-          step: reachableStep(MIN_CONTEXT_WINDOW, maxCtx, CONTEXT_SLIDER_STEP),
-          value: Math.min(rt.contextWindow ?? DEFAULT_CONTEXT_WINDOW, maxCtx),
-          // The sentence is the CATALOG's, the number is the host's: `alert.detected` is shared by
-          // both fields on purpose (it is the same sentence), the two "unknown" ones are not —
-          // a window and a reply ceiling are unknown for different reasons.
-          hintKey: ctx ? "alert.detected" : "alert.ctxUnknown",
-          hintArgs: ctx ? { tokens: ctx } : undefined,
-        },
-        {
-          key: "outputTokens",
-          label: "Max output tokens",
-          min: MIN_OUTPUT_TOKENS,
-          max: maxOut,
-          step: reachableStep(MIN_OUTPUT_TOKENS, maxOut, OUTPUT_SLIDER_STEP),
-          value: Math.min(rt.outputTokens ?? DEFAULT_OUTPUT_TOKENS, maxOut),
-          hintKey: out ? "alert.detected" : "alert.outUnknown",
-          hintArgs: out ? { tokens: out } : undefined,
-        },
-      ],
-    });
-    if (this.activeRuntime() !== rt || rt.model !== model) return; // raced
-    if (!answer || typeof answer !== "object") return; // dismissed: defaults stay
-    const values = answer as { contextWindow?: unknown; outputTokens?: unknown };
-    // A side the answer does not carry (a host/webview skew, or a form that only
-    // asked one question) keeps what is in use: a missing number must never
-    // silently reset a limit to the default.
-    const pick = (v: unknown, fallback: number, clamp: (n: number) => number): number => {
-      const n = typeof v === "number" ? v : Number(v);
-      return Number.isFinite(n) && n > 0 ? clamp(n) : fallback;
-    };
-    this.applyUserLimits(rt, model, provider, {
-      context: pick(values.contextWindow, rt.contextWindow ?? DEFAULT_CONTEXT_WINDOW, toContextWindow),
-      output: pick(values.outputTokens, rt.outputTokens ?? DEFAULT_OUTPUT_TOKENS, toOutputTokens),
-    });
-  }
-
-  /**
-   * Limits the USER typed in the "Model limits unknown" form. They ARE the truth
-   * about the model — the session adopts them and the question is not asked again
-   * for this `provider|model` — but they are deliberately NOT written to the
-   * models.dev maps: those CAP the sliders, and an underestimate must stay
-   * correctable from the Window card without switching model first.
-   */
-  private applyUserLimits(
-    rt: SessionRuntime,
-    model: string,
-    provider: string | undefined,
-    limits: { context: number; output: number },
-  ): void {
-    if (this.activeRuntime() !== rt || rt.model !== model) return;
-    rt.contextWindow = limits.context;
-    rt.outputTokens = limits.output;
-    if (provider) this.limits.rememberUser(provider, model, limits);
-    this.commitSetting(() =>
-      this.sessions.saveSettings(rt.sessionId, {
-        contextWindow: limits.context,
-        outputTokens: limits.output,
-      }),
-    );
-  }
-
-  /** Apply resolved limits to the session (only if the model is still current). */
-  private applyLimits(rt: SessionRuntime, model: string, limits: { context?: number; output?: number }): void {
-    if (this.activeRuntime() !== rt || rt.model !== model) return;
-    const patch: SessionSettingsPatch = {};
-    if (limits.context) {
-      rt.contextWindow = clampAdoptedContextWindow(limits.context);
-      patch.contextWindow = rt.contextWindow;
-    }
-    if (limits.output) {
-      rt.outputTokens = clampAdoptedOutputTokens(limits.output);
-      patch.outputTokens = rt.outputTokens;
-    }
-    if (patch.contextWindow === undefined && patch.outputTokens === undefined) return;
-    // The store learns the ADOPTED numbers (clamped), so the sliders cap exactly there.
-    this.limits.remember(rt.modelProvider, model, { context: patch.contextWindow, output: patch.outputTokens });
-    this.sessions.saveSettings(rt.sessionId, patch);
-    void this.pushConfig();
-  }
-
-  /**
-   * Resolve from models.dev (best-effort, BACKGROUND) the context windows that
-   * a host did NOT report, so the model list shows them too. Each
-   * `provider|model` is attempted at most once per session; when something
-   * resolves, a config push refreshes the list.
-   */
-  private enrichLimitsFromModelsDev(
-    providerModels: { provider: string; model: string; contextLength?: number; maxOutputTokens?: number }[],
-  ): void {
-    const catalog = this.options.modelsDev;
-    if (!catalog) return;
-    const missing = providerModels.filter(
-      (m) => (!m.contextLength || !m.maxOutputTokens) && !this.limits.asked(m.provider, m.model),
-    );
-    if (missing.length === 0) return;
-    for (const m of missing) this.limits.markAsked(m.provider, m.model);
-    void (async () => {
-      let resolved = 0;
-      for (const m of missing) {
-        const entry = this.providers.getProvider(m.provider);
-        const limits = await catalog
-          .getLimits(m.model, modelsDevProviderCandidates(m.provider, entry?.baseUrl))
-          .catch((): { context?: number; output?: number } => ({}));
-        if (this.limits.remember(m.provider, m.model, limits)) resolved++;
-      }
-      if (resolved > 0) void this.pushConfig();
-    })();
   }
 
   /**

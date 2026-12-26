@@ -1376,6 +1376,11 @@
       "measured": "2026-12-26",
       "mutants": 23,
       "survivors": []
+    },
+    "model-limits-resolver": {
+      "measured": "2026-12-26",
+      "mutants": 149,
+      "survivors": []
     }
   }
 }
