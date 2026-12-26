@@ -1361,6 +1361,11 @@
       "measured": "2026-12-26",
       "mutants": 26,
       "survivors": []
+    },
+    "model-limit-store": {
+      "measured": "2026-12-26",
+      "mutants": 40,
+      "survivors": []
     }
   }
 }

@@ -164,20 +164,10 @@ export class ChatViewProvider implements WebviewViewProvider {
   private painted = false;
   /** models.dev context windows resolved for hosts that do NOT report one
    * (e.g. opencode-go), keyed by `provider|model`. Filled in the background so
-   * the model LIST shows the same window that selecting the model adopts. */
-  private readonly modelsDevContext: Map<string, number>;
-  /** models.dev MAX OUTPUT tokens, parallel to {@link modelsDevContext}. */
-  private readonly modelsDevOutput: Map<string, number>;
+   * the model LIST shows the same window that selecting the model adopts, and
+   * shared with whoever else needs the same numbers. */
+  private readonly limits: ModelLimitStore;
   private readonly sessionConfigService: SessionConfigService;
-  /** `provider|model` keys already looked up this session (avoid re-hitting the
-   * catalog on every config push). */
-  private readonly modelsDevAttempted = new Set<string>();
-  /** Limits the USER typed for a model whose host reported none (`provider|model`).
-   * They settle the question for that model and seed the session on the next
-   * selection, but they are NOT written back to the models.dev maps: those CAP
-   * the sliders, and an underestimate the user just typed must stay correctable
-   * without switching model first. */
-  private readonly userLimits = new Map<string, { context: number; output: number }>();
   // Short host-model cache: the dropdown re-fetches on open (view sends
   // getConfig on mousedown/focus), so a host that comes up later (e.g. llama.cpp
   // started after the panel) shows up on the next open. Kept short because the
@@ -336,9 +326,7 @@ export class ChatViewProvider implements WebviewViewProvider {
       compactionService?: CompactionService;
     } = {},
   ) {
-    const modelLimits = options.modelLimits ?? new ModelLimitStore();
-    this.modelsDevContext = modelLimits.context;
-    this.modelsDevOutput = modelLimits.output;
+    const modelLimits = (this.limits = options.modelLimits ?? new ModelLimitStore());
     this.sessionConfigService =
       options.sessionConfig ?? new SessionConfigService({ config: this.config, registry, providers, modelLimits });
     this.compactionService =
@@ -379,9 +367,9 @@ export class ChatViewProvider implements WebviewViewProvider {
       fetchHostModels: (provider) => this.fetchHostModels(provider),
       ensureModelLimits: (rt, model, provider, alert, adoptedCtx, adoptedOut) =>
         this.ensureModelLimits(rt, model, provider, alert, adoptedCtx, adoptedOut),
-      userLimitsFor: (provider, model) => this.userLimits.get(`${provider}|${model}`),
-      rememberContext: (provider, model, value) => this.modelsDevContext.set(`${provider}|${model}`, value),
-      rememberOutput: (provider, model, value) => this.modelsDevOutput.set(`${provider}|${model}`, value),
+      userLimitsFor: (provider, model) => this.limits.userFor(provider, model),
+      rememberContext: (provider, model, value) => this.limits.remember(provider, model, { context: value }),
+      rememberOutput: (provider, model, value) => this.limits.remember(provider, model, { output: value }),
       commitSetting: (persist) => this.commitSetting(persist),
       workspaceTrusted: () => this.workspaceTrusted(),
       setSessionMode: (rt, mode) => this.setSessionMode(rt, mode),
@@ -2767,20 +2755,13 @@ export class ChatViewProvider implements WebviewViewProvider {
     // friends), so the LIST matches what selecting adopts. Cached values are
     // applied now; the still-missing ones are resolved in the background.
     for (const m of providerModels) {
-      const key = `${m.provider}|${m.model}`;
-      if (!m.contextLength) {
-        const known = this.modelsDevContext.get(key);
-        if (known) m.contextLength = known;
-      }
-      if (!m.maxOutputTokens) {
-        const known = this.modelsDevOutput.get(key);
-        if (known) m.maxOutputTokens = known;
-      }
+      const known = this.limits.known(m.provider, m.model);
+      if (!m.contextLength && known.context) m.contextLength = known.context;
+      if (!m.maxOutputTokens && known.output) m.maxOutputTokens = known.output;
       // Cache the RESOLVED limits so buildConfig derives the current model's
       // slider MAXIMA from the same maps. The host models are re-fetched on
       // every config build, so this also survives a reload.
-      if (m.contextLength) this.modelsDevContext.set(key, m.contextLength);
-      if (m.maxOutputTokens) this.modelsDevOutput.set(key, m.maxOutputTokens);
+      this.limits.remember(m.provider, m.model, { context: m.contextLength, output: m.maxOutputTokens });
     }
     this.enrichLimitsFromModelsDev(providerModels);
 
@@ -2915,11 +2896,11 @@ export class ChatViewProvider implements WebviewViewProvider {
     adoptedCtx?: number,
     adoptedOut?: number,
   ): Promise<void> {
-    const key = provider ? `${provider}|${model}` : "";
     // "Identified" comes from BOTH sources: the values the HOST reported (passed
     // in) and the models.dev cache (list enrichment / a previous resolution).
-    let ctx = adoptedCtx ?? (provider ? this.modelsDevContext.get(key) : undefined);
-    let out = adoptedOut ?? (provider ? this.modelsDevOutput.get(key) : undefined);
+    const known = provider ? this.limits.known(provider, model) : {};
+    let ctx = adoptedCtx ?? known.context;
+    let out = adoptedOut ?? known.output;
     // 1) Already resolved (host and/or enrichment): apply it immediately.
     if (ctx || out) {
       this.applyLimits(rt, model, { context: ctx, output: out });
@@ -2928,7 +2909,7 @@ export class ChatViewProvider implements WebviewViewProvider {
     // 2) The USER already sized this model and one side is still missing (the
     //    other comes from a source added since): fill the gap silently — the
     //    question was answered, it must not be asked twice for the same model.
-    const answered = key ? this.userLimits.get(key) : undefined;
+    const answered = provider ? this.limits.userFor(provider, model) : undefined;
     if (answered && this.activeRuntime() === rt && rt.model === model) {
       const patch: SessionSettingsPatch = {};
       if (!ctx) {
@@ -2953,14 +2934,9 @@ export class ChatViewProvider implements WebviewViewProvider {
       const limits = await catalog
         .getLimits(model, modelsDevProviderCandidates(provider, entry?.baseUrl))
         .catch((): { context?: number; output?: number } => ({}));
-      if (limits.context && !ctx) {
-        ctx = limits.context;
-        this.modelsDevContext.set(key, limits.context);
-      }
-      if (limits.output && !out) {
-        out = limits.output;
-        this.modelsDevOutput.set(key, limits.output);
-      }
+      this.limits.remember(provider, model, limits);
+      if (limits.context && !ctx) ctx = limits.context;
+      if (limits.output && !out) out = limits.output;
     }
     if (ctx || out) {
       this.applyLimits(rt, model, { context: ctx, output: out });
@@ -3046,7 +3022,7 @@ export class ChatViewProvider implements WebviewViewProvider {
     if (this.activeRuntime() !== rt || rt.model !== model) return;
     rt.contextWindow = limits.context;
     rt.outputTokens = limits.output;
-    if (provider) this.userLimits.set(`${provider}|${model}`, limits);
+    if (provider) this.limits.rememberUser(provider, model, limits);
     this.commitSetting(() =>
       this.sessions.saveSettings(rt.sessionId, {
         contextWindow: limits.context,
@@ -3062,14 +3038,14 @@ export class ChatViewProvider implements WebviewViewProvider {
     if (limits.context) {
       rt.contextWindow = clampAdoptedContextWindow(limits.context);
       patch.contextWindow = rt.contextWindow;
-      if (rt.modelProvider) this.modelsDevContext.set(`${rt.modelProvider}|${model}`, rt.contextWindow);
     }
     if (limits.output) {
       rt.outputTokens = clampAdoptedOutputTokens(limits.output);
       patch.outputTokens = rt.outputTokens;
-      if (rt.modelProvider) this.modelsDevOutput.set(`${rt.modelProvider}|${model}`, rt.outputTokens);
     }
     if (patch.contextWindow === undefined && patch.outputTokens === undefined) return;
+    // The store learns the ADOPTED numbers (clamped), so the sliders cap exactly there.
+    this.limits.remember(rt.modelProvider, model, { context: patch.contextWindow, output: patch.outputTokens });
     this.sessions.saveSettings(rt.sessionId, patch);
     void this.pushConfig();
   }
@@ -3085,12 +3061,11 @@ export class ChatViewProvider implements WebviewViewProvider {
   ): void {
     const catalog = this.options.modelsDev;
     if (!catalog) return;
-    const missing = providerModels.filter((m) => {
-      const key = `${m.provider}|${m.model}`;
-      return (!m.contextLength || !m.maxOutputTokens) && !this.modelsDevAttempted.has(key);
-    });
+    const missing = providerModels.filter(
+      (m) => (!m.contextLength || !m.maxOutputTokens) && !this.limits.asked(m.provider, m.model),
+    );
     if (missing.length === 0) return;
-    for (const m of missing) this.modelsDevAttempted.add(`${m.provider}|${m.model}`);
+    for (const m of missing) this.limits.markAsked(m.provider, m.model);
     void (async () => {
       let resolved = 0;
       for (const m of missing) {
@@ -3098,14 +3073,7 @@ export class ChatViewProvider implements WebviewViewProvider {
         const limits = await catalog
           .getLimits(m.model, modelsDevProviderCandidates(m.provider, entry?.baseUrl))
           .catch((): { context?: number; output?: number } => ({}));
-        if (limits.context) {
-          this.modelsDevContext.set(`${m.provider}|${m.model}`, limits.context);
-          resolved++;
-        }
-        if (limits.output) {
-          this.modelsDevOutput.set(`${m.provider}|${m.model}`, limits.output);
-          resolved++;
-        }
+        if (this.limits.remember(m.provider, m.model, limits)) resolved++;
       }
       if (resolved > 0) void this.pushConfig();
     })();
