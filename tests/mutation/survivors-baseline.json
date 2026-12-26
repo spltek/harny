@@ -1491,6 +1491,11 @@
       "measured": "2026-12-26",
       "mutants": 40,
       "survivors": []
+    },
+    "switch-view": {
+      "measured": "2026-12-26",
+      "mutants": 38,
+      "survivors": []
     }
   }
 }

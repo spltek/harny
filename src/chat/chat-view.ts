@@ -40,6 +40,7 @@ import {
 import { CompactionRuns } from "./compaction-run";
 import { compactAfterRun, compactBeforeRun, type AutoCompactDeps } from "./auto-compact";
 import { PanelRefresh } from "./panel-refresh";
+import { SwitchView, type SwitchViewDeps } from "./switch-view";
 import { askUniqueName, renameMessage, type NamingDeps } from "./session-naming";
 import { folderSessions, managerPayload, sessionRows, type SessionRow } from "./session-list";
 import { changeSessionFolderFlow, openSessionFolderFlow, type SessionOpenDeps } from "./session-open";
@@ -112,11 +113,8 @@ export class ChatViewProvider implements WebviewViewProvider {
   private interactiveHelp = false;
   private context: ExtensionContext | undefined;
   private activeId: string | undefined;
-  /** Monotonic id for `switchView` posts. SEPARATE from the config push's ids on
-   * purpose: a sibling config push (a model-limits adoption, a metrics update) takes
-   * one of ITS ids, and sharing the counter would let an unrelated push invalidate a
-   * legitimate tab switch. */
-  private switchSeq = 0;
+  /** Posting the whole view state of a tab switch (see `switch-view`). */
+  private readonly switchView: SwitchView;
   /** What each HOST's model list was, keyed by endpoint (see {@link HostModelsDeps}). */
   private readonly hostModels: HostModels;
   /** Installing the page: which HTML ends up in the webview, and when (see `panel-refresh`). */
@@ -423,6 +421,7 @@ export class ChatViewProvider implements WebviewViewProvider {
       drained: () => this.drainReadyActions(),
       log: (message, error) => debugLog(message, error),
     });
+    this.switchView = new SwitchView(this.switchDeps());
     this.pendingQueue = new PendingInputQueue({
       buildContext: (files) => this.attachments.buildContext(files),
       post: (sessionId, items) => this.postPending(sessionId, items),
@@ -464,7 +463,7 @@ export class ChatViewProvider implements WebviewViewProvider {
     this.panelLifecycleMessages = new PanelLifecycleMessageHandler({
       pageReplaced: () => this.modals.pageReplaced(),
       flushModals: () => this.modals.flush(),
-      postSwitchView: (force) => this.postSwitchView(force),
+      postSwitchView: (force) => this.switchView.post(force),
       modalResponse: (id, value) => this.onPanelModalResponse(id, value),
       runVacuum: () => this.dbVacuum.run(),
       vacuumStats: () => this.sessions.dbVacuumStats(),
@@ -538,7 +537,7 @@ export class ChatViewProvider implements WebviewViewProvider {
     // Opening can ADD a row to the main list (a session of another folder becomes
     // visible now that it is open), so this is one of the "the list changed" paths
     // that re-sends it.
-    await this.postSwitchView(true);
+    await this.switchView.post(true);
     // Silent refresh of the manage form (if open) — no-op for the main list.
     this.pushSessionsManager();
     // LAST, and only when the load had to salvage a damaged session: a transcript that
@@ -676,7 +675,7 @@ export class ChatViewProvider implements WebviewViewProvider {
       saveFolder: (id, folder) => this.sessions.saveSettings(id, { folder }),
       repaint: () => {
         this.pushSessionsManager();
-        void this.postSwitchView();
+        void this.switchView.post();
       },
     };
   }
@@ -802,7 +801,7 @@ export class ChatViewProvider implements WebviewViewProvider {
     }
     if (this.activeId === id) this.activeId = outcome.nextActive;
     this.resubscribe();
-    await this.postSwitchView();
+    await this.switchView.post();
     // The manage-sessions form (if open) must drop the deleted row too.
     this.pushSessionsManager();
   }
@@ -1005,7 +1004,7 @@ export class ChatViewProvider implements WebviewViewProvider {
     if (rt?.model && (rt.contextWindow === undefined || rt.outputTokens === undefined)) {
       void this.modelLimits.ensure(rt, rt.model, rt.modelProvider, false);
     }
-    await this.postSwitchView(sessionsChanged);
+    await this.switchView.post(sessionsChanged);
   }
 
   async closeTab(id: string): Promise<void> {
@@ -1028,7 +1027,7 @@ export class ChatViewProvider implements WebviewViewProvider {
       }
     }
     this.resubscribe();
-    await this.postSwitchView();
+    await this.switchView.post();
     // A closed tab re-enables the row's Open in the manage form (if open).
     this.pushSessionsManager();
   }
@@ -1096,54 +1095,25 @@ export class ChatViewProvider implements WebviewViewProvider {
     return this.workingIds().length > 0 || this.registry.listOpenIds().some((id) => this.pendingQueue.isDraining(id));
   }
 
-  /** Push the full view state WITHOUT reloading the webview page. */
-  private async postSwitchView(includeSessions = true): Promise<void> {
-    if (!this.view) return;
-    try {
-      const active = this.activeRuntime();
-      const seq = ++this.switchSeq;
-      const configSeq = this.configPush.nextSeq();
-      const config = await this.buildConfig();
-      // A STALER switchView must never be applied: `buildConfig` awaits, and a
-      // second switch can start while this one is in flight. Posting the older
-      // one LAST would pair the transcript of the current tab with the config of
-      // the tab the user already left (model, mode, Parallel, window…).
-      if (seq !== this.switchSeq) return;
-      const live = active?.engine.projection();
-      // A session can be busy BEFORE the agent streams (attachment build,
-      // auto-compaction in the send preamble): switching away and back must not
-      // make the working bar and the input lock disappear.
-      const busy = !!active && active.engine.working;
-      // The list going out below carries fresh dates: the patches still pending are
-      // already in it (see `dropPendingSessionMeta`).
-      const sessions = includeSessions ? this.sessionsForView() : undefined;
-      if (sessions) this.sessionMeta.drop();
-      this.view.webview.postMessage({
-        type: "switchView",
+  /** What a tab switch asks the panel (see `switch-view`, which owns the sequence and the post). */
+  private switchDeps(): SwitchViewDeps {
+    return {
+      target: () => this.view?.webview,
+      active: () => this.activeRuntime(),
+      config: () => this.buildConfig(),
+      configSeq: () => this.configPush.nextSeq(),
+      list: () => ({ rows: this.sessionsForView(), dropped: () => this.sessionMeta.drop() }),
+      panel: () => ({
         activeId: this.activeId,
         openIds: this.registry.listOpenIds(),
-        // A plain tab switch does NOT re-send the list: it is `SELECT *` on the
-        // session table, and on every click it is pure waste (the list only changes
-        // when a session is created, branched, renamed or closed — those paths ask
-        // for it). `undefined` means "keep what you have".
-        sessions,
-        messages: active ? active.agent.getMessages() : [],
-        config,
-        configSeq,
-        switchSeq: seq,
         workingIds: this.workingIds(),
-        streaming: busy,
-        compacting: !!active && this.isCompacting(active.sessionId),
-        pending: active ? this.pendingQueue.items(active.sessionId) : [],
-        liveThinking: live?.thinking ?? "",
-        liveAnswer: live?.answer ?? "",
-        // The WHOLE in-flight turn (tool calls + sub-agents), so the view can
-        // rebuild the bubbles the history does not contain yet.
-        ...(live ? { liveTurn: live } : {}),
-      });
-    } catch (e) {
-      debugLog("postSwitchView failed", e);
-    }
+      }),
+      tab: (sessionId) => ({
+        compacting: this.isCompacting(sessionId),
+        pending: this.pendingQueue.items(sessionId),
+      }),
+      log: (message, error) => debugLog(message, error),
+    };
   }
 
   resolveWebviewView(webviewView: WebviewView, _context: WebviewViewResolveContext, _token: unknown): void {

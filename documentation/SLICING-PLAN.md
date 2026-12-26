@@ -234,7 +234,7 @@ undo is now gated on `msg.action === "send"`, and the redundant `turn.flush()`/`
       a "Pending attachments" block describing `attachments.ts` from three sections away) gone.
       No behaviour moved: 5059 tests, 235 files, green
 
-## Phase 5 — tranche C: `chat-view.ts` (3.429 → 1.856 lines)
+## Phase 5 — tranche C: `chat-view.ts` (3.429 → 1.826 lines)
 
 One commit per slice, module + tests + Stryker conf + `mutate:<name>` + baseline at 0; the pace is
 now BLOCKS (a whole 150-250 line block per commit, one Stryker run, the `chat-panel` anchor checked
@@ -328,8 +328,13 @@ with a `diff` against `git show HEAD:` and measured again only when the text cha
       Resuming after a modal response clears the deferral even when the view went away while the
       modal was up. Two states (running, deferred) and one question (`hasShown`), all in
       `PanelRefresh`; the panel keeps only `this.page`. 40 mutants = 100%, 1.911 → 1.856 lines
+- [x] posting the whole view state of a tab switch: `switch-view`. The config AWAITS, so a second
+      click can start while the first is still building — the sequence is checked AFTER the await
+      and a switch that lost the race posts nothing (the counter belongs to the switch, and is
+      deliberately NOT the config push's: a sibling push must not invalidate a tab switch). The
+      list is optional: a plain click keeps the page's, and the rows going out drop the pending
+      date patches they already carry. 38 mutants = 100%, 1.856 → 1.826 lines
 - [ ] remaining blocks, by size: `constructor` + field wiring (~295), `enginePort` closure bag (~86),
-      `postSwitchView` (~49), `compactForOverflow` + sub-agent history (~37),
       `promptSwitchToBuild` (~37), `createNew` (~31), `usableBudgetFor` (~33), `buildHtml` (~62),
       `closeTab` (~29), `openSessionId` (~34). The first two are provider-bound: the constructor is a
       WIRING BAG (every collaborator of the panel, passed in one object) and `enginePort` is the
