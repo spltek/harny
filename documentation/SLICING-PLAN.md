@@ -234,7 +234,7 @@ undo is now gated on `msg.action === "send"`, and the redundant `turn.flush()`/`
       a "Pending attachments" block describing `attachments.ts` from three sections away) gone.
       No behaviour moved: 5059 tests, 235 files, green
 
-## Phase 5 — tranche C: `chat-view.ts` (3.429 → 2.169 lines)
+## Phase 5 — tranche C: `chat-view.ts` (3.429 → 2.100 lines)
 
 One commit per slice, module + tests + Stryker conf + `mutate:<name>` + baseline at 0; the pace is
 now BLOCKS (a whole 150-250 line block per commit, one Stryker run, the `chat-panel` anchor checked
@@ -294,10 +294,18 @@ with a `diff` against `git show HEAD:` and measured again only when the text cha
       true, not two files away from it. Two orphan doc blocks (the output clamp and the next
       request's budget, both already extracted) went with them: no behaviour change, no new module,
       no mutants, 2.360 → 2.243 lines
-- [ ] remaining blocks, by size: `constructor` + field wiring (253), `buildConfig` + `buildHtml`
-      (~250), branch/truncate/rewrite (~190), `enginePort` (~96). These are all provider-bound:
-      they need a documented derogation to the 8-dep ceiling (they read the provider's registry,
-      sessions, view and active tab), so each one says WHY it crosses it
+- [ ] remaining blocks, by size: `constructor` + field wiring (~295), `buildHtml` (~40),
+      branch/truncate/rewrite (~190), `enginePort` (~96). These are provider-bound: they need a
+      documented derogation to the 8-dep ceiling (they read the provider's registry, sessions, view
+      and active tab), so each one says WHY it crosses it
+- [x] config payload assembly: `config-build` — the payload as the SUM of its sections
+      (`config-limits`, `session-flags`, `workspace-facts`, `modelVerdicts`), assembled in one
+      place instead of inline in a 100-line method. Exactly eight deps, and that is the point: the
+      assembly carries decisions of its own (which providers get a live fetch, that trust and
+      Interactive help ride the config, that the window's root is reported as it is, that
+      `modelsDevError` is ABSENT and not false when there is nothing to warn about). The
+      provider keeps the wiring and nothing else (`buildConfig` → `configBuildDeps`), 17 mutants =
+      100%, 2.169 → 2.100 lines
 - [x] session removal: `session-removal` — the three destructive answers carried out
       (`transcriptOf`, `rewriteTranscript`, `deleteSessionFlow`), in the ONE order that cannot
       resurrect the row (detach the stream → close the runtime → drop the queue → remove the row)

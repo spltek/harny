@@ -4,7 +4,6 @@ import { mcpView, seededScope, staleScopes, type McpView } from "./mcp-scope";
 import { Uri, workspace } from "vscode";
 import * as fs from "fs";
 import type { ConfigProvider, HarnyConfig, ProviderCatalog } from "../core/config/types";
-import { requiresApiKey } from "../core/config/requires-api-key";
 import type { ModelListProvider } from "../core/llm/model-list";
 import { HostModels } from "./host-models";
 import type { SessionManager } from "../core/sessions/session-manager";
@@ -25,10 +24,10 @@ import type { PendingOpenAction, PendingOpens } from "./pending-open";
 import { debugLog, infoLog } from "../logger";
 import { renderViewHtml } from "./view-html";
 import { usableContext } from "../core/config/context-window";
-import { limitsPayload } from "./config-limits";
-import { modelVerdicts, type ConfigPayload } from "./config-payload";
-import { workspaceFacts, workspaceReady, workspaceTrusted } from "./workspace-facts";
-import { effectiveMode, sessionFlagsPayload } from "./session-flags";
+import type { ConfigPayload } from "./config-payload";
+import { configPayload, type ConfigBuildDeps } from "./config-build";
+import { workspaceReady, workspaceTrusted } from "./workspace-facts";
+import { effectiveMode } from "./session-flags";
 import {
   cleanupAnswer,
   cleanupAnswerFromPick,
@@ -1941,104 +1940,36 @@ export class ChatViewProvider implements WebviewViewProvider {
   }
 
   /**
-   * @param opts.fetchHosts `false` draws the page WITHOUT asking the providers for their live
-   * model lists. That fetch is the only network wait in here, and it is the slow part of a cold
-   * start: after a window reload every host cache is empty and the build waits for the SLOWEST
-   * provider (up to the 5 s abort). The first paint passes `false` and lets the lists arrive
-   * with the `ready` handshake instead — see `ViewState.veil`. Everything else (settings, skills,
-   * MCP status, limits catalog) is local and stays exactly as it is.
+   * The payload the panel is fed, assembled where its sections' rules live (see `config-build`).
+   * What is left here is the WIRING: which config, which catalog, which facts.
    */
   private async buildConfig(opts: { fetchHosts?: boolean } = {}): Promise<ConfigPayload> {
-    // The ACTIVE session's effective config: the panel shows what the next send
-    // will use, not the host defaults everything else falls back to.
-    const cfg = this.effectiveConfig();
-    // EVERY provider gets a fetch (declared models or host-only alike): the
-    // dropdown shows only the LIVE lists from each host. A provider whose
-    // fetch fails shows up red with the error instead of its stale config list.
-    const declared = cfg.providerModels ?? [];
-    const hostProviders = cfg.hostModelProviders ?? [];
-    const allNames = [...new Set([...hostProviders, ...declared.map((p) => p.provider)])];
-    // The live list: fetched, filled from the cache, and handed to models.dev for the rest.
-    const { providerModels, hostModelErrors, fetched, modelsDevError } = await this.modelCatalog.list(allNames, opts);
+    return configPayload(this.configBuildDeps(), opts);
+  }
 
-    const rt = this.activeRuntime();
-    // The verdicts the header reads (missing model, nothing to pick from) are the module's.
-    const {
-      model: sessionModel,
-      provider: sessionProvider,
-      modelMissing,
-      noModels,
-    } = modelVerdicts({
-      cfg,
-      rt,
-      providerModels,
-      fetched,
-    });
-
-    // The model's DETECTED limits become the SLIDER MAXIMA, the window and the output budget the
-    // panel shows: one section of the payload, built where the sliders' rules live.
-    const limits = limitsPayload({
-      rt,
-      provider: sessionProvider,
-      model: sessionModel,
-      maxTokens: cfg.maxTokens,
-      facts: {
+  /** What the payload is built FROM: the provider's services and facts, one field per section. */
+  private configBuildDeps(): ConfigBuildDeps {
+    return {
+      effective: () => this.effectiveConfig(),
+      catalog: this.modelCatalog,
+      active: () => this.activeRuntime(),
+      limits: {
         ceilingsFor: (provider, model) => this.sessionConfigService.ceilingsFor(provider, model),
         budgetWindow: (runtime) => this.sessionConfigService.budgetWindow(runtime),
         budgetReserve: (runtime) => this.sessionConfigService.budgetReserve(runtime),
       },
-    });
-
-    // The window's root AS IT IS: the home hero must be able to NAME a folder that no
-    // longer exists (that is the whole difference between "no folder" and "your folder is
-    // gone"), and `currentFolder()` above deliberately hides it from the LIST.
-    const workspaceSection = workspaceFacts({
-      reporters: this.options,
-      interactiveHelp: this.interactiveHelp,
-      configHome: this.options.configHome,
-    });
-    return {
-      provider: cfg.provider,
-      activeProvider: sessionProvider,
-      model: sessionModel,
-      hasKey: !requiresApiKey(cfg),
-      // Restricted Mode travels with the config the panel already receives (no extra message to
-      // race the switch view): the view needs it to disable Build, and to know that Analyze was
-      // not the user's click. So does Interactive help (see `workspace-facts`).
-      ...workspaceSection,
-      models: cfg.availableModels ?? [],
-      providerModels,
-      modelMissing,
-      ...(modelsDevError ? { modelsDevError: true } : {}),
-      hostModelErrors,
-      noModels,
-      thinkingMode: cfg.thinkingMode,
-      thinkingLevel: cfg.thinkingLevel,
-      // The session's own switches, the run in flight, compaction and sampling: one section, built
-      // where the rules live (see `session-flags`).
-      ...sessionFlagsPayload({
-        rt,
-        facts: {
-          trusted: this.workspaceTrusted(),
-          parallelCap: this.effectiveParallelCap(),
-          targetPercent: (runtime) => this.compactionService.targetPercentFor(runtime),
-        },
-      }),
-      skills: this.skillCatalog(),
-      mcp: this.mcpPayload(),
-      contextWindow: limits.contextWindow,
-      // Same window + reserve the auto-compaction threshold uses, so the bar and
-      // the trigger are one number by construction.
-      contextUsable: limits.contextUsable,
-      // The slider SCALE is the model's real max (no global cap): an identified
-      // model can go up to its own limit, an unknown one uses the fallback.
-      maxContextWindow: limits.maxContextWindow,
-      // The displayed value may be SMALLER than the slider MIN (a provider's
-      // declared maxTokens like 123 must be honoured) but never above the
-      // model's real max (`outMax`).
-      outputTokens: limits.outputTokens,
-      // Same rule for the output scale: the model's real max, else the fallback.
-      maxOutputTokens: limits.maxOutputTokens,
+      workspace: {
+        reporters: this.options,
+        interactiveHelp: this.interactiveHelp,
+        configHome: this.options.configHome,
+      },
+      flags: {
+        trusted: this.workspaceTrusted(),
+        parallelCap: this.effectiveParallelCap(),
+        targetPercent: (runtime) => this.compactionService.targetPercentFor(runtime),
+      },
+      skills: () => this.skillCatalog(),
+      mcp: () => this.mcpPayload(),
     };
   }
 
