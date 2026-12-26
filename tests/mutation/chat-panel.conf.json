@@ -6,7 +6,7 @@
     "configFile": "tests/vitest.config.mts"
   },
   "tempDirName": ".cache/stryker-tmp",
-  "mutate": ["src/chat/chat-view.ts:1986-2009"],
+  "mutate": ["src/chat/chat-view.ts:1924-1947"],
   "coverageAnalysis": "perTest",
   "reporters": ["clear-text", "json"],
   "jsonReporter": {

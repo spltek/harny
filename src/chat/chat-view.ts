@@ -40,10 +40,10 @@ import {
 import { askUniqueName, renameMessage, type NamingDeps } from "./session-naming";
 import { folderSessions, managerPayload, sessionRows, type SessionRow } from "./session-list";
 import { deleteSessionFlow, type RemovalOutcome, type SessionRemovalDeps } from "./session-removal";
-import { branchEnd, branchSettings, cutConfirm, cutPlan } from "./transcript-edit";
+import { branchAtFlow, branchSessionFlow, truncateAtFlow, type BranchDeps, type BranchOutcome } from "./session-branch";
 import { preparePrompt, rejectMissingModel, type SendPromptDeps } from "./send-prompt";
 import { PanelModalQueue } from "./panel-modal-queue";
-import { Compactor, CompactionSettings, estimateContextTokens } from "../core/sessions/compactor";
+import { Compactor, CompactionSettings } from "../core/sessions/compactor";
 import { CompactionTally } from "../core/sessions/compaction-tally";
 import type { SkillRegistry } from "../core/skills/skill-registry";
 import type { McpManager } from "../core/mcp";
@@ -861,108 +861,46 @@ export class ChatViewProvider implements WebviewViewProvider {
   }
 
   /**
-   * Branch (copy) a session at its current state into a new session: messages
-   * + all per-session settings (model, provider, thinking, window, tokens,
-   * temperature). The dialog defaults to the original name (unique required).
+   * The ⎇ branch gestures and the ✂ cut: the flow lives in `session-branch`, the panel only paints
+   * what it reports.
    */
   private async branchSession(id: string): Promise<void> {
-    const existing = this.sessions.list().find((s) => s.id === id);
-    if (!existing) return;
-    // The ⎇ buttons are DISABLED while the session works: this is only a
-    // silent safety guard (no alert — the UI already reflects the state).
-    // `isWorking` and not just `streaming`: the SEND PREAMBLE (attachment build,
-    // pre-request auto-compaction) is work too, and the runtime must not be
-    // branched away while a run is being prepared.
-    if (this.isWorking(id)) return;
-    const outcome = await askUniqueName(this.namingDeps(), "branch", id);
-    if (outcome.kind !== "accepted") return;
-    const loaded = this.sessions.load(id);
-    await this.createBranch(id, outcome.name, loaded.messages);
+    await this.finishBranch(await branchSessionFlow(this.branchDeps(), id));
   }
 
-  /**
-   * Branch from a specific reply: copies the transcript UP TO AND INCLUDING
-   * the message at `index` (the blue-bubble ⎇ action) into a new session.
-   */
+  /** Branch from the reply at `index` (see `branchAtFlow`). */
   private async branchAt(index: number): Promise<void> {
-    const rt = this.activeRuntime();
-    if (!rt) return;
-    // The bubble ⎇ keys are DISABLED while the session works (silent guard).
-    if (this.isWorking(rt.sessionId)) return;
-    if (!Number.isInteger(index) || index < 0) return;
-    const loaded = this.sessions.load(rt.sessionId);
-    if (index >= loaded.messages.length) return; // stale bubble, treat as gone
-    const outcome = await askUniqueName(this.namingDeps(), "branch", rt.sessionId);
-    if (outcome.kind !== "accepted") return;
-    // Copy the WHOLE turn the clicked reply belongs to, unless that turn is itself
-    // damaged: where the copy stops is the module's call (see `branchEnd`).
-    const end = branchEnd(loaded.messages, index);
-    await this.createBranch(rt.sessionId, outcome.name, loaded.messages.slice(0, end));
+    await this.finishBranch(await branchAtFlow(this.branchDeps(), index));
   }
 
-  /**
-   * Cut the ACTIVE session's transcript from the message at `index` (a USER
-   * prompt bubble) DOWNWARD: that message and everything after it are removed,
-   * IN PLACE, after a confirmation. The destructive companion to
-   * {@link branchAt}, used to "sanitize" a conversation that took a bad turn and
-   * continue from a clean point. The removed tail is NOT kept — branch first to
-   * preserve it.
-   */
+  /** Cut the transcript at `index` (see `truncateAtFlow`). */
   private async truncateAt(index: number): Promise<void> {
-    const rt = this.activeRuntime();
-    if (!rt) return;
-    // The ✂ keys are DISABLED while the session works (silent guard).
-    if (this.isWorking(rt.sessionId)) return;
-    if (!Number.isInteger(index) || index < 0) return;
-    // Slice the SAME array the UI rendered (the agent's in-memory history), so
-    // the bubble index matches exactly.
-    const messages = rt.agent.getMessages();
-    if (index >= messages.length) return; // stale bubble, treat as gone
-    // Keeping [0, turnStart) drops that message and the whole tail, so a tool-call
-    // is never left without its tool results (see `cutPlan`).
-    const { kept, removed } = cutPlan(messages, index);
-    const ok = await this.inPanelAlert(cutConfirm(removed));
-    if (!ok) return;
-    rt.history.rebuild(kept);
-    // Per-interaction accounting: providers report only the TOTAL input per
-    // turn, never per message, so we ESTIMATE each interaction and, after a cut,
-    // keep the tokens of the KEPT messages only — i.e. subtract the removed
-    // ones. Cutting everything leaves 0 (as expected); a partial cut drops by
-    // the removed share. PERSIST it: `saveMessages` carries the previous
-    // `contextTokens` over, so without this write a reload (tab switch / panel
-    // reload / restart) would restore the pre-cut count and the bar would jump
-    // back up.
-    rt.contextTokens = estimateContextTokens(rt.history.conversation());
-    this.sessions.saveSettings(rt.sessionId, { contextTokens: rt.contextTokens });
+    const outcome = await truncateAtFlow(this.branchDeps(), index);
+    if (outcome.action !== "cut") return;
     void this.dbVacuum.suggest();
-    // Any previously reported cache hit is meaningless for the new layout.
-    rt.cachedTokens = 0;
-    rt.cachedWriteTokens = 0;
     void this.configPush.now();
-    this.refreshTranscript(rt, true);
+    this.refreshTranscript(outcome.rt, true);
   }
 
-  /** Shared branch core: new session + slicing done by the caller. */
-  private async createBranch(
-    sourceId: string,
-    name: string,
-    messages: import("../core/history/types").ChatMessage[],
-  ): Promise<void> {
-    const existing = this.sessions.list().find((s) => s.id === sourceId);
-    const created = this.sessions.create(name);
-    if (messages.length > 0) this.sessions.saveMessages(created.id, messages);
-    // Copy EVERY per-session setting over to the branch in one atomic write (see
-    // `branchSettings`: never a hand-written subset).
-    if (existing) {
-      const settings = branchSettings(existing as unknown as Record<string, unknown>);
-      if (Object.keys(settings).length > 0) this.sessions.saveSettings(created.id, settings);
-    }
-    // Open it. `sessions.create()` writes a ROW, not a runtime: without this the branch was
-    // "activated" with no tab, no history and nothing that could send — the panel came back EMPTY
-    // and the session only opened later, when the user clicked it again. `openOrCreate` also reads
-    // the row back, so the runtime starts where the row above says it does (settings included).
-    this.registry.openOrCreate(created.id);
-    await this.setActive(created.id, true);
+  /** Paint what a branch did: open the copy's tab (which reads its row back). */
+  private async finishBranch(outcome: BranchOutcome): Promise<void> {
+    if (outcome.action !== "opened") return;
+    this.registry.openOrCreate(outcome.id);
+    await this.setActive(outcome.id, true);
+  }
+
+  /** What a branch or a cut needs from the panel (see `session-branch`). */
+  private branchDeps(): BranchDeps {
+    return {
+      sessions: this.sessions,
+      working: (id) => this.isWorking(id),
+      active: () => this.activeRuntime(),
+      askName: async (id) => {
+        const asked = await askUniqueName(this.namingDeps(), "branch", id);
+        return asked.kind === "accepted" ? asked.name : undefined;
+      },
+      confirm: (question) => this.inPanelAlert(question),
+    };
   }
 
   /**

@@ -1466,6 +1466,11 @@
       "measured": "2026-12-26",
       "mutants": 17,
       "survivors": []
+    },
+    "session-branch": {
+      "measured": "2026-12-26",
+      "mutants": 104,
+      "survivors": []
     }
   }
 }
