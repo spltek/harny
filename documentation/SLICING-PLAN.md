@@ -234,7 +234,7 @@ undo is now gated on `msg.action === "send"`, and the redundant `turn.flush()`/`
       a "Pending attachments" block describing `attachments.ts` from three sections away) gone.
       No behaviour moved: 5059 tests, 235 files, green
 
-## Phase 5 — tranche C: `chat-view.ts` (3.429 → 2.380 lines)
+## Phase 5 — tranche C: `chat-view.ts` (3.429 → 2.360 lines)
 
 One commit per slice, module + tests + Stryker conf + `mutate:<name>` + baseline at 0; the pace is
 now BLOCKS (a whole 150-250 line block per commit, one Stryker run, the `chat-panel` anchor checked
@@ -280,10 +280,19 @@ with a `diff` against `git show HEAD:` and measured again only when the text cha
       not take its name (passing the source's id as the exclusion made `branchSession` accept the
       duplicate). The rename post moved too, `renameMessage`; 6 deps, 47 mutants = 100%; the
       `updateSessionName` orphan doc and its two dead wrappers are gone, 2.437 → 2.380 lines
-- [ ] remaining blocks, by size: `constructor` + field wiring (253), `enginePort` (~180),
-      branch/truncate/rewrite (~190), `effectiveConfig` + config helpers (~110),
-      `compactNow` + compaction wrappers (~120), `refresh` + `buildHtml` + `postSwitchView` (~180),
-      `onMessage` wiring + `refreshConfig` (~140)
+- [x] session list: `session-list` — what the panel's TWO lists show. The main list is SCOPED to the
+      current folder (`folderSessions`, because the folder is what makes a name unique) but carries
+      every OPEN session living elsewhere, flagged `foreign` (`sessionRows`), since the list is the
+      only navigation surface and an open id whose row is gone is dropped instead of rendered as a
+      hole. The manage form is the opposite gesture: ALL folders — `managerPayload`, VACUUM footer
+      included, and `show` only ever travels as the caller asked, so a silent refresh cannot pop the
+      form over a session just opened. 0 deps, 30 mutants = 100%, 2.380 → 2.360 lines
+- [ ] remaining blocks, by size: `constructor` + field wiring (253), `buildConfig` + `buildHtml`
+      (~250), the budget/loop-guard thunks (~206, almost all delegations to `sessionConfigService` /
+      `compactionService`), branch/truncate/rewrite (~190), `deleteSession` + `rewriteTranscript` +
+      `transcriptOf` (~135), `enginePort` (~96). These are all provider-bound: they need a documented
+      derogation to the 8-dep ceiling (they read the provider's registry, sessions, view and active
+      tab), so each one says WHY it crosses it
 - [x] session row edits: `session-cleanup` — the three-answer question (`cleanupMessage`,
       `cleanupPickItems`, `cleanupPanelRequest`), the two answer mappings, the plan
       (`cleanupPlan` + `isRewindable`, which owns the “no checkpoint → no rewind” refusal) and the

@@ -41,6 +41,7 @@ import {
   type CleanupAnswer,
 } from "./session-cleanup";
 import { askUniqueName, renameMessage, type NamingDeps } from "./session-naming";
+import { folderSessions, managerPayload, sessionRows, type SessionRow } from "./session-list";
 import { branchEnd, branchSettings, contextTokensOf, cutConfirm, cutPlan } from "./transcript-edit";
 import { preparePrompt, rejectMissingModel, type SendPromptDeps } from "./send-prompt";
 import { PanelModalQueue } from "./panel-modal-queue";
@@ -596,34 +597,15 @@ export class ChatViewProvider implements WebviewViewProvider {
 
   /** Sessions OF the current workspace folder (the main list, not the form). */
   private currentFolderSessions(): SessionSummary[] {
-    const folder = this.currentFolder();
-    return this.sessions.list().filter((s) => !folder || s.folder === folder);
+    return folderSessions(this.sessions.list(), this.currentFolder());
   }
 
   /**
-   * What the MAIN LIST should show: this folder's sessions PLUS every OPEN session
-   * that lives elsewhere.
-   *
-   * Why the union: the list is the only navigation surface, so hiding an OPEN session
-   * from it leaves a tab you cannot get back to once you close it — and an empty list
-   * that says "no sessions yet" while a tab sits there is a lie the user has to
-   * decode. Switching the workspace folder keeps the open tabs (the registry is not
-   * reset), and the cross-folder Manage form can open any session, so the mismatch is
-   * reachable; the list simply follows what is open.
-   *
-   * The folder stays authoritative for the UNIQUENESS of names (`currentFolderSessions`
-   * is what `sessionNameTaken` reads), so two folders may still share a name.
+   * What the MAIN LIST should show: this folder's sessions PLUS every OPEN session that lives
+   * elsewhere (see `session-list`, which owns that rule and the `foreign` flag).
    */
-  private sessionsForView(): (SessionSummary & { foreign?: boolean })[] {
-    const scoped = this.currentFolderSessions();
-    const shown = new Set(scoped.map((s) => s.id));
-    const openElsewhere = this.registry
-      .listOpenIds()
-      .filter((id) => !shown.has(id))
-      .map((id) => this.sessions.list().find((s) => s.id === id))
-      .filter((s): s is SessionSummary => !!s)
-      .map((s) => ({ ...s, foreign: true }));
-    return [...scoped, ...openElsewhere];
+  private sessionsForView(): SessionRow[] {
+    return sessionRows(this.sessions.list(), this.currentFolder(), this.registry.listOpenIds());
   }
 
   /**
@@ -653,19 +635,17 @@ export class ChatViewProvider implements WebviewViewProvider {
 
   /** Payload for the manage form; `show` controls whether the modal opens. */
   private sessionsManagerPayload(show: boolean): Record<string, unknown> {
-    return {
-      type: "sessionsManager",
+    return managerPayload({
       sessions: this.sessions.list(),
       currentFolder: this.currentFolder(),
       workingIds: this.workingIds(),
-      show,
-      // DB compaction controls (threshold + free-page stats) for the footer.
       vacuum: {
         stats: this.sessions.dbVacuumStats(),
         threshold: this.dbVacuum.thresholdPercent(),
         minFreeMB: this.dbVacuum.minFreeMB(),
       },
-    };
+      show,
+    });
   }
 
   /**
