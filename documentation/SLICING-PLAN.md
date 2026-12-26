@@ -226,7 +226,13 @@ undo is now gated on `msg.action === "send"`, and the redundant `turn.flush()`/`
       `1201-1214` (the busy/switch block); `936-959` (`endTurn`) and `637-658` (visibility) did not
       move, and no range covered the extracted route entries — the seven `view.ts` anchors in
       `ratchet-anchors.test.ts` all still match
-- [ ] close the root: `view.ts` ≤ 800 lines, ≤ 5 `let`s left, no `state: { get, set }`
+- [x] close the root: `view.ts` ≤ 800 lines, ≤ 5 `let`s left, no `state: { get, set }` — 799 lines,
+      **0 `let`s** left in the file (the last one left with `session-clock.ts`). Closed by
+      `1a4968b`: the residual was repetition, not decisions — one `post` bridge instead of 21
+      copies, the `mEls` alias instead of a 15-name destructuring read once, short literals back on
+      one line, two orphan comments (a duplicate "── The live turn ──" left by an earlier splice and
+      a "Pending attachments" block describing `attachments.ts` from three sections away) gone.
+      No behaviour moved: 5059 tests, 235 files, green
 
 ## Phase 5 — tranche C: `chat-view.ts` (3.429 lines)
 
