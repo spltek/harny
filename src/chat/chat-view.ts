@@ -48,21 +48,7 @@ import {
   usableContext,
 } from "../core/config/context-window";
 import { PanelModalQueue } from "./panel-modal-queue";
-import {
-  Compactor,
-  CompactionSettings,
-  autoTargetPercent,
-  carriedState,
-  estimateContextTokens,
-  estimateTokens,
-  estimateWindowTokens,
-  maxSummaryInputTokens,
-  planForTarget,
-  serializeConversation,
-  targetTokensFor,
-  toCompactionThresholdPercent,
-  toTargetPercent,
-} from "../core/sessions/compactor";
+import { Compactor, CompactionSettings, estimateContextTokens } from "../core/sessions/compactor";
 import { CompactionTally } from "../core/sessions/compaction-tally";
 import type { SkillRegistry } from "../core/skills/skill-registry";
 import type { McpManager } from "../core/mcp";
@@ -80,6 +66,7 @@ import { WorkspaceMessageHandler } from "./message-handlers/workspace-messages";
 import { PanelLifecycleMessageHandler } from "./message-handlers/panel-lifecycle-messages";
 import { ModelLimitStore } from "./model-limit-store";
 import { ModelLimitsResolver, type ModelsDevLimits } from "./model-limits-resolver";
+import { CompactionPreview } from "./compaction-preview";
 import { ConfigPush } from "./config-push";
 import { DbVacuum } from "./db-vacuum";
 import { SessionConfigService } from "./session-config-service";
@@ -170,6 +157,8 @@ export class ChatViewProvider implements WebviewViewProvider {
   private refreshSeq = 0;
   /** Database compaction (VACUUM): settings, suggestion, the "a bocce ferme" run. */
   private readonly dbVacuum: DbVacuum;
+  /** The `compactionPreview` channel: the numbers the settings modal paints (no model call). */
+  private readonly compactionPreview: CompactionPreview;
 
   /** Event-loop + webview-traffic probe (see telemetry.ts). It prints one line every
    * 30 s through the env-gated debug log, so it costs nothing with the flag off: the lag
@@ -368,7 +357,7 @@ export class ChatViewProvider implements WebviewViewProvider {
       compactNow: (rt) => this.compactNow(rt),
       targetFloorFor: (rt) => this.targetFloorFor(rt),
       compactionSettings: (rt) => this.compactionSettings(rt),
-      postCompactionPreview: (msg) => this.postCompactionPreview(msg),
+      postCompactionPreview: (msg) => this.compactionPreview.show(msg),
       setInteractiveHelp: (enabled) => {
         this.interactiveHelp = enabled;
       },
@@ -392,6 +381,15 @@ export class ChatViewProvider implements WebviewViewProvider {
         queue: () => this.sessions.queueMaintenance("compact"),
       },
       waitMs: options.vacuumWaitMs,
+    });
+    // The settings modal's preview: a plan against the live history, no provider call.
+    this.compactionPreview = new CompactionPreview({
+      active: () => this.activeRuntime(),
+      floor: (rt) => this.targetFloorFor(rt),
+      window: (rt) => this.budgetWindow(rt),
+      reserve: (rt) => this.budgetReserve(rt),
+      output: (rt) => this.configuredOutputTokens(rt),
+      post: (message) => this.view?.webview.postMessage(message),
     });
     this.modalGuard = new ModalStallGuard({
       // A stall is a modal ON SCREEN while a rebuild waits behind it. A dialog simply left
@@ -2338,58 +2336,6 @@ export class ChatViewProvider implements WebviewViewProvider {
     }
     // The manage form (if open) shows message counts and dates: refresh its rows.
     this.pushSessionsManager();
-  }
-
-  /**
-   * The numbers the settings modal shows BEFORE anything is saved: the SAME planner a
-   * compaction will run (`planForTarget`) against the live history, so the preview cannot
-   * disagree with what actually happens. Model-free: no provider call answers this.
-   */
-  private postCompactionPreview(msg: { thresholdPercent?: unknown; targetPercent?: unknown }): void {
-    const rt = this.activeRuntime();
-    if (!rt) return;
-    const thresholdPercent = toCompactionThresholdPercent(msg.thresholdPercent);
-    // The floor is DERIVED from this session (summary + last complete turn), so the modal can
-    // mark the smallest value that differs from the structural minimum — no constant.
-    const minTargetPercent = this.targetFloorFor(rt);
-    const targetPercent = toTargetPercent(msg.targetPercent, thresholdPercent, minTargetPercent);
-    const usable = usableContext(this.budgetWindow(rt), this.budgetReserve(rt));
-    const targetTokens = targetTokensFor(usable, targetPercent);
-    const maxOutput = this.configuredOutputTokens(rt);
-    const all = rt.history.all();
-    const messages = all.slice(checkpointStart(all));
-    const { plan, summaryBudgetTokens } = planForTarget(messages, targetTokens, maxOutput);
-    // What the summarizer can READ in one request. A span bigger than that is NOT summarized
-    // in part (see compactHistory): the preview has to say the compaction will be REFUSED,
-    // instead of implying that a single pass will land on the target.
-    const ceiling = maxSummaryInputTokens(
-      this.budgetWindow(rt),
-      maxOutput,
-      estimateTokens(carriedState(messages) ?? ""),
-    );
-    const readable =
-      plan.toSummarize.length > 0 && estimateTokens(serializeConversation(plan.toSummarize)) <= ceiling
-        ? plan.toSummarize
-        : [];
-    const fillTokens = estimateContextTokens(messages);
-    this.view?.webview.postMessage({
-      type: "compactionPreview",
-      thresholdPercent,
-      targetPercent,
-      minTargetPercent,
-      autoTargetPercent: autoTargetPercent(thresholdPercent),
-      usableTokens: usable,
-      targetTokens,
-      fillTokens,
-      fillPercent: usable > 0 ? Math.round((fillTokens / usable) * 100) : 0,
-      aboveThreshold: fillTokens > (usable * thresholdPercent) / 100,
-      summarizeCount: readable.length,
-      summarizeTokens: estimateTokens(serializeConversation(readable)),
-      keepCount: plan.kept.length,
-      keepTokens: estimateWindowTokens(plan.kept),
-      summaryBudgetTokens,
-      unreadableCount: plan.toSummarize.length - readable.length,
-    });
   }
 
   /**
