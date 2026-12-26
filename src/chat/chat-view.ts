@@ -89,6 +89,7 @@ import { WorkspaceMessageHandler } from "./message-handlers/workspace-messages";
 import { PanelLifecycleMessageHandler } from "./message-handlers/panel-lifecycle-messages";
 import { ModelLimitStore } from "./model-limit-store";
 import { SessionConfigService } from "./session-config-service";
+import { SessionMetaPatches } from "./session-meta-patches";
 import type { ChatHistory } from "../core/history/chat-history";
 import type { ChatMessage } from "../core/history/types";
 
@@ -106,25 +107,6 @@ const CONFIG_COALESCE_MS = 120;
  * single host thread.
  */
 const CONTEXT_TOKENS_FLUSH_MS = 400;
-
-/**
- * CEILING for the "this session's row changed" patch (see `noteSessionActivity`).
- *
- * The patch normally leaves when the TURN ENDS (`onRunFinished`), which is the only
- * moment its content can differ: the list renders dates as `dd/mm hh:mm`, so a value
- * that moves inside the same minute changes nothing on screen. This is the fallback
- * for a turn that does not end soon (a long stream, an abort nobody reported): past
- * it, whatever is pending goes out anyway. One minute is the display's own granularity
- * — anything finer is a message that cannot change a character.
- */
-export const SESSION_META_CEILING_MS = 60_000;
-
-/** The dates of ONE session row: what the list shows and what a history write moves. */
-interface SessionMetaPatch {
-  id: string;
-  createdAt: number;
-  updatedAt: number;
-}
 
 /**
  * Cache-busting token for a file handed to the panel as a URI (the webview bundle, the brand
@@ -246,9 +228,8 @@ export class ChatViewProvider implements WebviewViewProvider {
   private tokenFlushTimer: ReturnType<typeof setTimeout> | undefined;
   /** The one-shot startup vacuum check (cleared on dispose). */
   private startupVacuumTimer: ReturnType<typeof setTimeout> | undefined;
-  /** Sessions whose new `updatedAt` is waiting for the coalesced row patch. */
-  private readonly sessionMetaPending = new Map<string, SessionMetaPatch>();
-  private sessionMetaTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The session row's date patch, coalesced (see session-meta-patches.ts). */
+  private readonly sessionMeta = new SessionMetaPatches({ target: () => this.view?.webview });
   /** Every "open a folder" flow: the picker and `vscode.openFolder` in ONE place. */
   private readonly workspace: WorkspaceActions;
   /**
@@ -456,7 +437,7 @@ export class ChatViewProvider implements WebviewViewProvider {
       truncateAt: (index) => this.truncateAt(index),
       deleteSession: (id) => this.deleteSession(id),
       sessionsManagerPayload: (show) => this.sessionsManagerPayload(show),
-      dropPendingSessionMeta: () => this.dropPendingSessionMeta(),
+      dropPendingSessionMeta: () => this.sessionMeta.drop(),
       sessionsForView: () => this.sessionsForView(),
       searchSessions: options.searchSessions,
       post: (message) => this.view?.webview.postMessage(message),
@@ -651,79 +632,20 @@ export class ChatViewProvider implements WebviewViewProvider {
   }
 
   /**
-   * A session's history was just WRITTEN, so its `updatedAt` moved:
-   * refresh that row's dates on screen.
+   * A session's history was just WRITTEN, so its `updatedAt` moved: refresh that row's dates on
+   * screen. The queue, the ceiling and the minute-granularity argument behind them live in
+   * session-meta-patches.ts.
    *
-   * Why a dedicated message and not the whole list: the list is a `SELECT *` on
-   * the session table and a turn writes several times, so re-sending it per write
-   * would be pure traffic — and re-rendering the rows would rebuild the action
-   * buttons under the pointer (they flash on every rebuild, see the `status`
-   * handler). The view PATCHES the two dates in place instead.
-   *
-   * Ordering is deliberately NOT touched: `updatedAt` is the list's sort key, but
-   * re-sorting rows while you read them (a background session committing under
-   * your cursor) is worse than a stale order — the next real render sorts, and the
-   * user asks for one by OPENING the section (`refreshSessions`, see
-   * `setSessionsExpanded`), which is where the ranks come back current.
-   *
-   * WHEN it leaves is the other half of the design: the patch is normally flushed
-   * by {@link flushSessionMeta} at the END OF THE TURN (`onRunFinished`), not on a
-   * short debounce. A turn writes several times (the user message, then one write
-   * per committed tool batch) while the list renders minutes — so a patch sent per
-   * burst could not change one character more often than once a minute. What is
-   * left here is the accumulation and the CEILING: a turn that does not end (a long
-   * stream, an abort nobody reported) still publishes at `SESSION_META_CEILING_MS`.
+   * Public: it is the seam the runtime calls (the registry's write observer), so the tests can
+   * end a turn without running one (no model, no streaming).
    */
   noteSessionActivity(summary: SessionSummary): void {
-    this.sessionMetaPending.set(summary.id, {
-      id: summary.id,
-      createdAt: summary.createdAt,
-      updatedAt: summary.updatedAt,
-    });
-    if (this.sessionMetaTimer !== undefined) return;
-    this.sessionMetaTimer = setTimeout(() => {
-      this.sessionMetaTimer = undefined;
-      this.flushSessionMeta();
-    }, SESSION_META_CEILING_MS);
-    this.sessionMetaTimer.unref?.();
+    this.sessionMeta.note(summary);
   }
 
-  /**
-   * Publish the row patches accumulated so far, NOW. The second half of the pair
-   * whose first half is {@link noteSessionActivity}: the TURN END is when a session's
-   * `updatedAt` stops moving, so it is when the list is worth telling (see the note
-   * there about the minute granularity of the dates). Called from `onRunFinished`
-   * for EVERY session that ends a turn, background tabs included — their rows are on
-   * the same list, and the write already happened.
-   *
-   * Public for the same reason as its pair: it is the seam the runtime calls, so the
-   * tests can end a turn without running one (no model, no streaming).
-   */
+  /** Publish the row patches accumulated so far, NOW (the turn end, or the ceiling firing). */
   flushSessionMeta(): void {
-    if (this.sessionMetaTimer !== undefined) {
-      clearTimeout(this.sessionMetaTimer);
-      this.sessionMetaTimer = undefined;
-    }
-    if (this.sessionMetaPending.size === 0) return;
-    const meta = [...this.sessionMetaPending.values()];
-    this.sessionMetaPending.clear();
-    // No view: nothing on screen to patch (the write itself already happened).
-    if (!this.view) return;
-    this.view.webview.postMessage({ type: "sessionMeta", meta });
-  }
-
-  /**
-   * A FULL list is about to go out, and it carries every date it knows: the pending
-   * patches are already in it, so sending them after would be a second message for
-   * the same pixels. Dropping them is what keeps "one patch per turn" true even when
-   * the turn ends with a tab switch (see `postSwitchView`).
-   */
-  private dropPendingSessionMeta(): void {
-    if (this.sessionMetaTimer !== undefined) {
-      clearTimeout(this.sessionMetaTimer);
-      this.sessionMetaTimer = undefined;
-    }
-    this.sessionMetaPending.clear();
+    this.sessionMeta.flush();
   }
 
   /** Live data for the manage-sessions form (ALL folders, sorted by the manager). */
@@ -1529,7 +1451,7 @@ export class ChatViewProvider implements WebviewViewProvider {
       // The list going out below carries fresh dates: the patches still pending are
       // already in it (see `dropPendingSessionMeta`).
       const sessions = includeSessions ? this.sessionsForView() : undefined;
-      if (sessions) this.dropPendingSessionMeta();
+      if (sessions) this.sessionMeta.drop();
       this.view.webview.postMessage({
         type: "switchView",
         activeId: this.activeId,
@@ -1592,10 +1514,8 @@ export class ChatViewProvider implements WebviewViewProvider {
       clearTimeout(this.startupVacuumTimer);
       this.startupVacuumTimer = undefined;
     }
-    if (this.sessionMetaTimer !== undefined) {
-      clearTimeout(this.sessionMetaTimer);
-      this.sessionMetaTimer = undefined;
-    }
+    // Nobody is left listening: pending patches go with the page.
+    this.sessionMeta.drop();
     // A modal still waiting has nobody left to answer it: resolve it as CANCELLED so the
     // flow that asked (create / rename / delete…) ends instead of hanging on a promise
     // whose webview no longer exists.

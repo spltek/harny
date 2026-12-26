@@ -1356,6 +1356,11 @@
       "measured": "2026-12-26",
       "mutants": 53,
       "survivors": []
+    },
+    "session-meta-patches": {
+      "measured": "2026-12-26",
+      "mutants": 26,
+      "survivors": []
     }
   }
 }
