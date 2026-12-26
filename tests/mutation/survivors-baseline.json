@@ -1401,6 +1401,11 @@
       "measured": "2026-12-26",
       "mutants": 49,
       "survivors": []
+    },
+    "config-limits": {
+      "measured": "2026-12-26",
+      "mutants": 8,
+      "survivors": []
     }
   }
 }

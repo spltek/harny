@@ -39,14 +39,8 @@ import { untrustedBuildNote } from "./workspace-trust";
 import type { PendingOpenAction, PendingOpens } from "./pending-open";
 import { debugLog, infoLog } from "../logger";
 import { renderViewHtml } from "./view-html";
-import {
-  DEFAULT_CONTEXT_WINDOW,
-  DEFAULT_OUTPUT_TOKENS,
-  clampAdoptedOutputTokens,
-  clampContextWindow,
-  clampOutputTokens,
-  usableContext,
-} from "../core/config/context-window";
+import { usableContext } from "../core/config/context-window";
+import { limitsPayload } from "./config-limits";
 import { PanelModalQueue } from "./panel-modal-queue";
 import { Compactor, CompactionSettings, estimateContextTokens } from "../core/sessions/compactor";
 import { CompactionTally } from "../core/sessions/compaction-tally";
@@ -2580,16 +2574,19 @@ export class ChatViewProvider implements WebviewViewProvider {
     // or every host unreachable) -> the dropdown would be silently empty.
     const noModels = providerModels.length === 0 && (cfg.availableModels ?? []).length === 0;
 
-    // The model's DETECTED limits become the SLIDER MAXIMA (so you can only
-    // DECREASE from them, never ask for more than the model supports); when the
-    // limit is unknown the global ceiling applies. ONE pair, from `ceilingsFor`:
-    // these same maxima come back through the setters as their clamp, which is
-    // what makes a value the track can reach survive the round trip.
-    const { ctx: ctxMax, out: outMax } = this.ceilingsFor(sessionProvider, sessionModel);
-    // The value the request will actually send: the session override when set,
-    // otherwise the config/provider default. The UI must show THIS (not a bare
-    // 8 192) so the slider matches the real max_tokens.
-    const cfgOutputDefault = typeof cfg.maxTokens === "number" ? cfg.maxTokens : DEFAULT_OUTPUT_TOKENS;
+    // The model's DETECTED limits become the SLIDER MAXIMA, the window and the output budget the
+    // panel shows: one section of the payload, built where the sliders' rules live.
+    const limits = limitsPayload({
+      rt,
+      provider: sessionProvider,
+      model: sessionModel,
+      maxTokens: cfg.maxTokens,
+      facts: {
+        ceilingsFor: (provider, model) => this.ceilingsFor(provider, model),
+        budgetWindow: (runtime) => this.budgetWindow(runtime),
+        budgetReserve: (runtime) => this.budgetReserve(runtime),
+      },
+    });
 
     // The window's root AS IT IS: the home hero must be able to NAME a folder that no
     // longer exists (that is the whole difference between "no folder" and "your folder is
@@ -2645,13 +2642,13 @@ export class ChatViewProvider implements WebviewViewProvider {
       loopGuardRanges: LOOP_GUARD_FIELD_RANGES,
       skills: this.skillCatalog(),
       mcp: { servers: this.providers.readMcpServers?.() ?? {}, statuses: this.mcpStatusesForView() },
-      contextWindow: clampContextWindow(rt?.contextWindow ?? DEFAULT_CONTEXT_WINDOW, ctxMax),
+      contextWindow: limits.contextWindow,
       // Same window + reserve the auto-compaction threshold uses, so the bar and
       // the trigger are one number by construction.
-      contextUsable: usableContext(this.budgetWindow(rt), this.budgetReserve(rt)),
+      contextUsable: limits.contextUsable,
       // The slider SCALE is the model's real max (no global cap): an identified
       // model can go up to its own limit, an unknown one uses the fallback.
-      maxContextWindow: clampContextWindow(ctxMax, ctxMax),
+      maxContextWindow: limits.maxContextWindow,
       // Only the session override, so the UI can show "Auto" (undefined) vs
       // an explicit value. Config-file defaults stay effective but hidden.
       compactionThresholdPercent: this.activeRuntime()?.compactionThresholdPercent,
@@ -2664,9 +2661,9 @@ export class ChatViewProvider implements WebviewViewProvider {
       // The displayed value may be SMALLER than the slider MIN (a provider's
       // declared maxTokens like 123 must be honoured) but never above the
       // model's real max (`outMax`).
-      outputTokens: Math.min(clampAdoptedOutputTokens(rt?.outputTokens ?? cfgOutputDefault), outMax),
+      outputTokens: limits.outputTokens,
       // Same rule for the output scale: the model's real max, else the fallback.
-      maxOutputTokens: clampOutputTokens(outMax, outMax),
+      maxOutputTokens: limits.maxOutputTokens,
       // Only the session override, so the UI can show "Auto" (undefined) vs
       // an explicit value. Config-file defaults stay effective but hidden.
       temperature: this.activeRuntime()?.temperature,
