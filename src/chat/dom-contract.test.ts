@@ -64,6 +64,7 @@ const MODULES = [
   "live-turn.ts",
   "stream-messages.ts",
   "page-wiring.ts",
+  "boot.ts",
 ];
 const HTML = src("./view-html.ts");
 /**

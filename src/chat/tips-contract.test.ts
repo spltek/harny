@@ -258,7 +258,11 @@ describe("tips: the markup and the catalog cannot drift apart", () => {
   });
 
   it("the card is actually installed, or every key above is decoration", () => {
-    expect(VIEW).toContain("installTips()");
+    // The apply used to live in view.ts; it now runs from boot.ts (the boot installs the tips once,
+    // after the first render). Both halves of that hand-off are checked, so neither can rot alone:
+    // view.ts hands the installer over, and boot.ts actually calls it.
+    expect(VIEW).toMatch(/\binstallTips\b/);
+    expect(read("./webview/boot.ts")).toContain("page.installTips()");
   });
 
   it("no webview module writes prose into a title (one question, one answer)", () => {

@@ -95,6 +95,9 @@ import { createPromptEvents } from "./prompt-events";
 // The page's own buttons — Stop, the stack toggle, "Collapse all", Focus, the Follow pill, the two
 // folding lists, the skills re-read on focus and the sessions head (see page-wiring.ts).
 import { createPageWiring } from "./page-wiring";
+// The boot — the initial render, in the order it must happen, and the `ready` hello that ends it
+// (see boot.ts).
+import { boot } from "./boot";
 // The tool bubble's Output and Diff sections: the diff fence, the language hint and the trailer,
 // in one module (see tool-output.ts).
 import { createToolOutput } from "./tool-output";
@@ -963,67 +966,28 @@ createHostRouter({
 // host's `message` after it — see range-fills.ts.
 installRangeFills();
 
-// ── Initial render ──
-// Control stack: COLLAPSED by default; a previously chosen state wins.
-const savedCollapsed = (vscode.getState() as { controlsCollapsed?: boolean } | undefined)?.controlsCollapsed;
-// Drafts that survived a webview reload: their TEXT and their ATTACHMENTS (see composition.ts
-// — the payload is bounded per file).
-compositions.load();
-const collapsedDefault = savedCollapsed ?? true;
-document.body.classList.toggle("controls-collapsed", collapsedDefault);
-ctlToggle.setAttribute("aria-expanded", String(!collapsedDefault));
-// Focus is a MODE, and what it is armed for is the SESSION on screen: restored like the collapsed
-// stack above, and BEFORE the first transcript render — so the first live section of a run that
-// resumes with the panel reopening (a reload mid-stream) opens exactly as it would have without
-// the reload.
-focus.seedLegacy(clock.activeId());
-focus.applyFor(clock.activeId());
-// The HOST is authoritative for mode + Parallel: the panel reflects
-// `init.config` and must NOT reset them to defaults on load. A webview can also be
-// recreated under us (a window reload, an extension update — the view is registered
-// with retainContextWhenHidden, so NOT on a simple hide/show), so force-posting
-// setParallel(false)/setMode("analyze") here would silently turn Parallel off on the
-// host while the toggle still shows ON.
-show.applyView({
-  sessions: init.sessions || [],
-  openIds: init.openIds || [],
-  activeId: init.activeId,
-  messages: init.messages || [],
-  config: init.config || {},
-  workingIds: init.workingIds || [],
+// ── The boot: the initial render, then the hello the host waits for ──
+// The ORDER — the drafts loaded before the paint and the parked one restored after it, Focus
+// seeded before the first transcript render, the host's `init` reflected and never overwritten,
+// the veil before the `ready` — lives in boot.ts, with the reason for each line.
+boot({
+  page: { body: document.body, toggle: ctlToggle, installTips },
+  host: {
+    state: () => vscode.getState() as { controlsCollapsed?: boolean } | undefined,
+    post: (message) => vscode.postMessage(message),
+  },
+  compositions,
+  focus,
+  session: {
+    activeId: () => clock.activeId() ?? undefined,
+    show,
+    turn,
+    pending,
+    setStreaming: (on) => runChrome.setStreaming(on),
+  },
+  gestures,
+  focusPrompt,
+  init,
 });
-show.replayLive(init);
-if (init.compacting) turn.ensureCompaction();
-// The initial render did not switch session (prev === active), so the parked draft
-// of the session we are opening is restored HERE.
-compositions.restore(clock.activeId());
-runChrome.setStreaming(!!init.streaming);
-pending.render(init.pending || []);
-if (clock.activeId()) vscode.postMessage({ type: "getConfig" });
-// Opening the panel on a session lands the caret in the prompt.
-if (clock.activeId()) focusPrompt();
-
-// ── Hover explanations ──
-// One delegated listener serves every control on the page; the text comes from the catalog under
-// src/i18n/, so this file has no prose to review and a translation needs no code change.
-installTips();
-// Interactive help: OFF unless the host says this panel already asked for it (the switch's state
-// lives in the host's memory, because this page is destroyed every time the panel is hidden).
-gestures.applyHelp(init.config?.interactiveHelp === true);
-
-// ── "The page is here" ──
-// The LAST thing this script does, and the host depends on it. Assigning `webview.html` only
-// STARTS loading a document, so a `postMessage` sent before this line is not queued: it is
-// DROPPED. That gap is what left a session's transcript empty after a folder change — the host
-// had already posted the `switchView` carrying the messages, into a document that did not exist
-// yet, and nothing ever sent it again (see ChatViewProvider.onMessage, case "ready"). It is sent
-// here, at the end, so every listener above is registered before the host answers.
-//
-// The veil goes up BEFORE that hello: a page drawn without the network (the first paint after a
-// reload) says so in its state, and this is the last moment it can be shown without a flash —
-// the `switchView` that answers `ready` takes it down, and its 0,12 s fade-in delay means a
-// build that lands quickly never shows it at all.
-if (init.veil) gestures.showVeil(init.veilName);
-vscode.postMessage({ type: "ready" });
 
 export {};

@@ -62,6 +62,7 @@ const WEBVIEW_MODULES = [
   "./webview/policy.ts",
   "./webview/page-gestures.ts",
   "./webview/page-wiring.ts",
+  "./webview/boot.ts",
   "./webview/home-shell.ts",
 ];
 
