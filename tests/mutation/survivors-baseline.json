@@ -277,8 +277,8 @@
       ]
     },
     "webview": {
-      "measured": "2026-12-21",
-      "mutants": 418,
+      "measured": "2026-12-26",
+      "mutants": 648,
       "survivors": [
         {
           "file": "src/chat/webview/clipboard.ts",
@@ -341,58 +341,34 @@
           "count": 1
         },
         {
-          "file": "src/chat/webview/view.ts",
-          "mutator": "ArrayDeclaration",
-          "replacement": "[\"Stryker was here\"]",
+          "file": "src/chat/webview/transcript-render.ts",
+          "mutator": "StringLiteral",
+          "replacement": "\"\"",
+          "count": 2
+        },
+        {
+          "file": "src/chat/webview/transcript-render.ts",
+          "mutator": "StringLiteral",
+          "replacement": "\"Stryker was here!\"",
           "count": 1
         },
         {
           "file": "src/chat/webview/view.ts",
           "mutator": "BlockStatement",
           "replacement": "{}",
-          "count": 3
-        },
-        {
-          "file": "src/chat/webview/view.ts",
-          "mutator": "BooleanLiteral",
-          "replacement": "!msg.streaming",
-          "count": 1
-        },
-        {
-          "file": "src/chat/webview/view.ts",
-          "mutator": "BooleanLiteral",
-          "replacement": "false",
-          "count": 1
-        },
-        {
-          "file": "src/chat/webview/view.ts",
-          "mutator": "BooleanLiteral",
-          "replacement": "msg.streaming",
           "count": 1
         },
         {
           "file": "src/chat/webview/view.ts",
           "mutator": "CallExpression",
           "replacement": ";",
-          "count": 5
-        },
-        {
-          "file": "src/chat/webview/view.ts",
-          "mutator": "ConditionalExpression",
-          "replacement": "false",
           "count": 2
         },
         {
           "file": "src/chat/webview/view.ts",
           "mutator": "ConditionalExpression",
           "replacement": "true",
-          "count": 2
-        },
-        {
-          "file": "src/chat/webview/view.ts",
-          "mutator": "ObjectLiteral",
-          "replacement": "{}",
-          "count": 3
+          "count": 1
         }
       ]
     },
@@ -1295,6 +1271,11 @@
     "host-router": {
       "measured": "2026-12-26",
       "mutants": 29,
+      "survivors": []
+    },
+    "session-show": {
+      "measured": "2026-12-26",
+      "mutants": 228,
       "survivors": []
     }
   }

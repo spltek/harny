@@ -11,7 +11,6 @@ import { renderMarkdown } from "./markdown";
 // that lands it (see stream-md.ts).
 import { createThrottledMd } from "./stream-md";
 import { createPendingSection } from "./pending-section";
-import type { PendingViewItem } from "./pending-section";
 // The request-envelope widgets (sliders, sampling steppers, footer metrics): the model decides
 // their caps and the module owns the values, the panel owns where they sit and when they lock.
 import { createModelControls } from "./model-controls";
@@ -57,6 +56,9 @@ import { createTranscriptRender, THINKING_LABEL } from "./transcript-render";
 // (see stream-messages.ts).
 import { createHostRouter } from "./host-router";
 import { createStreamMessages } from "./stream-messages";
+// What SHOWING a session does — the clock's list, the config paint, the rebuilt transcript and the
+// live turn still in flight, in the one order every path must use (see session-show.ts).
+import { createSessionShow } from "./session-show";
 // The bubbles themselves (user, assistant, tool, the harness's nudge), the per-turn metrics
 // badge, the attachment previews inside a user bubble and the image lightbox (see bubbles.ts).
 import { createBubbles } from "./bubbles";
@@ -78,7 +80,6 @@ import { rafThrottle } from "./raf-throttle";
 // from: no prose lives in this file any more (see src/i18n/).
 import { clearTip, installTips, setHelpEnabled, setTip } from "./tips";
 import { label } from "../../i18n";
-import type { SessionLiveProjection } from "../session-live-state";
 // The two shapes the HOST owns and this panel only reads: the per-turn metrics it persists
 // with every message, and the attachment metadata it stores beside the text. Imported, never
 // re-declared — `core/history/types.ts` has no runtime imports (its only dependency is a
@@ -1020,11 +1021,12 @@ const compactionCard = createCompactionPolicy({
 });
 
 // ── Host messages ──
-// ── Host messages ──
 // The ONE listener for what the host says, its null-body guard and the `sessionId` filter are the
 // router's (see host-router.ts); what the RUN ON SCREEN says — the stream, the calls in flight and
-// the four ways a turn ends — is the stream's own table (see stream-messages.ts); what follows is
-// the rest of the host's messages, each answered by the collaborator that owns the reacting state.
+// the four ways a turn ends — is the stream's own table (see stream-messages.ts); what SHOWING a
+// session does — the rebuild of a `refresh` and the whole state of a `switchView` — is the show's
+// (see session-show.ts); what follows is the rest of the host's messages, each answered by the
+// collaborator that owns the reacting state.
 const streamMessages = createStreamMessages({
   turn,
   pendingTools,
@@ -1034,6 +1036,17 @@ const streamMessages = createStreamMessages({
   pending,
   policy,
   ui: { endTurn, focusPrompt, goLive: followAndFocus },
+});
+
+const show = createSessionShow({
+  clock,
+  compositions,
+  viewMemory,
+  focus,
+  lists: { renderSessions, renderTabs },
+  panels: { controls: modelControls, modelController, configPanel, policy, compactionCard },
+  transcript: { render: renderMessages, turn, pendingTools, pending, follow },
+  chrome: { homeShell, runChrome, gestures, applyWorkingLock, syncRangeFills, focusPrompt },
 });
 
 createHostRouter({
@@ -1062,52 +1075,9 @@ createHostRouter({
       // Host response to "pickFiles": APPEND the picked files, de-duplicated by path.
       attach.picked(msg);
     },
-    refresh: (msg) => {
-      // Capture the reading position BEFORE the wipe: without it the rebuild lands at
-      // the same pixel offset in a DIFFERENT transcript (see captureAnchor).
-      const anchor = follow.captureAnchor();
-      // …and the DISTANCE TO THE END, which no anchor covers: the wipe empties the box, the browser
-      // clamps the offset to 0, and the rebuild grows a new end with nobody left to take it. A
-      // run-end refresh arrives off the clock, so `pinToBottom` refuses every geometry that follows.
-      // Read it HERE, while the old transcript is still on screen and the number is true.
-      const wasAtEnd = follow.atEnd();
-      // Sections survive the rebuild too (the ANCHOR below owns the scroll): folding
-      // everything back on every run-end refresh is the same loss as on a switch.
-      viewMemory.stash(clock.activeId());
-      follow.wipeTranscript();
-      // The reset drops the stale reference to any previously appended compaction bubble (already
-      // wiped with the container) so a later auto-compaction shows a fresh one.
-      turn.reset();
-      document.body.classList.remove("no-workspace");
-      if (homeShell.workspaceLocked({ workspaceReady: msg.workspaceReady })) {
-        homeShell.renderWorkspaceShell();
-      } else if (!clock.activeId()) {
-        homeShell.renderEmptyShell();
-      } else if (!renderMessages(msg.messages || [])) {
-        homeShell.addWelcome();
-      }
-      // A refresh can land MID-RUN (a compaction, a ✂ cut, a new model): the turn
-      // still streaming is not in the committed messages, so rebuilding from them
-      // alone would drop the answer being written — and the deltas that follow
-      // would start a NEW bubble mid-word. The host sends its live text along; put
-      // it back before anything else touches the transcript.
-      restoreLiveStream(msg);
-      // …and the policies it streams under, for the same reason: the pill is rebuilt from
-      // nothing, and the choice on screen is not what the run is enforcing.
-      policy.applyRunPolicy(
-        { streaming: !!msg.streaming, runMode: msg.runMode, runParallel: msg.runParallel },
-        { reset: true },
-      );
-      // A refresh (e.g. after a ✂ cut) rebuilds the transcript: return the caret
-      // to the prompt so the user can keep typing from the clean point.
-      if (Array.isArray(msg.skills)) configPanel.renderSkills(msg.skills);
-      // Open sections back, scroll NOT (the anchor below is authoritative there).
-      viewMemory.restore(clock.activeId());
-      // The content is settled: the END for whoever was at it, the ANCHOR for whoever had parked.
-      // Off the clock is not a reason to refuse: this position belonged to the reader.
-      follow.recoverPosition(wasAtEnd, () => follow.restoreAnchor(anchor));
-      focusPrompt();
-    },
+    // The rebuild of the transcript from the committed messages the host sends (a compaction, a
+    // cut, a new model) — see session-show.ts.
+    refresh: (msg) => show.refresh(msg),
     renameSession: (msg) => {
       // In-place label update (manual rename). NO rebuild, so the streaming UI
       // (working bubble, partial output) is preserved.
@@ -1236,50 +1206,9 @@ createHostRouter({
       // add a `SELECT *` to the very click we are trying to make feel fast.
       gestures.showVeil(typeof msg.id === "string" ? clock.sessions().find((s) => s.id === msg.id)?.name : undefined);
     },
-    switchView: (msg) => {
-      // Incremental tab switch WITHOUT reloading the page: the streaming state
-      // (working bubble, buffers) survives, so returning to a session that is
-      // still working relocks and keeps streaming.
-      //
-      // A STALER switch must not be applied: the host posts one per click and each
-      // awaits a config build, so two clicks can resolve out of order. Applying the
-      // older one last would show the tab you already left — with the config of the
-      // current one.
-      if (typeof msg.switchSeq === "number") {
-        if (!clock.acceptSwitch(msg.switchSeq, undefined)) return;
-      }
-      clock.acceptSwitch(undefined, msg.configSeq);
-      // The state is here: whatever was being opened is on screen now.
-      gestures.hideVeil();
-      renderViewState({
-        // Passed through UNTOUCHED: an omitted list means "keep the one you have" (a
-        // plain tab switch does not re-send it). Coercing it to `[]` — as this line
-        // did — turned "unchanged" into "empty", and `[]` is TRUTHY: every tab click
-        // wiped the list, and every tab then fell back to the generic "Session" name
-        // because no id could be found. One coercion, two very visible symptoms.
-        sessions: msg.sessions,
-        openIds: msg.openIds || [],
-        activeId: msg.activeId,
-        messages: msg.messages || [],
-        config: msg.config || {},
-        workingIds: msg.workingIds || [],
-      });
-      restoreLiveStream(msg); // replay the in-flight thinking/answer
-      // A compaction that was running when you left must come back too: the bubble
-      // is DOM-only, so without this the session looks idle until it finishes.
-      if (msg.compacting) turn.ensureCompaction();
-      runChrome.setStreaming(!!msg.streaming);
-      // …and the run we are now following has ITS OWN policies: a marker taken for the
-      // previous session would be a lie about this one (see applyRunPolicy).
-      policy.applyRunPolicy(
-        { streaming: !!msg.streaming, runMode: msg.config?.runMode, runParallel: msg.config?.runParallel },
-        { reset: true },
-      );
-      pending.render((msg.pending as PendingViewItem[]) || []);
-      // Opening/switching a session always lands the caret in the prompt, so
-      // the user can type immediately.
-      focusPrompt();
-    },
+    // Another session's whole state, and the live fragments of the run it may still be running —
+    // see session-show.ts.
+    switchView: (msg) => show.switchView(msg),
     // The skills list and the four MCP answers: the panel that draws them reads them (see
     // config-panel.ts) — the router only knows they belong together.
     skills: (msg) => configPanel.handle(msg),
@@ -1454,155 +1383,9 @@ for (const type of ["input", "change", "click"] as const) {
 // …and after EVERY host message. The panel's own `message` listener is registered earlier, so
 // by the time this one runs the message has been applied. That matters because a partial
 // `config` push — what changing the model sends — writes the context slider's `.value` straight
-// from its own handler, never through renderViewState: the knob moved and the orange fill stayed
+// from its own handler, never through `applyView`: the knob moved and the orange fill stayed
 // at the previous value (67% fill under a knob at 100%). One registration covers every message.
 window.addEventListener("message", syncRangeFills);
-
-function renderViewState(state: {
-  /** Absent = "keep the list you already have": a plain tab switch does not re-send
-   * it (it is a `SELECT *` on the session table, and the list only changes when a
-   * session is created, branched, renamed or closed). */
-  sessions?: SessionInfo[];
-  openIds: string[];
-  activeId?: string;
-  messages: ChatMsg[];
-  config: ConfigState;
-  workingIds?: string[];
-}): void {
-  clock.adoptTabs(state.openIds || []);
-  const activeId = state.activeId;
-  const prevActiveId = clock.adoptActive(activeId);
-  // The prompt AND its attachments belong to the SESSION: park the one you are
-  // leaving, bring back the one you are entering. Nothing is thrown away, so a
-  // half-written prompt (and the files picked for it) survives a tab switch.
-  if (prevActiveId !== activeId) {
-    compositions.stash(prevActiveId);
-    compositions.restore(activeId);
-    viewMemory.stash(prevActiveId);
-  }
-  // A session that no longer exists (closed tab, deleted): free its draft.
-  compositions.prune(clock.openIds());
-  viewMemory.prune(clock.openIds());
-  // Focus is per session too: a closed tab's arming goes with it (see `focus.prune`)…
-  focus.prune(clock.openIds());
-  // …and the mode on screen is THIS session's, applied before anything is drawn: a switch back to
-  // a working session re-opens the section it is inside in `restoreLiveStream` right after, and
-  // that replay asks `focus.armed()` — so the value must already be the new session's.
-  focus.applyFor(activeId);
-  // The HOME state is decided per RENDER: the same list selects sessions with a root and
-  // chooses a WORKSPACE without one (see `renderHomeRow` in session-list.ts).
-  clock.adoptWorkspace(state.config);
-  // …but a SESSION that is open wins: with no usable folder the workspace is what the user
-  // has to replace, and replacing it needs no chat — while taking the chat away from a
-  // session that is still RUNNING leaves a live turn with no STOP button and a transcript
-  // streaming into a hero (seen in the field). Home is for "nothing to talk to".
-  const showHome = homeShell.workspaceLocked(state.config || {}) && !activeId;
-  clock.adoptHome(showHome);
-  // An omitted list means "unchanged": keep the one already rendered (see the
-  // `sessions?` note on the parameter type).
-  clock.adoptList(state.sessions);
-  clock.adoptBusy(state.workingIds);
-  renderSessions(clock.sessions());
-  renderTabs(clock.sessions());
-  modelController.render(state.config || {});
-  configPanel.renderThinkingSelect(state.config || {});
-  // Trust BEFORE the mode: applyMode decides what the menu may offer.
-  if (state.config && typeof state.config.workspaceTrusted === "boolean") {
-    policy.setTrusted(state.config.workspaceTrusted);
-  }
-  // Always: the gate is rendered even when the state carries no mode (see the config handler).
-  policy.applyMode(isChatMode(state.config?.mode) ? state.config.mode : policy.mode());
-  if (state.config && typeof state.config.parallel === "boolean") {
-    policy.applyParallel(state.config.parallel);
-  }
-  renderContextWindow(state.config || {});
-  renderOutputTokens(state.config || {});
-  renderSamplerControl(state.config || {});
-  configPanel.renderControl(state.config || {});
-  renderPresence(state.config && state.config.presencePenalty);
-  renderFrequency(state.config && state.config.frequencyPenalty);
-  compactionCard.applyPolicy(compactionPolicyFromConfig(state.config));
-  renderMetrics(state.config || {});
-  // The HOME class is a STATE, not a one-way latch: a session can follow it (a refresh,
-  // a folder opened while this page is alive), and a body class that is only ever ADDED
-  // would keep the control stack hidden for good.
-  document.body.classList.remove("no-workspace");
-  follow.wipeTranscript();
-  turn.reset();
-  if (showHome) {
-    homeShell.renderWorkspaceShell();
-  } else if (activeId) {
-    document.body.classList.remove("no-session");
-    if (!renderMessages(state.messages || [])) homeShell.addWelcome();
-  } else {
-    homeShell.renderEmptyShell();
-  }
-  // Selecting/opening a session is a new CONTEXT, not a position to preserve: there is no reader
-  // to keep in place yet, so the freshly shown (possibly still working) session starts from its
-  // end. The locks come FIRST, because they are also what tells the Follow whether a run is live
-  // here (and lights it when one is); the end itself is taken by setFollow/the net, when the
-  // rebuilt bubbles report their size.
-  applyWorkingLock();
-  follow.setFollow(true);
-  // …and what you had OPEN comes back with it (see stashViewMemory). The SCROLL is not carried
-  // over: every open lands on the end, whether the session is new, working, or one you left
-  // halfway down — a saved offset would point into a transcript that has grown since, and the
-  // last message is where a conversation is picked up.
-  follow.armPaintPin(); // a fresh context opens at its end: a paint, not a follow (see the flag)
-  viewMemory.restore(activeId);
-  // The accent fill under every knob follows its value, and a config push is what moves them
-  // without an `input` event (renderContextWindow & co. write `.value` directly).
-  syncRangeFills();
-  // …and the end is taken HERE, not in a delivery. A notification can be spent by a scroll event
-  // that arrives first (globally that is what `rebuilt` is for), and an idle session has nothing to
-  // fall back on: no `pinToBottom` off the clock, no pill to click. One forced layout per open, the
-  // same price `endTurn` pays for the last paint of a turn; the allowance above still stands for the
-  // growth that follows (fonts, decoded images), which this measurement cannot see yet.
-  follow.landOnEnd();
-}
-
-/**
- * Replay the live (uncommitted) part of a session's in-flight turn.
- *
- * Two sources, because the turn has two halves the history cannot provide yet:
- *  · the BUBBLES (tool calls, sub-agent bubbles + their nested logs) — the
- *    assistant turn reaches the history only when the WHOLE tool batch commits
- *    (`history.addGroup`), which in Parallel can be minutes;
- *  · the TEXT of the current segment (thinking / answer).
- *
- * Needed on switchView, on `refresh` and on the first load: returning to a
- * session that is still working must show its progress, not a blank bar. The
- * replayed bubbles stay registered in `pendingToolCalls`, so the live events
- * that keep arriving land in them instead of being dropped.
- */
-function restoreLiveStream(state: {
-  streaming?: boolean;
-  liveThinking?: string;
-  liveAnswer?: string;
-  liveTurn?: SessionLiveProjection;
-}): void {
-  if (!state.streaming) return;
-  turn.ensureWorking();
-  const thinking = String(state.liveThinking || "");
-  const answer = String(state.liveAnswer || "");
-  const lt = state.liveTurn;
-  const hasBubbles = (lt?.toolCalls?.length ?? 0) > 0 || Object.keys(lt?.subAgents ?? {}).length > 0;
-  // Text written BEFORE the tool calls belongs ABOVE their bubbles (the live DOM
-  // never removes it: `turn.clearAnswer` only drops the reference). Text
-  // written after a tool result belongs below.
-  const textFirst = !lt?.textAfterTools;
-  if (textFirst) turn.appendLive(thinking, answer);
-  pendingTools.replay(lt);
-  // With bubbles replayed BELOW it, the restored text is no longer the bubble the
-  // next delta must extend (the live path drops the reference on `toolCall` for
-  // the same reason). Without this, post-rebuild text would keep growing above
-  // the sub-agent bubbles.
-  if (textFirst && hasBubbles) {
-    turn.clearAnswer();
-    turn.clearThinking();
-  }
-  if (!textFirst) turn.appendLive(thinking, answer);
-}
 
 // ── Initial render ──
 // Control stack: COLLAPSED by default; a previously chosen state wins.
@@ -1625,7 +1408,7 @@ focus.applyFor(clock.activeId());
 // with retainContextWhenHidden, so NOT on a simple hide/show), so force-posting
 // setParallel(false)/setMode("analyze") here would silently turn Parallel off on the
 // host while the toggle still shows ON.
-renderViewState({
+show.applyView({
   sessions: init.sessions || [],
   openIds: init.openIds || [],
   activeId: init.activeId,
@@ -1633,7 +1416,7 @@ renderViewState({
   config: init.config || {},
   workingIds: init.workingIds || [],
 });
-restoreLiveStream(init);
+show.replayLive(init);
 if (init.compacting) turn.ensureCompaction();
 // The initial render did not switch session (prev === active), so the parked draft
 // of the session we are opening is restored HERE.

@@ -29,12 +29,11 @@ const ANCHORS: Record<string, string[]> = {
     // return that keeps it off the screen while the switch is pending)
     // the follow engine moved out (the switch, the ledger, the enforcement: see follow.ts below),
     // and what stays here is the every-moment half of its position rule: the way back from another
-    // tab (position read on the way OUT, before the layout goes away), the run-end rebuild
-    // (position read before the wipe), and the turn closing
+    // tab (position read on the way OUT, before the layout goes away) and the turn closing. The
+    // run-end rebuild — position read before the wipe, restored after — moved WHOLE to
+    // session-show.ts (`refresh`), whose own config mutates the file and pins it at 100%.
     "const wasAtEnd = follow.resumeFromHidden();",
     "follow.recoverPosition(wasAtEnd, follow.syncLedger);",
-    "const wasAtEnd = follow.atEnd();",
-    "follow.recoverPosition(wasAtEnd, () => follow.restoreAnchor(anchor));",
     // the state is DERIVED, and every message that ends the turn releases the session it was
     // working on: the two sentences that keep the Follow from outliving its own run
     "function endTurn(): void {",
