@@ -1431,6 +1431,11 @@
       "measured": "2026-12-26",
       "mutants": 59,
       "survivors": []
+    },
+    "config-payload": {
+      "measured": "2026-12-26",
+      "mutants": 35,
+      "survivors": []
     }
   }
 }

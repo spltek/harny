@@ -9,7 +9,7 @@ import {
 import type { McpServerStatus } from "../core/mcp/types";
 import { Uri, workspace } from "vscode";
 import * as fs from "fs";
-import type { ConfigProvider, HarnyConfig, ProviderCatalog, ThinkingLevel } from "../core/config/types";
+import type { ConfigProvider, HarnyConfig, ProviderCatalog } from "../core/config/types";
 import { requiresApiKey } from "../core/config/requires-api-key";
 import type { ModelListProvider } from "../core/llm/model-list";
 import { HostModels } from "./host-models";
@@ -33,6 +33,7 @@ import { debugLog, infoLog } from "../logger";
 import { renderViewHtml } from "./view-html";
 import { usableContext } from "../core/config/context-window";
 import { limitsPayload } from "./config-limits";
+import { modelVerdicts, type ConfigPayload } from "./config-payload";
 import { workspaceFacts, workspaceReady, workspaceTrusted } from "./workspace-facts";
 import { effectiveMode, sessionFlagsPayload } from "./session-flags";
 import {
@@ -2350,85 +2351,7 @@ export class ChatViewProvider implements WebviewViewProvider {
    * with the `ready` handshake instead — see `ViewState.veil`. Everything else (settings, skills,
    * MCP status, limits catalog) is local and stays exactly as it is.
    */
-  private async buildConfig(opts: { fetchHosts?: boolean } = {}): Promise<{
-    provider: string;
-    activeProvider?: string;
-    model: string;
-    hasKey: boolean;
-    models: string[];
-    providerModels: { provider: string; model: string; contextLength?: number }[];
-    modelMissing: boolean;
-    /** True when the models.dev fallback is unreachable and a limit is missing. */
-    modelsDevError?: boolean;
-    hostModelErrors: { provider: string; error: string }[];
-    noModels: boolean;
-    configHome: string;
-    workspaceReady: boolean;
-    /** Folders open in the window (0 = none, >1 = multi-root: both unusable). */
-    workspaceFolderCount: number;
-    /** Is the window's folder TRUSTED (Workspace Trust)? False = Restricted Mode (Analyze only). */
-    workspaceTrusted: boolean;
-    /**
-     * Interactive help (the `?` switch on the Sessions line): do the panel's controls explain
-     * themselves? UI state, held in memory by the HOST — see `interactiveHelp`.
-     */
-    interactiveHelp: boolean;
-    /** The window's root path, EVEN when it no longer exists (the UI names it). */
-    workspaceFolder?: string;
-    thinkingMode?: "bool" | "effort" | "type" | "reasoning" | "unspecified";
-    thinkingLevel?: ThinkingLevel;
-    mode?: "analyze" | "agent";
-    parallel?: boolean;
-    /** The policies the run IN FLIGHT is enforcing (see Agent.runMode): read by the panel to
-     * paint the mode pill truthfully while it streams. Absent when nothing is running. */
-    runMode?: "analyze" | "agent";
-    runParallel?: boolean;
-    /** Which MCP servers and tools THIS session may use (see ToolScope). */
-    toolScope?: ToolScope;
-    maxParallelSubAgents: number;
-    loopGuard?: "off" | "low" | "medium" | "high";
-    loopGuardResponse?: boolean;
-    /** The SAVED per-session Loop Guard field values (absent = the preset). */
-    loopGuardParams?: Partial<LoopGuardOptions>;
-    /** Preset VALUES + editable RANGES for the Loop Guard fields (from the core). */
-    loopGuardPresets: Record<string, LoopGuardOptions>;
-    loopGuardRanges: readonly { key: string; min: number; max: number; step: number; integer: boolean }[];
-    /** Installed Agent Skills (catalog for the Skills card). */
-    skills: { name: string; description: string }[];
-    /** MCP servers + their connection status (MCP card). */
-    mcp?: {
-      servers: Record<string, McpServerConfig>;
-      statuses: { name: string; ok: boolean; error?: string; toolCount: number }[];
-    };
-    contextWindow: number;
-    /** Upper bound of the context slider: the model's DETECTED window, else the global max. */
-    maxContextWindow: number;
-    /**
-     * The part of the window the INPUT may use: `window − reserve`, where the
-     * reserve is the output budget of this session. This is what the footer bar
-     * and its % must be measured against — the raw window would read 66% while
-     * the provider is already refusing the request.
-     */
-    contextUsable?: number;
-    compactionThresholdPercent?: number;
-    /** Landing fill actually used for this session (explicit, else the DERIVED auto). */
-    compactionTargetPercent?: number;
-    /** True when that landing fill is AUTO (an eighth of the trigger). */
-    compactionTargetAuto?: boolean;
-    /** Whether this session KEEPS the transcript above a compaction's summary (absent = prune). */
-    keepTranscript?: boolean;
-    outputTokens: number;
-    /** Upper bound of the output slider: the model's DETECTED max output, else the global max. */
-    maxOutputTokens: number;
-    temperature?: number;
-    presencePenalty?: number;
-    frequencyPenalty?: number;
-    topP?: number;
-    sampler?: "temperature" | "topP";
-    contextTokens?: number;
-    cachedTokens?: number;
-    cachedWrite?: number;
-  }> {
+  private async buildConfig(opts: { fetchHosts?: boolean } = {}): Promise<ConfigPayload> {
     // The ACTIVE session's effective config: the panel shows what the next send
     // will use, not the host defaults everything else falls back to.
     const cfg = this.effectiveConfig();
@@ -2441,17 +2364,19 @@ export class ChatViewProvider implements WebviewViewProvider {
     // The live list: fetched, filled from the cache, and handed to models.dev for the rest.
     const { providerModels, hostModelErrors, fetched, modelsDevError } = await this.modelCatalog.list(allNames, opts);
 
-    let modelMissing = false;
     const rt = this.activeRuntime();
-    const sessionModel = rt?.model ?? "";
-    const sessionProvider = rt?.modelProvider ?? cfg.activeProvider;
-    const activeName = sessionProvider;
-    const activeList = activeName ? (fetched.get(activeName) ?? []) : [];
-    if (sessionModel && activeList.length > 0 && !activeList.some((m) => m.id === sessionModel)) modelMissing = true;
-
-    // Explicit in-panel warning: NO model at all (no config file, empty config,
-    // or every host unreachable) -> the dropdown would be silently empty.
-    const noModels = providerModels.length === 0 && (cfg.availableModels ?? []).length === 0;
+    // The verdicts the header reads (missing model, nothing to pick from) are the module's.
+    const {
+      model: sessionModel,
+      provider: sessionProvider,
+      modelMissing,
+      noModels,
+    } = modelVerdicts({
+      cfg,
+      rt,
+      providerModels,
+      fetched,
+    });
 
     // The model's DETECTED limits become the SLIDER MAXIMA, the window and the output budget the
     // panel shows: one section of the payload, built where the sliders' rules live.

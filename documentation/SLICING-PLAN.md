@@ -234,7 +234,7 @@ undo is now gated on `msg.action === "send"`, and the redundant `turn.flush()`/`
       a "Pending attachments" block describing `attachments.ts` from three sections away) gone.
       No behaviour moved: 5059 tests, 235 files, green
 
-## Phase 5 — tranche C: `chat-view.ts` (3.429 → 2.647 lines)
+## Phase 5 — tranche C: `chat-view.ts` (3.429 → 2.572 lines)
 
 One commit per slice, module + tests + Stryker conf + `mutate:<name>` + baseline at 0; the pace is
 now BLOCKS (a whole 150-250 line block per commit, one Stryker run, the `chat-panel` anchor checked
@@ -245,9 +245,9 @@ with a `diff` against `git show HEAD:` and measured again only when the text cha
       `compaction-preview`, `model-catalog`, `config-limits`, `db-vacuum-policy`
 - [x] `buildConfig` payload mappers: `limitsPayload` (`config-limits`), `workspaceFacts`
       (`workspace-facts`), `sessionFlagsPayload` + `effectiveMode` (`session-flags`)
-- [x] `chat-panel.conf.json`: the `refreshTranscript` anchor moved five times with the lines above it
-      (3244-3266 → 2690-2713 → 2633-2656 → 2564-2587 → 2533-2556); the ranged text is byte-identical,
-      so the floor still stands on the same code
+- [x] `chat-panel.conf.json`: the `refreshTranscript` anchor moved six times with the lines above it
+      (3244-3266 → 2690-2713 → 2633-2656 → 2564-2587 → 2533-2556 → 2458-2481); the ranged text is
+      byte-identical, so the floor still stands on the same code
 - [x] transcript edit: `transcript-edit` — the turn boundaries (`branchEnd`), the cut the UI asks
       for (`cutPlan`, `cutConfirm`), the settings a branch carries (`branchSettings`) and the token
       count of a context (`contextTokensOf`)
@@ -256,6 +256,9 @@ with a `diff` against `git show HEAD:` and measured again only when the text cha
       and the attachment text merge (`withAttachmentText`); 0 deps, 59 mutants = 100%. The name
       and task are split with `split` and `join` on a single blank on purpose: every regex or index
       comparison left an equivalent mutant, because the input is already trimmed
+- [x] config payload: `config-payload` — the SHAPE of the `config` message (the 80-line inline return
+      type of `buildConfig`, now a contract the view bundle and the host share) and its two verdicts,
+      `modelVerdicts` (missing model, nothing to pick from); 0 deps, 35 mutants = 100%
 - [ ] remaining blocks, by size: `constructor` + field wiring (253), `enginePort` + `preparePrompt`
       + `rejectMissingModel` (~180), `updateSessionName` + branch/truncate/rewrite (~200),
       `effectiveConfig` + config helpers (~110), `compactNow` + compaction wrappers (~120),
