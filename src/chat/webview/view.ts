@@ -18,6 +18,7 @@ import { createFocus } from "./focus";
 // Icon/glyph artwork is FILES under media/icons/, never markup in here (see
 // src/chat/icons.ts): this module only names the icon and its size.
 import { setBodyFold, setFold } from "./fold";
+import { createTranscriptActions, TRANSCRIPT_SECTIONS } from "./transcript-actions";
 import { createSessionList } from "./session-list";
 // Which session is on screen, the tabs, who is working, the window's folder and the two sequence
 // counters that refuse a stale push: state and rules in one place, handed to the lists that draw it.
@@ -204,6 +205,19 @@ const init = JSON.parse(
 // handed to the surfaces that draw a session instead of a fistful of thunks.
 const clock = createSessionClock(init);
 
+// The transcript's own action row — "Collapse all", the Follow pill, the fold of every section and
+// the way a find match opens its folded ancestors — is `transcript-actions.ts`. Built HERE, at the
+// top: the bubbles below repaint the row on every append, and the row reads the Follow and the
+// panel's busy flag, both of which are built much later — hence the two getters.
+const transcriptActions = createTranscriptActions({
+  transcript: messagesEl,
+  collapseAll: collapseAllBtn,
+  followPill: autoscrollBtn,
+  follow: { following: () => follow.following() },
+  busy: () => sessionBusy(),
+});
+const { update: updateTranscriptActions, collapseAll: collapseAllSections, revealForMatch } = transcriptActions;
+
 // ── The live turn ──
 // The streaming surfaces and the state that decides which of them a chunk belongs to live in
 // `live-turn.ts`; the tool bubbles still in flight — and the replay of a run's projection — in
@@ -359,62 +373,6 @@ function addThinkingBlock(
     focus.on(block);
   }
   return block;
-}
-
-// ── Collapse all ───────────────────────────────────────────────────────────
-/** Every collapsible section of the transcript: thinking blocks, tool bubbles
- * (Input / Output / Diff) and sub-agent bubbles. All three follow the same
- * pattern — a body carrying `collapsed` plus an arrow in the header — which is
- * what makes ONE action able to close all of them. */
-const TRANSCRIPT_SECTIONS = ".thinking-body, .tool-details, .subagent-body";
-
-/**
- * Open every FOLDED ancestor of `node`, so a match inside one is actually visible.
- *
- * A folded body is `display: none`: `find` counted the hit and then scrolled to a node nobody
- * could see (the jump did nothing at all). Opening the ancestors is what every editor does when
- * the match is behind a fold, and the header's chevron and announced state go with it.
- */
-function revealForMatch(node: Node): void {
-  const start = node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
-  for (let p: Element | null = start; p && p !== messagesEl; p = p.parentElement) {
-    if (!p.classList.contains("collapsed")) continue;
-    p.classList.remove("collapsed");
-    setFold(p.previousElementSibling, true);
-  }
-}
-
-/** Keeps the transcript action pills in sync. They are NEVER hidden — only
- * `disabled` changes — so the row can never reflow under the cursor. */
-function updateTranscriptActions(): void {
-  // "Collapse all": only meaningful while at least one transcript section is expanded.
-  // The pending bubbles used to fold too and are gone from this count with their fold — they
-  // are always whole now, so they have nothing to close.
-  const anyOpen = Array.from(document.querySelectorAll<HTMLElement>(TRANSCRIPT_SECTIONS)).some(
-    (el) => !el.classList.contains("collapsed"),
-  );
-  collapseAllBtn.disabled = !anyOpen;
-  // The "Follow" pill IS the switch, and it only exists while the session WORKS: lit (and now
-  // breathing, see view.css) while the box follows the live edge, dark while the reader has parked
-  // it mid-run, and DISABLED — by the lock table, with its reason in the card — while nothing is
-  // running, because a stopped session has no live edge for a Follow to follow.
-  autoscrollBtn.setAttribute("aria-pressed", follow.following() && sessionBusy() ? "true" : "false");
-}
-
-/** Collapse every expanded section and reset its arrow. Returns how many were
- * open, so tests can assert on the effect instead of on the DOM. */
-function collapseAllSections(): number {
-  let collapsed = 0;
-  // ONE fold for the whole batch, never a re-assertion per section: the three fold changes land in
-  // the same task, so the geometry net reports them in a single notification and the pin runs once
-  // for all of them. Nothing has to be suppressed for that — a hold would only be a way of telling
-  // the pin to stop doing what it is here to do.
-  document.querySelectorAll<HTMLElement>(TRANSCRIPT_SECTIONS).forEach((body) => {
-    if (body.classList.contains("collapsed")) return;
-    setBodyFold(body, false);
-    collapsed += 1;
-  });
-  return collapsed;
 }
 
 // ── Focus: the mode lives in `focus.ts` ─────────────────────────

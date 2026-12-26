@@ -278,7 +278,7 @@
     },
     "webview": {
       "measured": "2026-12-26",
-      "mutants": 636,
+      "mutants": 618,
       "survivors": [
         {
           "file": "src/chat/webview/clipboard.ts",
@@ -1305,6 +1305,11 @@
     "turn-end": {
       "measured": "2026-12-26",
       "mutants": 12,
+      "survivors": []
+    },
+    "transcript-actions": {
+      "measured": "2026-12-26",
+      "mutants": 38,
       "survivors": []
     }
   }
