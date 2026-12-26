@@ -1416,6 +1416,11 @@
       "measured": "2026-12-26",
       "mutants": 41,
       "survivors": []
+    },
+    "session-cleanup": {
+      "measured": "2026-12-26",
+      "mutants": 125,
+      "survivors": []
     }
   }
 }

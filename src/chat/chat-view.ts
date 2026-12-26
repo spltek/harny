@@ -19,13 +19,7 @@ import { SESSION_SETTING_KEYS } from "../core/sessions/types";
 import type { SessionConflictError } from "../core/sessions/session-conflict";
 import type { SessionRegistry, SessionRuntime } from "./session-registry";
 import { PendingInputQueue, type PendingInput } from "./pending-input-queue";
-import {
-  checkpointStart,
-  conversationFaults,
-  firstCheckpointEnd,
-  turnEnd,
-  turnStart,
-} from "../core/history/conversation-validity";
+import { checkpointStart, conversationFaults, turnEnd, turnStart } from "../core/history/conversation-validity";
 import { StreamTee } from "./stream-tee";
 import { Telemetry } from "./telemetry";
 import type { PreparedPrompt, SendIntent, SessionAbortPort, SessionSendPort } from "./session-engine";
@@ -43,6 +37,18 @@ import { usableContext } from "../core/config/context-window";
 import { limitsPayload } from "./config-limits";
 import { workspaceFacts, workspaceReady, workspaceTrusted } from "./workspace-facts";
 import { effectiveMode, sessionFlagsPayload } from "./session-flags";
+import {
+  cleanupAnswer,
+  cleanupAnswerFromPick,
+  cleanupMessage,
+  cleanupPanelRequest,
+  cleanupPickItems,
+  cleanupPlan,
+  isRewindable,
+  nameTaken,
+  nameTakenAlert,
+  type CleanupAnswer,
+} from "./session-cleanup";
 import { PanelModalQueue } from "./panel-modal-queue";
 import { Compactor, CompactionSettings, estimateContextTokens } from "../core/sessions/compactor";
 import { CompactionTally } from "../core/sessions/compaction-tally";
@@ -855,18 +861,13 @@ export class ChatViewProvider implements WebviewViewProvider {
    * the session store is per-workspace folder.
    */
   private sessionNameTaken(name: string, excludeId?: string): boolean {
-    const n = name.trim().toLowerCase();
     // Uniqueness is scoped to the CURRENT workspace folder (the list the user
     // sees and renames in); sessions of other folders may share names.
-    return this.currentFolderSessions().some((s) => s.id !== excludeId && (s.name || "").trim().toLowerCase() === n);
+    return nameTaken(this.currentFolderSessions(), name, excludeId);
   }
 
   private async warnNameTaken(name: string): Promise<void> {
-    await this.inPanelAlert({
-      kind: "error",
-      title: "Name already in use",
-      message: `A session named "${name}" already exists in this workspace. Pick another name.`,
-    });
+    await this.inPanelAlert(nameTakenAlert(name));
   }
 
   /**
@@ -2130,9 +2131,8 @@ export class ChatViewProvider implements WebviewViewProvider {
     const messages = this.transcriptOf(id);
     // "Rewind" needs a checkpoint to rewind TO: a session that never compacted is
     // offered the other two answers and says why this one is unavailable.
-    const rewindEnd = firstCheckpointEnd(messages);
-    const answer = await this.askSessionCleanup(existing?.name ?? id, rewindEnd > 0);
-    if (answer !== "empty" && answer !== "rewind" && answer !== "delete") return;
+    const answer = await this.askSessionCleanup(existing?.name ?? id, isRewindable(messages));
+    if (answer === undefined) return;
     // The dialog is HUMAN time — the user reads, decides, maybe walks away — and the session
     // can start working during it (a background turn finishes, a timer fires, another panel
     // sends). The guard at the top ran BEFORE that wait: it is asked AGAIN here, because all
@@ -2149,23 +2149,13 @@ export class ChatViewProvider implements WebviewViewProvider {
     }
     // `messages` is the snapshot read BEFORE the dialog: re-read it, so an answer means
     // "everything up to now" rather than "everything up to when the question was asked".
-    const current = this.transcriptOf(id);
-    if (answer === "empty") {
-      this.rewriteTranscript(id, []);
+    // What the answer MEANS for that transcript is the module's call (see `session-cleanup`).
+    const plan = cleanupPlan(answer, this.transcriptOf(id));
+    if (plan.action === "rewrite") {
+      this.rewriteTranscript(id, plan.messages);
       return;
     }
-    if (answer === "rewind") {
-      // Leave the summary, drop what came after it: the transcript ends where the
-      // FIRST summary ends, so the model's window opens on that state document.
-      // A rewind that landed at 0 would be an EMPTY wearing another name, so it
-      // is refused when there is no checkpoint (the answer is sent disabled).
-      const end = firstCheckpointEnd(current);
-      if (end > 0) {
-        const kept = current.slice(0, end);
-        this.rewriteTranscript(id, kept);
-      }
-      return;
-    }
+    if (plan.action === "none") return;
     // DELETE, in the ONE order that cannot resurrect the row — the same order `closeTab`
     // uses: detach the live stream and CLOSE the runtime (its history flushes and
     // unsubscribes; nothing is left able to write) BEFORE the row goes, then drop the queue
@@ -2200,72 +2190,13 @@ export class ChatViewProvider implements WebviewViewProvider {
    * checkpoint to rewind to, so that answer is shown disabled rather than hidden
    * (the set of answers must not move around between two sessions).
    */
-  private async askSessionCleanup(
-    name: string,
-    rewindable: boolean,
-  ): Promise<"delete" | "rewind" | "empty" | undefined> {
-    const message =
-      `What do you want to do with "${name}"?\n\n` +
-      "Rewind: keep the session up to its first compaction summary and drop everything after it.\n" +
-      "Empty: keep the session and its settings, drop the whole transcript.\n" +
-      "Delete: remove the session itself, transcript and settings included.";
-    const DEL = "Delete";
-    const REWIND = "Rewind to first summary";
-    const EMPTY = "Empty transcript";
+  private async askSessionCleanup(name: string, rewindable: boolean): Promise<CleanupAnswer> {
     if (!this.view) {
       const { window } = await import("vscode");
-      const items = rewindable ? [DEL, REWIND, EMPTY] : [DEL, EMPTY];
-      const r = await window.showWarningMessage(message, { modal: true }, ...items);
-      return r === DEL ? "delete" : r === REWIND ? "rewind" : r === EMPTY ? "empty" : undefined;
+      const r = await window.showWarningMessage(cleanupMessage(name), { modal: true }, ...cleanupPickItems(rewindable));
+      return cleanupAnswerFromPick(r);
     }
-    const v = await this.requestPanelModal({
-      kind: "alert",
-      alertKind: "confirm",
-      title: "Delete or empty session",
-      message,
-      confirmText: "Delete",
-      danger: true,
-      // All THREE answers are destructive and none can be undone, so each asks once more — in the
-      // same dialog, with the consequences named. The words live here, next to the question: the
-      // panel only knows how to show a second step.
-      confirm: {
-        title: "Delete the session permanently?",
-        message:
-          `"${name}" is removed with its transcript and its settings, and it disappears from every ` +
-          "list. There is no undo.",
-        confirmText: "Yes, delete it",
-      },
-      extraActions: [
-        {
-          value: "rewind",
-          text: "Rewind",
-          title: rewindable
-            ? "Keep everything up to the first compaction summary and drop what came after it"
-            : "This session has no summary to rewind to yet",
-          disabled: !rewindable,
-          confirm: {
-            title: "Rewind to the first summary?",
-            message:
-              `Everything after the first compaction summary of "${name}" is dropped. The summary ` +
-              "itself and what came before it stay. There is no undo.",
-            confirmText: "Yes, rewind",
-          },
-        },
-        {
-          value: "empty",
-          text: "Empty",
-          title: "Keep the session and its settings, drop the whole transcript",
-          confirm: {
-            title: "Empty the transcript?",
-            message:
-              `"${name}" keeps its name, its settings and its place in the list, but every message ` +
-              "is dropped. There is no undo.",
-            confirmText: "Yes, empty it",
-          },
-        },
-      ],
-    });
-    return v === true ? "delete" : v === "rewind" ? "rewind" : v === "empty" ? "empty" : undefined;
+    return cleanupAnswer(await this.requestPanelModal(cleanupPanelRequest(name, rewindable)));
   }
 
   /**

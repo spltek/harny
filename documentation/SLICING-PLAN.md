@@ -234,7 +234,7 @@ undo is now gated on `msg.action === "send"`, and the redundant `turn.flush()`/`
       a "Pending attachments" block describing `attachments.ts` from three sections away) gone.
       No behaviour moved: 5059 tests, 235 files, green
 
-## Phase 5 — tranche C: `chat-view.ts` (3.429 → 2.747 lines)
+## Phase 5 — tranche C: `chat-view.ts` (3.429 → 2.678 lines)
 
 One commit per slice, module + tests + Stryker conf + `mutate:<name>` + baseline at 0; the pace is
 now BLOCKS (a whole 150-250 line block per commit, one Stryker run, the `chat-panel` anchor checked
@@ -245,14 +245,19 @@ with a `diff` against `git show HEAD:` and measured again only when the text cha
       `compaction-preview`, `model-catalog`, `config-limits`, `db-vacuum-policy`
 - [x] `buildConfig` payload mappers: `limitsPayload` (`config-limits`), `workspaceFacts`
       (`workspace-facts`), `sessionFlagsPayload` + `effectiveMode` (`session-flags`)
-- [x] `chat-panel.conf.json`: the `refreshTranscript` anchor moved three times with the lines above it
-      (3244-3266 → 2690-2713 → 2633-2656); the ranged text is byte-identical, so the floor still
-      stands on the same code
+- [x] `chat-panel.conf.json`: the `refreshTranscript` anchor moved four times with the lines above it
+      (3244-3266 → 2690-2713 → 2633-2656 → 2564-2587); the ranged text is byte-identical, so the floor
+      still stands on the same code
 - [ ] remaining blocks, by size: `constructor` + field wiring (253), `enginePort` + `preparePrompt`
       + `rejectMissingModel` (~180), `updateSessionName` + branch/truncate/rewrite (~200),
-      `deleteSession` + `askSessionCleanup` (149), `effectiveConfig` + config helpers (~110),
-      `compactNow` + compaction wrappers (~120), `refresh` + `buildHtml` + `postSwitchView` (~180),
-      `onMessage` wiring + `refreshConfig` + `reconcileToolScopes` (~150)
+      `effectiveConfig` + config helpers (~110), `compactNow` + compaction wrappers (~120),
+      `refresh` + `buildHtml` + `postSwitchView` (~180), `onMessage` wiring + `refreshConfig`
+      + `reconcileToolScopes` (~150)
+- [x] session row edits: `session-cleanup` — the three-answer question (`cleanupMessage`,
+      `cleanupPickItems`, `cleanupPanelRequest`), the two answer mappings, the plan
+      (`cleanupPlan` + `isRewindable`, which owns the “no checkpoint → no rewind” refusal) and the
+      name collision (`nameTaken`, `nameTakenAlert`); 0 deps, 125 mutants = 100%;
+      `askSessionCleanup` is now 10 lines of orchestration
 - [ ] target: `chat-view.ts` ≤ 1.200 lines, mutation ≥ 90% on `refreshTranscript`
 
 ## Never again (the lesson of the 46 archived commits)
