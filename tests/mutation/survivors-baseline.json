@@ -1471,6 +1471,11 @@
       "measured": "2026-12-26",
       "mutants": 104,
       "survivors": []
+    },
+    "compaction-run": {
+      "measured": "2026-12-26",
+      "mutants": 55,
+      "survivors": []
     }
   }
 }

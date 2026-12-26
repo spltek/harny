@@ -37,6 +37,7 @@ import {
   nameTaken,
   type CleanupAnswer,
 } from "./session-cleanup";
+import { CompactionRuns } from "./compaction-run";
 import { askUniqueName, renameMessage, type NamingDeps } from "./session-naming";
 import { folderSessions, managerPayload, sessionRows, type SessionRow } from "./session-list";
 import { deleteSessionFlow, type RemovalOutcome, type SessionRemovalDeps } from "./session-removal";
@@ -143,8 +144,9 @@ export class ChatViewProvider implements WebviewViewProvider {
   /** Per-session queue of messages typed while the agent works (queue/steer). */
   private readonly pendingQueue: PendingInputQueue;
   /** The AbortController of each session's IN-FLIGHT compaction: the Stop button cancels the
-   * summarizer through it (a compaction is a model call, so it is work the user can stop). */
-  private readonly compactionAborts = new Map<string, AbortController>();
+   * summarizer through it (a compaction is a model call, so it is work the user can stop) — the
+   * map lives with the run that fills it (see `CompactionRuns`). */
+  private readonly compactionRuns: CompactionRuns;
   /** FIFO queue for in-panel modals (name dialog, alerts, confirms…). */
   private modals: PanelModalQueue;
   /** Bumped by every `refresh()`: a build that finishes after a NEWER one started must not
@@ -321,6 +323,16 @@ export class ChatViewProvider implements WebviewViewProvider {
         tally: this.tally,
       });
     this.unsubscribeCompaction = this.compactionService.subscribe((event) => this.onCompactionEvent(event));
+    // One compaction run at a time per session: the meter, the Stop button's handle, the repaint.
+    this.compactionRuns = new CompactionRuns({
+      perform: (rt, signal) => this.compactionService.performCompaction(rt, signal),
+      isActive: (rt) => this.activeId === rt.sessionId,
+      post: (message) => this.view?.webview.postMessage(message),
+      refreshTranscript: (rt) => this.refreshTranscript(rt),
+      configPush: () => this.configPush.soon(),
+      resume: (rt) => rt.engine.resume(this.enginePort(rt)),
+      log: (message, error) => infoLog(message, error),
+    });
     this.configurationMessages = new ConfigurationMessageHandler({
       providers,
       modelList,
@@ -1449,58 +1461,9 @@ export class ChatViewProvider implements WebviewViewProvider {
    * note at the end). Auto-compaction just triggers it. UI messages reach
    * only the ACTIVE tab; a background session's compaction stays silent.
    */
+  /** Compact and repaint (see `CompactionRuns.run`: the run, its Stop button and its repaint). */
   private async compactNow(rt: SessionRuntime, signal?: AbortSignal): Promise<void> {
-    rt.engine.beginCompaction();
-    const isActive = this.activeId === rt.sessionId;
-    if (isActive) {
-      this.view?.webview.postMessage({ type: "compactStart", sessionId: rt.sessionId });
-      this.view?.webview.postMessage({ type: "status", active: true, message: "Compacting…" });
-    }
-    // Stop has to reach a compaction too. Since `working` includes it, the panel shows the
-    // Stop button while a summary runs, and that button must do what it says: `abort` cancels
-    // the summarizer's request through this controller (the rewrite/save paths are synchronous,
-    // so an abort can never land mid-write).
-    const own = new AbortController();
-    if (signal) {
-      if (signal.aborted) own.abort();
-      else signal.addEventListener("abort", () => own.abort(), { once: true });
-    }
-    this.compactionAborts.set(rt.sessionId, own);
-    let compacted = false;
-    try {
-      compacted = await this.compactionService.performCompaction(rt, own.signal);
-    } catch (e: unknown) {
-      // A Stop is not a failure to report — the session is simply not compacted. Anything
-      // else is logged: `performCompaction` reports its own failures and leaves the window
-      // where it was, so reaching here means the WRITE failed (busy store, no disk), which the user must
-      // not see as a silent "compacted" bubble.
-      if (!own.signal.aborted) {
-        infoLog("compaction failed; nothing was rewritten:", e instanceof Error ? e.message : String(e));
-      }
-    } finally {
-      this.compactionAborts.delete(rt.sessionId);
-      rt.engine.endCompaction();
-      // `isActive` is RE-READ here, never reused from before the await: a summary outlives a
-      // tab switch (it is a model call), and the captured value painted this session's
-      // transcript into whatever tab the user had moved to.
-      if (this.activeId === rt.sessionId) {
-        // Re-render the transcript so the SYNTHETIC user prompt (orange) +
-        // assistant response that replaced the summarized span are visible.
-        this.refreshTranscript(rt);
-        // The card it just rendered is the HEAD of the window, i.e. above the view: the
-        // same pointer the automatic path leaves (see addCompactedHint in the webview).
-        this.view?.webview.postMessage({ type: "compactDone", ok: compacted, sessionId: rt.sessionId });
-        // …but the WORKING status belongs to the RUN, and a run may have started while this
-        // was summarizing: clearing it would erase that run's indicator from the panel.
-        if (!rt.agent.streaming) this.view?.webview.postMessage({ type: "status", active: false });
-      }
-    }
-    // Update the metrics immediately via a lightweight config push (no full
-    // HTML rebuild, so the user's input/scroll are preserved).
-    if (this.activeId === rt.sessionId) this.configPush.soon();
-    // A message typed while the summary ran was PARKED (see SessionEngine.working): deliver
-    // it now. Inside a send this is a no-op — that run drains its own queue at the end.
-    await rt.engine.resume(this.enginePort(rt));
+    await this.compactionRuns.run(rt, signal);
   }
 
   /**
@@ -1684,12 +1647,7 @@ export class ChatViewProvider implements WebviewViewProvider {
       },
       clearQueue: () => this.pendingQueue.clear(rt),
       onInterrupted: () => this.view?.webview.postMessage({ type: "interrupted", sessionId: rt.sessionId }),
-      cancelCompaction: () => {
-        const ctrl = this.compactionAborts.get(rt.sessionId);
-        if (!ctrl) return false;
-        ctrl.abort();
-        return true;
-      },
+      cancelCompaction: () => this.compactionRuns.cancel(rt.sessionId),
     };
   }
 

@@ -234,7 +234,7 @@ undo is now gated on `msg.action === "send"`, and the redundant `turn.flush()`/`
       a "Pending attachments" block describing `attachments.ts` from three sections away) gone.
       No behaviour moved: 5059 tests, 235 files, green
 
-## Phase 5 — tranche C: `chat-view.ts` (3.429 → 2.038 lines)
+## Phase 5 — tranche C: `chat-view.ts` (3.429 → 1.996 lines)
 
 One commit per slice, module + tests + Stryker conf + `mutate:<name>` + baseline at 0; the pace is
 now BLOCKS (a whole 150-250 line block per commit, one Stryker run, the `chat-panel` anchor checked
@@ -294,10 +294,18 @@ with a `diff` against `git show HEAD:` and measured again only when the text cha
       true, not two files away from it. Two orphan doc blocks (the output clamp and the next
       request's budget, both already extracted) went with them: no behaviour change, no new module,
       no mutants, 2.360 → 2.243 lines
+- [x] compaction run: `compaction-run` — ONE compaction from the first byte to the last: the
+      controller the Stop button reaches (`CompactionRuns.cancel`), the signal forwarded from the run
+      being stopped, and the three decisions that used to sit inside a 60-line method: a STOP is not
+      a failure (only the other escapes are logged), "who is on screen" is asked BEFORE the await
+      and READ AGAIN after it (a summary outlives a tab switch), and the working status is cleared
+      only when nothing is streaming (it belongs to the RUN). Seven deps; the abort map moved with
+      the run that fills it. 55 mutants = 100%, 2.038 → 1.996 lines
 - [ ] remaining blocks, by size: `constructor` + field wiring (~295), `buildHtml` (~40),
-      `enginePort` (~96). These are provider-bound: they need a
-      documented derogation to the 8-dep ceiling (they read the provider's registry, sessions, view
-      and active tab), so each one says WHY it crosses it
+      `enginePort` closure bag (~86). These are provider-bound: the constructor is a WIRING BAG
+      (every collaborator of the panel, passed in one object) and `enginePort` is the panel's
+      closures over `rt` — extracting either would be the 30-field `Deps` the contract calls "not a
+      slice", so they stay with a documented derogation (see the target note at the top)
 - [x] branch / cut: `session-branch` — the three gestures that take the transcript apart
       (`branchSessionFlow`, `branchAtFlow`, `truncateAtFlow`) with the boundaries still in
       `transcript-edit` and the ORDER here: the silent guards (working, stale index) before the
