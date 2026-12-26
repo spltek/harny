@@ -1311,6 +1311,11 @@
       "measured": "2026-12-26",
       "mutants": 38,
       "survivors": []
+    },
+    "lock-wiring": {
+      "measured": "2026-12-26",
+      "mutants": 21,
+      "survivors": []
     }
   }
 }

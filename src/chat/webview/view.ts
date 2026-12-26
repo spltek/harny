@@ -39,7 +39,9 @@ import { createSteer, isMacPlatform } from "./steer";
 // What the two send gestures do with the message as it stands — the refusal, the queue and the
 // optimistic bubble (see send.ts).
 import { createSend } from "./send";
-import { createLockTable, type LockSnapshot } from "./locks";
+// What is inert while a run works: the one reading of "is this session running" the lock table
+// is fed with, and the pass every path to a run goes through (see lock-wiring.ts).
+import { createLockWiring } from "./lock-wiring";
 // Every slider's accent fill: one reconciliation, no per-slider wiring (see range-fills.ts).
 import { installRangeFills, syncRangeFills } from "./range-fills";
 // The two shells the panel shows when there is nothing to stream, and the greeting above them:
@@ -814,6 +816,65 @@ const keyboard = createKeyboard({
   onKeydown: (handler, capture) => window.addEventListener("keydown", handler, capture),
 });
 
+// ── What is inert while a run works ──
+// The rules live in ./locks (the lock table, the two axes, the padlock), the reading of "is this
+// session running" and the single pass every path to a run goes through in ./lock-wiring. It is
+// built BEFORE the policy whose locks it re-patches, and reads the run's chrome lazily: BOTH
+// halves of "busy" — the run in flight and the host's working list — are edges it must see.
+const lockWiring = createLockWiring({
+  controls: {
+    model: modelBtn,
+    mode: modeBtn,
+    modePadlock: modeBtnLock,
+    parallel: parallelBtn,
+    compact: compactBtn,
+    compactSettings: compactSettingsBtn,
+    envelope: [
+      ctxRange,
+      ctxValue,
+      outRange,
+      outValue,
+      sampRange,
+      // …and the number beside it: a typed value is the same decision as a dragged one.
+      sampValue,
+      sampAuto,
+      samplerTemp,
+      samplerTopp,
+      presenceRange,
+      presenceValue,
+      presenceAuto,
+      freqRange,
+      freqValue,
+      freqAuto,
+      guardrails.parRange,
+      guardrails.parValue,
+      ...guardrails.lgRadios,
+    ],
+    thinkingRadios: configPanel.thinkingRadios,
+    providers: providersController.button,
+    mcpConfigure: configPanel.mcpConfigureBtn,
+    sessionsGear: sessionsGearBtn,
+    follow: autoscrollBtn,
+  },
+  tip: setTip,
+  pinned: () => policy.pinned(),
+  session: {
+    activeId: () => clock.activeId(),
+    workingIds: () => clock.workingIds(),
+    isActive: () => runChrome.isActive(),
+    thinkingCapable: () => configPanel.thinkingCapable(),
+  },
+  syncFollowToWork: (busy) => follow.syncToWork(busy),
+});
+
+/** The pass every way of starting a run goes through (see run-chrome.ts' `setStreaming`). */
+const applyLocks = lockWiring.applyLocks;
+
+/** Is the session ON SCREEN streaming? The one reading the per-session locks use. */
+function sessionBusy(): boolean {
+  return lockWiring.sessionBusy();
+}
+
 // ── Mode + Parallel: the two behaviour pills, and what the run in flight enforces ──
 // The CHOICE on screen, the policy the run is actually using, what a click would do to it, what
 // Restricted Mode refuses to offer and the dropdown's own gestures all live in `policy.ts`. Here
@@ -845,7 +906,7 @@ const runChrome = createRunChrome({
   els: { sendBtn, abortBtn, attachBtn, inputEl },
   activeSession: () => clock.activeId(),
   releaseActive,
-  applyWorkingLock,
+  applyWorkingLock: applyLocks,
   applyWorkingRows,
   refreshMcpSwitches: (busy) => configPanel.refreshMcpSwitches(busy),
   ensureWorking: () => {
@@ -902,7 +963,7 @@ const show = createSessionShow({
   lists: { renderSessions, renderTabs },
   panels: { controls: modelControls, modelController, configPanel, policy, compactionCard },
   transcript: { render: renderMessages, turn, pendingTools, pending, follow },
-  chrome: { homeShell, runChrome, gestures, applyWorkingLock, syncRangeFills, focusPrompt },
+  chrome: { homeShell, runChrome, gestures, applyWorkingLock: applyLocks, syncRangeFills, focusPrompt },
 });
 
 // The config push, the skills/MCP answers, the tool scope and the provider editor's replies:
@@ -956,78 +1017,6 @@ createHostRouter({
   bypass: { steerReturned: (msg) => compositions.returnSteer(msg) },
   routes: hostRoutes.routes,
 });
-
-// ── What is inert while a run works ──
-// The rules live in ./locks (the lock table, the two axes, the padlock); this is the one reading of
-// "is this session running" they are fed with, and the pass every path to a run goes through.
-/** Is the session ON SCREEN streaming? The one reading the per-session locks use. */
-function sessionBusy(): boolean {
-  const activeId = clock.activeId();
-  return runChrome.isActive() || (!!activeId && clock.workingIds().has(activeId));
-}
-
-const locks = createLockTable({
-  controls: {
-    model: modelBtn,
-    mode: modeBtn,
-    modePadlock: modeBtnLock,
-    parallel: parallelBtn,
-    compact: compactBtn,
-    compactSettings: compactSettingsBtn,
-    envelope: [
-      ctxRange,
-      ctxValue,
-      outRange,
-      outValue,
-      sampRange,
-      // …and the number beside it: a typed value is the same decision as a dragged one.
-      sampValue,
-      sampAuto,
-      samplerTemp,
-      samplerTopp,
-      presenceRange,
-      presenceValue,
-      presenceAuto,
-      freqRange,
-      freqValue,
-      freqAuto,
-      guardrails.parRange,
-      guardrails.parValue,
-      ...guardrails.lgRadios,
-    ],
-    thinkingRadios: configPanel.thinkingRadios,
-    providers: providersController.button,
-    mcpConfigure: configPanel.mcpConfigureBtn,
-    sessionsGear: sessionsGearBtn,
-    follow: autoscrollBtn,
-  },
-  tip: setTip,
-  pinned: () => policy.pinned(),
-});
-
-/** Apply the table. Called from the ONE point every way of starting a run passes through (see
- *  setStreaming), plus the status handler that brings `workingIds` in. */
-function applyLocks(): void {
-  // `anyBusy` counts the OPTIMISTIC half of a send too: the panel marks its own session streaming
-  // the instant Send is clicked, while the host's `status` (the id landing in `workingIds`) arrives
-  // a frame later. Without it the machine-wide lock would be clickable for exactly that frame —
-  // the worst one, since a send is when a reload costs a run.
-  const snap: LockSnapshot = {
-    activeBusy: sessionBusy(),
-    anyBusy: clock.workingIds().size > 0 || runChrome.isActive(),
-    thinkingCapable: configPanel.thinkingCapable(),
-  };
-  locks.apply(snap);
-  // The Follow rides the same snapshot, and this is the only place that sees every EDGE of it: the
-  // host's `status`, the optimistic send, a run ending, a session opened. Anything else would be a
-  // copy of the condition, and a copy is how the same bug landed four times.
-  follow.syncToWork(snap.activeBusy);
-}
-
-/** Kept as the name the call sites already use: the lock pass, nothing else. */
-function applyWorkingLock(): void {
-  applyLocks();
-}
 
 // Every slider's accent fill, wired ONCE: the page's three events in bubble phase and the
 // host's `message` after it — see range-fills.ts.

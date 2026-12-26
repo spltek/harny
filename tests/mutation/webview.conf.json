@@ -22,7 +22,7 @@
     "src/chat/webview/bubble-actions.ts:1-98",
     "src/chat/webview/transcript-render.ts:1-315",
     "src/chat/webview/clipboard.ts:234-257",
-    "src/chat/webview/view.ts:577-594"
+    "src/chat/webview/view.ts:579-596"
   ],
   "coverageAnalysis": "perTest",
   "reporters": ["clear-text", "json"],
