@@ -12,6 +12,7 @@ import * as fs from "fs";
 import type { ConfigProvider, HarnyConfig, ProviderCatalog, ThinkingLevel } from "../core/config/types";
 import { requiresApiKey } from "../core/config/requires-api-key";
 import type { ModelInfo, ModelListProvider } from "../core/llm/model-list";
+import { HostModels } from "./host-models";
 import { modelsDevProviderCandidates } from "../core/llm/models-dev";
 import type { SessionManager } from "../core/sessions/session-manager";
 import type { DbVacuumStats, SessionSettingsPatch, SessionSummary } from "../core/sessions/types";
@@ -156,7 +157,8 @@ export class ChatViewProvider implements WebviewViewProvider {
    * counter, and sharing it would let an unrelated push invalidate a legitimate
    * tab switch. */
   private switchSeq = 0;
-  private hostCache = new Map<string, { at: number; models: ModelInfo[]; error?: string }>();
+  /** What each HOST's model list was, keyed by endpoint (see {@link HostModelsDeps}). */
+  private readonly hostModels: HostModels;
   /**
    * Has a page been handed to the webview yet? The FIRST one is drawn without the network
    * (`buildHtml({ firstPaint: true })`); everything after it is a full build.
@@ -168,20 +170,6 @@ export class ChatViewProvider implements WebviewViewProvider {
    * shared with whoever else needs the same numbers. */
   private readonly limits: ModelLimitStore;
   private readonly sessionConfigService: SessionConfigService;
-  // Short host-model cache: the dropdown re-fetches on open (view sends
-  // getConfig on mousedown/focus), so a host that comes up later (e.g. llama.cpp
-  // started after the panel) shows up on the next open. Kept short because the
-  // fetch itself is bounded by HOST_MODEL_TIMEOUT_MS anyway.
-  private static readonly HOST_CACHE_TTL = 5_000;
-  /**
-   * How long a FAILED model fetch is remembered.
-   *
-   * `buildConfig()` re-fetches every provider on every push, and a setting write pushes — so without
-   * this, one unreachable host made every toggle in the MCP card (and every mode/Parallel/slider
-   * change) wait for its connect timeout, again and again. Long enough to kill the stampede, short
-   * enough that starting a local host is noticed without a reload.
-   */
-  private static readonly HOST_FAILURE_TTL = 15_000;
   /** Counts what compaction DID, and says so on the line each event already logs.
    *  A log answers "what happened here"; only a ratio answers "is a span sitting at the
    *  ceiling again and again" — which is a question about the tuning. */
@@ -271,7 +259,8 @@ export class ChatViewProvider implements WebviewViewProvider {
     private config: ConfigProvider,
     private attachments: AttachmentService,
     private providers: ProviderCatalog,
-    private modelList: ModelListProvider,
+    // The host's model list is a service of its own (it caches what each ENDPOINT answered).
+    modelList: ModelListProvider,
     private sessions: SessionManager,
     private registry: SessionRegistry,
     private options: {
@@ -327,6 +316,15 @@ export class ChatViewProvider implements WebviewViewProvider {
     } = {},
   ) {
     const modelLimits = (this.limits = options.modelLimits ?? new ModelLimitStore());
+    this.hostModels = new HostModels({
+      endpoint: (name) => providers.getProvider(name),
+      fetch: ({ baseUrl, apiKey }) =>
+        modelList.fetchModelInfos
+          ? modelList.fetchModelInfos({ baseUrl, apiKey })
+          : modelList.fetchModels({ baseUrl, apiKey }).then((ids) => ids.map((id) => ({ id }))),
+      now: () => Date.now(),
+      log: (message) => infoLog(message),
+    });
     this.sessionConfigService =
       options.sessionConfig ?? new SessionConfigService({ config: this.config, registry, providers, modelLimits });
     this.compactionService =
@@ -364,7 +362,7 @@ export class ChatViewProvider implements WebviewViewProvider {
       activeRuntime: () => this.activeRuntime(),
       post: (message) => this.view?.webview.postMessage(message),
       pushConfig: () => this.pushConfig(),
-      fetchHostModels: (provider) => this.fetchHostModels(provider),
+      fetchHostModels: (provider) => this.hostModels.models(provider),
       ensureModelLimits: (rt, model, provider, alert, adoptedCtx, adoptedOut) =>
         this.ensureModelLimits(rt, model, provider, alert, adoptedCtx, adoptedOut),
       userLimitsFor: (provider, model) => this.limits.userFor(provider, model),
@@ -2725,7 +2723,7 @@ export class ChatViewProvider implements WebviewViewProvider {
     const fetched = new Map<string, ModelInfo[]>();
     const hostModelErrors: { provider: string; error: string }[] = [];
     if (opts.fetchHosts !== false && allNames.length > 0) {
-      const results = await Promise.allSettled(allNames.map((name) => this.fetchHostModels(name)));
+      const results = await Promise.allSettled(allNames.map((name) => this.hostModels.models(name)));
       allNames.forEach((name, i) => {
         const r = results[i];
         if (r.status === "fulfilled") fetched.set(name, r.value);
@@ -3077,46 +3075,6 @@ export class ChatViewProvider implements WebviewViewProvider {
       }
       if (resolved > 0) void this.pushConfig();
     })();
-  }
-
-  private async fetchHostModels(name: string): Promise<ModelInfo[]> {
-    const entry = this.providers.getProvider(name);
-    if (!entry?.baseUrl) throw new Error("no baseUrl configured");
-    const key = `${name}|${entry.baseUrl}|${entry.apiKey ?? ""}`;
-    const cached = this.hostCache.get(key);
-    if (cached) {
-      // A FAILURE is remembered too, and for longer than a success. Why: `buildConfig` fetches EVERY
-      // provider on every push, and every setting write pushes. An unreachable host (a tunnel down, a
-      // local llama.cpp not started, opencode.ai timing out) therefore cost its full timeout on EVERY
-      // toggle — the switch in the MCP card looked like it took seconds to answer, and it did: it was
-      // waiting for a dead host's connect timeout before the card could repaint. Successes keep the
-      // short TTL above (a host that comes up later must show up); failures get their own, long
-      // enough to stop the stampede and short enough that starting the server is noticed.
-      const ttl = cached.error ? ChatViewProvider.HOST_FAILURE_TTL : ChatViewProvider.HOST_CACHE_TTL;
-      if (Date.now() - cached.at < ttl) {
-        if (cached.error) throw new Error(cached.error);
-        return cached.models;
-      }
-    }
-    let models: ModelInfo[];
-    try {
-      models = this.modelList.fetchModelInfos
-        ? await this.modelList.fetchModelInfos({ baseUrl: entry.baseUrl, apiKey: entry.apiKey })
-        : (await this.modelList.fetchModels({ baseUrl: entry.baseUrl, apiKey: entry.apiKey })).map((id) => ({ id }));
-    } catch (e) {
-      // Cached before rethrowing: the caller still reports the host in `hostModelErrors` (the red row
-      // in the model picker is the truth), but the NEXT push will not pay for the same timeout again.
-      this.hostCache.set(key, { at: Date.now(), models: [], error: e instanceof Error ? e.message : String(e) });
-      throw e;
-    }
-    this.hostCache.set(key, { at: Date.now(), models });
-    // Diagnostics: how many models reported a context window (Output > Harny).
-    const withCtx = models.filter((m) => m.contextLength);
-    infoLog(
-      `[models] ${name}: ${models.length} model(s), ${withCtx.length} with a context window` +
-        (withCtx[0] ? ` (e.g. ${withCtx[0].id} = ${withCtx[0].contextLength})` : ""),
-    );
-    return models;
   }
 
   /**

@@ -1366,6 +1366,11 @@
       "measured": "2026-12-26",
       "mutants": 40,
       "survivors": []
+    },
+    "host-models": {
+      "measured": "2026-12-26",
+      "mutants": 34,
+      "survivors": []
     }
   }
 }
