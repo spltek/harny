@@ -82,6 +82,7 @@ import { createBubbles } from "./bubbles";
 // menu, in one module (see clipboard.ts).
 import { createClipboard } from "./clipboard";
 import { createFollow } from "./follow";
+import { installContextMenu } from "./context-menu";
 // The page's own furniture — the switch veil, the interactive-help switch and the id counter of the
 // messages waiting to be sent — in one module (see page-gestures.ts).
 import { createPageGestures } from "./page-gestures";
@@ -519,31 +520,6 @@ attachBtn.addEventListener("click", () => {
 // The hint's listeners: the modifier keydown/keyup, blur, and the stuck-modifier recovery
 // (capture keydown, mouse moves, focus, tab visibility) — all of them in ./steer.
 steer.install(window, document);
-// Ctrl+click IS a secondary click on macOS: over a control it would pop the native
-// cut/copy/paste menu and swallow the Ctrl+click. That ambiguity exists ONLY there — on
-// Windows/Linux Ctrl+click is nothing special, so the menu is never suppressed. And a text
-// selection is a copy request everywhere: hiding its menu left Copy to the shortcut alone.
-document.addEventListener("contextmenu", (e) => {
-  const target = e.target as HTMLElement | null;
-  if (!target) return;
-  if (target.closest("input, textarea, [contenteditable='true']")) return;
-  // Right-click on the TRANSCRIPT's prose: the menu is OURS. Whether the host webview injects a
-  // native one is not a contract (Windows, Linux and every VS Code build disagree), and Copy is
-  // the only entry prose needs. Chrome inside the transcript keeps its own behaviour below.
-  if (
-    target.closest("#messages") &&
-    !target.closest("button, select, label, summary, a, .tool-header, .thinking-header")
-  ) {
-    e.preventDefault();
-    clipboard.showMenu(e.clientX, e.clientY);
-    return;
-  }
-  if (clipboard.hasTextSelection()) return;
-  if (!isMacPlatform()) return;
-  // Chrome only: a card header, a button, a select. Prose (the transcript, a tool output)
-  // keeps the native menu, where Copy lives.
-  if (target.closest("button, select, label, summary, a, .tool-header, .thinking-header")) e.preventDefault();
-});
 
 /** Put text into the prompt at the caret, as if it had been typed there.
  *
@@ -588,6 +564,9 @@ const clipboard = createClipboard(
   { transcript: messagesEl, menu: document.getElementById("ctx-menu") as HTMLDivElement },
   { setTip },
 );
+// Ctrl+click IS a secondary click on macOS, and right-click on the transcript's prose is OURS:
+// the delegated rule (the two platforms' menus differ) lives in ./context-menu.
+installContextMenu(document, { clipboard, isMac: isMacPlatform });
 
 // The bubble pill (copy key + branch/cut key), lifted out whole: it asked `view.ts` for nothing but
 // the clipboard and the host post.
