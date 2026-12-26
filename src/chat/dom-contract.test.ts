@@ -66,6 +66,7 @@ const MODULES = [
   "page-wiring.ts",
   "boot.ts",
   "sessions-chrome.ts",
+  "thinking-block.ts",
 ];
 const HTML = src("./view-html.ts");
 /**

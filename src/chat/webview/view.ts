@@ -58,7 +58,8 @@ import { createLiveTurn } from "./live-turn";
 // Sub-agent (Delegate) bubbles: their chip, nested live log and report live in their own module.
 import { createSubAgentBubbles } from "./subagent-bubbles";
 import { createBubbleActions } from "./bubble-actions";
-import { createTranscriptRender, THINKING_LABEL } from "./transcript-render";
+import { createTranscriptRender } from "./transcript-render";
+import { createThinkingBlock } from "./thinking-block";
 // The ONE host listener, its null-body guard and its `sessionId` filter (see host-router.ts), and
 // the table of what the RUN ON SCREEN says — the stream, the calls in flight, the ways it ends
 // (see stream-messages.ts).
@@ -348,26 +349,14 @@ const viewMemory = createViewMemory({
   setFold: setBodyFold,
 });
 
-function addThinkingBlock(
-  text: string,
-  beforeEl?: HTMLElement | null,
-  opts?: { pulse?: boolean; label?: string },
-): HTMLDivElement {
-  const block = transcript.thinking(opts?.label ?? THINKING_LABEL, text, undefined, beforeEl);
-  // Live reasoning in progress: the block pulses (accent edges) until done.
-  // Historical blocks re-rendered from the transcript pass pulse:false —
-  // they are not animating and must stay quiet (otherwise they pulse forever).
-  if (opts?.pulse !== false) {
-    block.classList.add("streaming");
-    phaseLockPulse(block);
-    // A LIVE block, and the only kind Focus may open: the reasoning phase starting IS the agent
-    // working in it. History replays through `pulse: false` and must stay folded — a re-render is
-    // not the agent working anywhere, and a `refresh` (compaction, panel reload, tab switch)
-    // would otherwise re-open half the transcript.
-    focus.on(block);
-  }
-  return block;
-}
+// The thinking block the panel adds — live (pulsing, offered to Focus) or a quiet re-render from
+// history: that rule is ./thinking-block. `focus` is built below and read only when a block is
+// added, which is never during this file's own evaluation.
+const addThinkingBlock = createThinkingBlock({
+  thinking: (label, text, before) => transcript.thinking(label, text, undefined, before),
+  pulse: phaseLockPulse,
+  focus: (el) => focus.on(el),
+});
 
 // ── Focus: the mode lives in `focus.ts` ─────────────────────────
 // What the panel keeps is the fold itself (below) and the things the mode may read; the mode — what
