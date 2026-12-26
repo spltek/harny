@@ -1321,6 +1321,11 @@
       "measured": "2026-12-26",
       "mutants": 55,
       "survivors": []
+    },
+    "page-wiring": {
+      "measured": "2026-12-26",
+      "mutants": 46,
+      "survivors": []
     }
   }
 }

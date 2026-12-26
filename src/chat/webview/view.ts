@@ -92,6 +92,9 @@ import { createPendingTools } from "./pending-tools";
 // measure, a hidden tab coming back, Enter and Esc — in the order they must fire (see
 // prompt-events.ts).
 import { createPromptEvents } from "./prompt-events";
+// The page's own buttons — Stop, the stack toggle, "Collapse all", Focus, the Follow pill, the two
+// folding lists, the skills re-read on focus and the sessions head (see page-wiring.ts).
+import { createPageWiring } from "./page-wiring";
 // The tool bubble's Output and Diff sections: the diff fence, the language hint and the trailer,
 // in one module (see tool-output.ts).
 import { createToolOutput } from "./tool-output";
@@ -607,56 +610,34 @@ const transcript = createTranscriptRender({
 // projection (see pending-tools.ts). Built here, after every bubble builder it paints with.
 const pendingTools = createPendingTools({ transcript, subAgents, toolOutput, turn, focus });
 
-abortBtn.addEventListener("click", () => vscode.postMessage({ type: "abort" }));
-// Collapse/expand the control stack (model, window, sampling, metrics).
-ctlToggle.addEventListener("click", () => {
-  const collapsed = document.body.classList.toggle("controls-collapsed");
-  ctlToggle.setAttribute("aria-expanded", String(!collapsed));
-  const prev = vscode.getState() as object | undefined;
-  vscode.setState({ ...(prev ?? {}), controlsCollapsed: collapsed });
-  // Re-read the installed skills when the stack is shown (fresh after an install).
-  if (!collapsed) vscode.postMessage({ type: "getSkills" });
+// ── The page's own buttons ──
+// Stop, the stack toggle, "Collapse all", Focus, the Follow pill, the two folding lists, the skills
+// re-read on focus and the sessions head: one listener each, none of them a rule of its own (see
+// page-wiring.ts). Installed here, where their elements and the focus/follow facade already exist.
+const pageWiring = createPageWiring({
+  els: {
+    abortBtn,
+    ctlToggle,
+    collapseAllBtn,
+    focusModeBtn,
+    followPill: autoscrollBtn,
+    newSessionBtn,
+    sessionHead,
+    messages: messagesEl,
+    pendingArea,
+  },
+  host: {
+    state: () => vscode.getState() as object | undefined,
+    save: (state) => vscode.setState(state),
+    post: (message) => vscode.postMessage(message),
+  },
+  stack: { body: document.body },
+  transcript: { collapseAll: collapseAllSections, updateActions: updateTranscriptActions },
+  focus,
+  follow,
+  sessions: { list: sessionsEl, setExpanded: setSessionsExpanded },
 });
-// "Collapse all": closes every expanded section at once. The WHOLE strip
-// toggles the control stack, so this click must never bubble up to it.
-collapseAllBtn.addEventListener("click", (e) => {
-  e.stopPropagation();
-  // The bottom is re-asserted INSIDE, once for the whole batch, when the reader was following.
-  collapseAllSections();
-  updateTranscriptActions();
-});
-// "Focus": a MODE, not an action — it arms and stays armed, so the whole strip must not toggle
-// the control stack here either. The mode itself (what it opens, what it lets go of) is in
-// `focus.ts`; this only flips the flag and repaints the pill.
-focusModeBtn.addEventListener("click", (e) => {
-  e.stopPropagation();
-  focus.set(!focus.armed());
-});
-// The "Follow" pill IS the switch, in BOTH directions — the only thing a reader can use to take the
-// Follow back, and the only thing that gives it up. Turning it ON also takes the end, so "on" can
-// never mean "following from somewhere up the transcript"; turning it OFF moves nothing at all —
-// the reader stays exactly where they were, which is what "parked" means.
-autoscrollBtn.addEventListener("click", (e) => {
-  e.stopPropagation();
-  follow.setFollow(!follow.following());
-  follow.pinToBottom();
-});
-// Any click inside the transcript can change what is expanded: the section
-// headers toggle themselves and their event bubbles here AFTER their own
-// handler ran, so one delegated listener keeps the tab in sync instead of
-// patching all three toggle handlers.
-messagesEl.addEventListener("click", updateTranscriptActions);
-// Same deal for the pending list: a fold there changes what "Collapse all" would close.
-pendingArea.addEventListener("click", updateTranscriptActions);
-// The skills list can change at any time (npx skills add/remove): re-read it
-// whenever the panel regains focus, so a removal/install shows up without a
-// manual reload.
-window.addEventListener("focus", () => vscode.postMessage({ type: "getSkills" }));
-newSessionBtn.addEventListener("click", () => vscode.postMessage({ type: "newSession" }));
-
-sessionHead.addEventListener("click", () => {
-  setSessionsExpanded(sessionsEl.classList.contains("hidden")); // collapsed -> expand
-});
+pageWiring.install(window);
 
 // The PLAY button blinks while the LLM works (streaming OR compaction): the same
 // harny-pulse animation as the chat "Working..." bubble, added in the same tick

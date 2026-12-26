@@ -63,6 +63,7 @@ const MODULES = [
   "bubbles.ts",
   "live-turn.ts",
   "stream-messages.ts",
+  "page-wiring.ts",
 ];
 const HTML = src("./view-html.ts");
 /**
