@@ -27,7 +27,8 @@ import { FAMILIES, FONTS, PALETTES } from "../../src/chat/view-config";
  *   2. FONTS / FAMILIES — `--font-*` and `--fs-*`, emitted in a TEMPLATE LITERAL and therefore
  *      invisible to a grep for `--fs-xs:`: this is what makes the guard worth having;
  *   3. literal declarations in the stylesheet (`:root` and per-component locals like `--mark-h`);
- *   4. the runtime writers — `--fill` and `--pulse-delay` are set by view.ts on the elements.
+ *   4. the runtime writers — `--fill` (range-fills.ts) and `--pulse-delay` (run-chrome.ts) are set
+ *      on the elements at runtime.
  *
  * `--vscode-*` is the EDITOR's namespace, not ours: skipped by design.
  *
@@ -63,7 +64,7 @@ function declaredIn(source: string, into: Set<string>): Set<string> {
 
 const CONFIG = read("src/chat/view-config.ts");
 const PAGE = read("src/chat/view-html.ts");
-const VIEW_TS = read("src/chat/webview/view.ts");
+const RANGE_FILLS_TS = read("src/chat/webview/range-fills.ts");
 const RUN_CHROME_TS = read("src/chat/webview/run-chrome.ts");
 const SHEET = read("media/view.css");
 
@@ -83,9 +84,9 @@ function fromText(): Set<string> {
   const declared = new Set<string>(fromConfig());
   declaredIn(SHEET, declared);
   declaredIn(PAGE, declared);
-  // `el.style.setProperty("--fill", …)` in the view and `"--pulse-delay"` in the run chrome's beat:
-  // the panel's own runtime tokens.
-  for (const source of [VIEW_TS, RUN_CHROME_TS]) {
+  // `el.style.setProperty("--fill", …)` in range-fills.ts and `"--pulse-delay"` in the run chrome's
+  // beat: the panel's own runtime tokens.
+  for (const source of [RANGE_FILLS_TS, RUN_CHROME_TS]) {
     for (const match of source.matchAll(/setProperty\(\s*"(--[a-z0-9-]+)"/g)) declared.add(match[1]);
   }
   return declared;
@@ -114,12 +115,14 @@ describe("css tokens", () => {
   });
 
   // The two sources a grep CANNOT see are the ones that go stale unnoticed: the template
-  // literal in view-html.ts and the setProperty calls in view.ts. Named here so deleting
-  // either fails with a reason, not with a mysterious missing-token list.
+  // literal in view-html.ts and the setProperty calls in the runtime writers. Named here so
+  // deleting either fails with a reason, not with a mysterious missing-token list.
   it("still emits the scale and the runtime writers", () => {
     expect(PAGE).toContain("--fs-${name}");
     expect(PAGE).toContain("--${theme}-${role}");
-    expect(VIEW_TS).toContain('setProperty("--fill"');
+    // The fill moved to its own module (range-fills.ts): the writer is there, and the view only
+    // installs it — the token's source travels with the code that writes it.
+    expect(RANGE_FILLS_TS).toContain('setProperty("--fill"');
     expect(RUN_CHROME_TS).toContain('setProperty("--pulse-delay"');
     // The scale is emitted from FAMILIES, so its names ARE the config's keys: a family renamed
     // there is a token renamed in the page, with nothing to edit in the stylesheet.

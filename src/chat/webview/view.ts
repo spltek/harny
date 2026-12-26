@@ -39,6 +39,8 @@ import { createSteer, isMacPlatform } from "./steer";
 // optimistic bubble (see send.ts).
 import { createSend } from "./send";
 import { createLockTable, type LockSnapshot } from "./locks";
+// Every slider's accent fill: one reconciliation, no per-slider wiring (see range-fills.ts).
+import { installRangeFills, syncRangeFills } from "./range-fills";
 // The two shells the panel shows when there is nothing to stream, and the greeting above them:
 // the hero, its three sentences and the brand line (see home-shell.ts).
 import { createHomeShell } from "./home-shell";
@@ -1107,39 +1109,9 @@ function applyWorkingLock(): void {
   applyLocks();
 }
 
-/**
- * Keep every slider's accent fill in sync with its value — the ONE rule that applies to all of
- * them.
- *
- * `--fill` is DERIVED state: anything can write `.value` (a config push, a bound derived from
- * another knob, a modal opening on a draft) and most of those writes fire no event at all. So
- * there is no per-slider wiring to forget and no call site to remember — one reconciliation
- * repaints whatever drifted, and it only touches the DOM when the value really changed.
- */
-function syncRangeFills(): void {
-  for (const el of document.querySelectorAll<HTMLInputElement>('input[type="range"]')) {
-    const min = Number(el.min || "0");
-    const max = Number(el.max || "100");
-    const span = max - min;
-    const pct = span > 0 ? ((Number(el.value) - min) / span) * 100 : 0;
-    const next = `${Math.max(0, Math.min(100, pct))}%`;
-    if (el.style.getPropertyValue("--fill") !== next) el.style.setProperty("--fill", next);
-  }
-}
-
-// BUBBLE phase on purpose (no capture): this runs AFTER the panel's own handlers, so a handler
-// that re-bounds another slider (the compaction trigger driving the landing knob) has already
-// written the new value by the time we look. Painting ten sliders is a string compare each.
-for (const type of ["input", "change", "click"] as const) {
-  document.addEventListener(type, syncRangeFills);
-}
-
-// …and after EVERY host message. The panel's own `message` listener is registered earlier, so
-// by the time this one runs the message has been applied. That matters because a partial
-// `config` push — what changing the model sends — writes the context slider's `.value` straight
-// from its own handler, never through `applyView`: the knob moved and the orange fill stayed
-// at the previous value (67% fill under a knob at 100%). One registration covers every message.
-window.addEventListener("message", syncRangeFills);
+// Every slider's accent fill, wired ONCE: the page's three events in bubble phase and the
+// host's `message` after it — see range-fills.ts.
+installRangeFills();
 
 // ── Initial render ──
 // Control stack: COLLAPSED by default; a previously chosen state wins.
