@@ -234,7 +234,7 @@ undo is now gated on `msg.action === "send"`, and the redundant `turn.flush()`/`
       a "Pending attachments" block describing `attachments.ts` from three sections away) gone.
       No behaviour moved: 5059 tests, 235 files, green
 
-## Phase 5 — tranche C: `chat-view.ts` (3.429 → 1.980 lines)
+## Phase 5 — tranche C: `chat-view.ts` (3.429 → 1.911 lines)
 
 One commit per slice, module + tests + Stryker conf + `mutate:<name>` + baseline at 0; the pace is
 now BLOCKS (a whole 150-250 line block per commit, one Stryker run, the `chat-panel` anchor checked
@@ -309,11 +309,25 @@ with a `diff` against `git show HEAD:` and measured again only when the text cha
       is no turn left to refuse, so only the log is left. Six deps, every one of them a question;
       the panel keeps the answers (`autoCompactDeps`) and the refusal paint. 37 mutants = 100%,
       1.996 → 1.980 lines
-- [ ] remaining blocks, by size: `constructor` + field wiring (~295), `buildHtml` (~40),
-      `enginePort` closure bag (~86). These are provider-bound: the constructor is a WIRING BAG
-      (every collaborator of the panel, passed in one object) and `enginePort` is the panel's
-      closures over `rt` — extracting either would be the 30-field `Deps` the contract calls "not a
-      slice", so they stay with a documented derogation (see the target note at the top)
+- [x] getting into a session's folder: `session-open` — the click, the repair and the reload, in
+      the ONE order that makes them one gesture (`openSessionFolderFlow` → `changeSessionFolderFlow`
+      → `openSessionAtFlow`). The two decisions that used to be duplicated across the three entry
+      points now live in one place: a pointer that is missing or dangling is REPAIRED (the picker is
+      the way into a row the user cannot enter) and the picked path is what gets opened, no re-read;
+      a folder that is already this window's workspace is not "opened" again — that costs a reload
+      and, worse, brings another window forward — so the session is simply resumed, with no
+      pending-open marker left behind. The All-sessions form is put away FIRST, and only inside the
+      flow that actually opens (a cancelled picker never closes it). Eight deps, all of them
+      questions; every paint stays in the panel (`sessionOpenDeps`). 36 mutants = 100%,
+      1.980 → 1.911 lines
+- [ ] remaining blocks, by size: `constructor` + field wiring (~295), `enginePort` closure bag (~86),
+      `refresh` (~68), `postSwitchView` (~49), `compactForOverflow` + sub-agent history (~37),
+      `promptSwitchToBuild` (~37), `createNew` (~31), `usableBudgetFor` (~33), `buildHtml` (~62),
+      `closeTab` (~29), `openSessionId` (~34). The first two are provider-bound: the constructor is a
+      WIRING BAG (every collaborator of the panel, passed in one object) and `enginePort` is the
+      panel's closures over `rt` — extracting either would be the 30-field `Deps` the contract calls
+      "not a slice", so they stay with a documented derogation (see the target note at the top).
+      The others are behaviour and get sliced one state owner at a time
 - [x] branch / cut: `session-branch` — the three gestures that take the transcript apart
       (`branchSessionFlow`, `branchAtFlow`, `truncateAtFlow`) with the boundaries still in
       `transcript-edit` and the ORDER here: the silent guards (working, stale index) before the

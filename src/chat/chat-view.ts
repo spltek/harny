@@ -41,6 +41,7 @@ import { CompactionRuns } from "./compaction-run";
 import { compactAfterRun, compactBeforeRun, type AutoCompactDeps } from "./auto-compact";
 import { askUniqueName, renameMessage, type NamingDeps } from "./session-naming";
 import { folderSessions, managerPayload, sessionRows, type SessionRow } from "./session-list";
+import { changeSessionFolderFlow, openSessionFolderFlow, type SessionOpenDeps } from "./session-open";
 import { deleteSessionFlow, type RemovalOutcome, type SessionRemovalDeps } from "./session-removal";
 import { branchAtFlow, branchSessionFlow, truncateAtFlow, type BranchDeps, type BranchOutcome } from "./session-branch";
 import { preparePrompt, rejectMissingModel, type SendPromptDeps } from "./send-prompt";
@@ -453,8 +454,8 @@ export class ChatViewProvider implements WebviewViewProvider {
       currentFolder: () => this.currentFolder(),
       hasView: () => !!this.view,
       openWorkspace: () => this.openWorkspace(),
-      openSessionFolder: (id) => this.openSessionFolder(id),
-      changeSessionFolder: (id) => this.changeSessionFolder(id),
+      openSessionFolder: (id) => openSessionFolderFlow(this.sessionOpenDeps(), id),
+      changeSessionFolder: (id) => changeSessionFolderFlow(this.sessionOpenDeps(), id),
       post: (message) => this.view?.webview.postMessage(message),
     });
     this.panelLifecycleMessages = new PanelLifecycleMessageHandler({
@@ -658,93 +659,23 @@ export class ChatViewProvider implements WebviewViewProvider {
     });
   }
 
-  /**
-   * Open the folder a session points to as the VS Code workspace, so harny's
-   * working directory becomes that folder. Falls back to re-pointing the
-   * session (warns when the folder is missing) when there is nothing to open.
-   */
-  private async openSessionFolder(id: string): Promise<void> {
-    const session = this.sessions.list().find((s) => s.id === id);
-    if (!session?.folder || session.folderMissing) {
-      // Nothing points anywhere: repair the pointer first. `changeSessionFolder` FINISHES the
-      // gesture by opening the session it just re-pointed (see below), so the two entry points
-      // never disagree about what the click was for.
-      await this.changeSessionFolder(id);
-      return;
-    }
-    await this.openSessionAt(id, session.folder);
-  }
-
-  /**
-   * Open `id` where it lives: HERE when `folder` is already this window's workspace, otherwise
-   * after the reload that moving the window to that folder costs.
-   *
-   * One implementation for every caller ("Open session", the home list, and the pointer repair
-   * that ends with an open) so the pending-open marker and the `isCurrent` shortcut cannot
-   * drift apart.
-   */
-  private async openSessionAt(id: string, folder: string): Promise<void> {
-    // The click that got us here was made INSIDE the All-sessions form, and this is that form's last
-    // job: put it away, so the session it opened is what the user is looking at instead of a list on
-    // top of it. Said HERE and not at the click, because only this point knows the open really
-    // happened — a cancelled picker (`Open elsewhere…`, or a broken folder) never reaches it, and
-    // closing the form under someone who just backed out of a folder dialog would take away the only
-    // place to try again. The page ignores the message when the form is not up, so the home list
-    // (same open, no form) is untouched.
-    this.view?.webview.postMessage({ type: "sessionsManagerClose" });
-    // The folder is ALREADY this window's workspace: there is nothing to open. Asking anyway costs a
-    // reload — and, when the same folder is open in ANOTHER window, made that window come forward
-    // instead (see WorkspaceActions.isCurrent). The click means "open that session": do that, here,
-    // now. No marker is left behind either, because no reload has to be survived.
-    if (await this.workspace.isCurrent(folder)) {
-      await this.resumeSession(id);
-      return;
-    }
-    // Remember WHY before the window reloads: the host that would carry the click is the
-    // one that goes away (see PendingOpens). The session then opens by itself.
-    await this.options.pending?.remember(folder, { kind: "session", sessionId: id });
-    // Same window (see WorkspaceActions): the extension reloads and re-derives its
-    // root from the newly opened folder, so the panel the user is looking at is the
-    // one that changes.
-    await this.workspace.open(folder);
-  }
-
-  /**
-   * Re-point a session to another folder… and OPEN it there.
-   *
-   * The pointer is never the goal: a session whose folder is missing or unset is one the user
-   * cannot get into, so choosing a folder is how they finish getting into it. Asking only for
-   * the folder left them staring at a row they had to click a second time — with the same
-   * gesture (`openSessionAt`) behind both, "Change folder & open…" is simply what the click
-   * always meant. Cancelling the picker still changes nothing.
-   */
-  private async changeSessionFolder(id: string): Promise<void> {
-    const session = this.sessions.list().find((s) => s.id === id);
-    // A folder that is known but gone cannot be the default: warn the user
-    // first, then still open the picker so they can re-point the session.
-    if (session?.folder && session.folderMissing) {
-      await this.inPanelAlert({
-        kind: "info",
-        title: "Folder no longer available",
-        message: `The folder this session points to (${session.folder}) no longer exists. Pick a new one. The session opens there.`,
-      });
-    }
-    // Default the picker to the session's folder when it is still available, so
-    // re-pointing a session usually takes one click.
-    const defaultFolder = session?.folder && !session.folderMissing ? session.folder : undefined;
-    const folder = await this.workspace.pick({
-      title: "Choose the folder for this session",
-      openLabel: "Select folder",
-      ...(defaultFolder ? { defaultFolder } : {}),
-    });
-    if (!folder) return;
-    this.sessions.saveSettings(id, { folder });
-    // Refresh both the form and the main list.
-    this.pushSessionsManager();
-    void this.postSwitchView();
-    // …then do what the click was for. `folder` is the picked path, so this needs no re-read of
-    // the list (the store write is already done and the cache may still be in flight).
-    await this.openSessionAt(id, folder);
+  /** What getting into a session's folder asks the panel (see `session-open`). */
+  private sessionOpenDeps(): SessionOpenDeps {
+    return {
+      find: (id) => this.sessions.list().find((s) => s.id === id),
+      workspace: this.workspace,
+      resume: async (id) => this.resumeSession(id),
+      remember: async (folder, sessionId) => {
+        await this.options.pending?.remember(folder, { kind: "session", sessionId });
+      },
+      closeManager: () => this.view?.webview.postMessage({ type: "sessionsManagerClose" }),
+      alert: (opts) => this.inPanelAlert(opts),
+      saveFolder: (id, folder) => this.sessions.saveSettings(id, { folder }),
+      repaint: () => {
+        this.pushSessionsManager();
+        void this.postSwitchView();
+      },
+    };
   }
 
   /** True when exactly one workspace folder is open (the rule lives in `workspace-facts`). */
@@ -992,7 +923,7 @@ export class ChatViewProvider implements WebviewViewProvider {
    */
   async warnLostFolder(): Promise<void> {
     if (!this.activeId) return;
-    await this.changeSessionFolder(this.activeId);
+    await changeSessionFolderFlow(this.sessionOpenDeps(), this.activeId);
   }
 
   /** Is the panel on screen? A notice belongs where the user is LOOKING: the panel says it
