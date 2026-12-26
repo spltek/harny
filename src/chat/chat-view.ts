@@ -39,6 +39,7 @@ import {
 } from "./session-cleanup";
 import { CompactionRuns } from "./compaction-run";
 import { compactAfterRun, compactBeforeRun, type AutoCompactDeps } from "./auto-compact";
+import { PanelRefresh } from "./panel-refresh";
 import { askUniqueName, renameMessage, type NamingDeps } from "./session-naming";
 import { folderSessions, managerPayload, sessionRows, type SessionRow } from "./session-list";
 import { changeSessionFolderFlow, openSessionFolderFlow, type SessionOpenDeps } from "./session-open";
@@ -118,11 +119,8 @@ export class ChatViewProvider implements WebviewViewProvider {
   private switchSeq = 0;
   /** What each HOST's model list was, keyed by endpoint (see {@link HostModelsDeps}). */
   private readonly hostModels: HostModels;
-  /**
-   * Has a page been handed to the webview yet? The FIRST one is drawn without the network
-   * (`buildHtml({ firstPaint: true })`); everything after it is a full build.
-   */
-  private painted = false;
+  /** Installing the page: which HTML ends up in the webview, and when (see `panel-refresh`). */
+  private readonly page: PanelRefresh;
   /** models.dev context windows resolved for hosts that do NOT report one
    * (e.g. opencode-go), keyed by `provider|model`. Filled in the background so
    * the model LIST shows the same window that selecting the model adopts, and
@@ -151,9 +149,6 @@ export class ChatViewProvider implements WebviewViewProvider {
   private readonly compactionRuns: CompactionRuns;
   /** FIFO queue for in-panel modals (name dialog, alerts, confirms…). */
   private modals: PanelModalQueue;
-  /** Bumped by every `refresh()`: a build that finishes after a NEWER one started must not
-   * install its (older) HTML over the newer page. */
-  private refreshSeq = 0;
   /** Database compaction (VACUUM): settings, suggestion, the "a bocce ferme" run. */
   private readonly dbVacuum: DbVacuum;
   /** The `compactionPreview` channel: the numbers the settings modal paints (no model call). */
@@ -212,9 +207,6 @@ export class ChatViewProvider implements WebviewViewProvider {
       this.configPush.soon();
     }
   }
-  /** A refresh was requested while a modal was open: run it once the queue
-   * drains, instead of rebuilding the page (which would wipe the modal). */
-  private refreshDeferred = false;
 
   constructor(
     private config: ConfigProvider,
@@ -412,13 +404,24 @@ export class ChatViewProvider implements WebviewViewProvider {
       // open (nothing to redraw) is the user reading, and is none of the guard's business —
       // and a request that has not been delivered yet is not on screen at all (it is waiting
       // for the page, not the page for it: `hasShown`, not `hasPending`).
-      stalled: () => this.refreshDeferred && this.modals.hasShown(),
+      stalled: () => this.page.isDeferred && this.modals.hasShown(),
       recover: () => {
         this.modals.cancelAll();
-        this.refreshDeferred = false;
-        void this.refresh();
+        this.page.resume();
       },
       log: (m) => infoLog(m),
+    });
+    this.page = new PanelRefresh({
+      hasView: () => !!this.view,
+      modals: this.modals,
+      guard: this.modalGuard,
+      buildHtml: (opts) => this.buildHtml(opts),
+      install: (html) => {
+        const view = this.view;
+        if (view) view.webview.html = html;
+      },
+      drained: () => this.drainReadyActions(),
+      log: (message, error) => debugLog(message, error),
     });
     this.pendingQueue = new PendingInputQueue({
       buildContext: (files) => this.attachments.buildContext(files),
@@ -859,13 +862,8 @@ export class ChatViewProvider implements WebviewViewProvider {
   private onPanelModalResponse(id: number, value: unknown): void {
     this.modals.respond(id, value);
     // A refresh was deferred while this modal was on screen: apply it now that nothing is
-    // (never rebuild the page over a live modal). `hasShown`, not `hasPending`: the next
-    // request in the queue has not been delivered yet, and the rebuild is what brings the
-    // page that will show it.
-    if (this.refreshDeferred && !this.modals.hasShown()) {
-      this.refreshDeferred = false;
-      this.refresh();
-    }
+    // (never rebuild the page over a live modal).
+    this.page.resume();
   }
 
   /**
@@ -1200,62 +1198,9 @@ export class ChatViewProvider implements WebviewViewProvider {
     this.view?.webview.postMessage({ type: "openFind" });
   }
 
-  /**
-   * Rebuild the whole view (host-side refresh after any change).
-   *
-   * @returns a promise for "the page HTML has been sent": a message posted before that
-   * lands nowhere, and the actions a reload deferred (see `runWhenReady`) need the page.
-   */
+  /** Rebuild the whole view and install the page (see `panel-refresh`). */
   refresh(): Promise<void> {
-    if (!this.view) return Promise.resolve();
-    // A modal is ON SCREEN: DEFER the rebuild. Replacing the page HTML wipes the
-    // modal DOM, so it would flash and vanish (e.g. the "Model limits unknown"
-    // alert right after a model switch — which writes config.json and triggers
-    // this refresh via the config watcher). It runs when the queue drains.
-    if (this.modals.hasShown()) {
-      this.refreshDeferred = true;
-      // Put the deferral on a clock: if the dialog is never answered, the panel must not
-      // stay stale for ever (see ModalStallGuard).
-      this.modalGuard.arm();
-      return Promise.resolve();
-    }
-    this.refreshDeferred = false; // this run satisfies any deferred request
-    const seq = ++this.refreshSeq;
-    // The FIRST page is drawn WITHOUT the network (see `buildHtml`): after a reload the panel
-    // used to be a blank area until every provider had answered, because the host-model fetches
-    // are part of the config build and the HTML waits for it. Every later refresh is a full one.
-    const firstPaint = !this.painted;
-    return this.buildHtml({ firstPaint })
-      .then((html) => {
-        if (!this.view) return;
-        // A LATER refresh started while this one was building (buildHtml is async: config,
-        // skills, MCP status — hundreds of ms). Its HTML is the newer truth, so this one must
-        // not install an older page over it; the panel would show state from before the change
-        // that triggered it, and the user's next click would act on it.
-        if (seq !== this.refreshSeq) return;
-        // A modal can OPEN while `buildHtml()` runs — it is async (config, skills, MCP status,
-        // hundreds of ms), and a timer or a click can land in the middle. Assigning the HTML
-        // now would wipe the modal's DOM for good: its answer would never arrive, the queue
-        // would stay non-empty, and EVERY later refresh would defer behind it — the panel
-        // freezes with a dialog nobody can answer. Defer, exactly like the check above.
-        if (this.modals.hasShown()) {
-          this.refreshDeferred = true;
-          this.modalGuard.arm();
-          return;
-        }
-        this.modalGuard.disarm();
-        this.painted = true;
-        // The document is loading: until it says hello (`case "ready"`) a `postMessage` sent to
-        // it lands nowhere. A modal that WAS on screen went away with the page we are replacing,
-        // so it is marked as not shown — and re-posted (same id, same question) by the new
-        // page's `ready`, instead of waiting for an answer to a dialog that no longer exists.
-        this.modals.pageReplaced();
-        this.view.webview.html = html;
-        // The page has been HANDED to VS Code. Whatever was waiting for it can run — but see the
-        // LAST paragraph of `runWhenReady`: this moment is not yet "the page exists".
-        this.drainReadyActions();
-      })
-      .catch((e) => debugLog("panel refresh failed", e));
+    return this.page.refresh();
   }
 
   /**

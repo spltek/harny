@@ -1486,6 +1486,11 @@
       "measured": "2026-12-26",
       "mutants": 36,
       "survivors": []
+    },
+    "panel-refresh": {
+      "measured": "2026-12-26",
+      "mutants": 40,
+      "survivors": []
     }
   }
 }

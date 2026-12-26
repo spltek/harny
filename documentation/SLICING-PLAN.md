@@ -234,7 +234,7 @@ undo is now gated on `msg.action === "send"`, and the redundant `turn.flush()`/`
       a "Pending attachments" block describing `attachments.ts` from three sections away) gone.
       No behaviour moved: 5059 tests, 235 files, green
 
-## Phase 5 — tranche C: `chat-view.ts` (3.429 → 1.911 lines)
+## Phase 5 — tranche C: `chat-view.ts` (3.429 → 1.856 lines)
 
 One commit per slice, module + tests + Stryker conf + `mutate:<name>` + baseline at 0; the pace is
 now BLOCKS (a whole 150-250 line block per commit, one Stryker run, the `chat-panel` anchor checked
@@ -320,8 +320,16 @@ with a `diff` against `git show HEAD:` and measured again only when the text cha
       flow that actually opens (a cancelled picker never closes it). Eight deps, all of them
       questions; every paint stays in the panel (`sessionOpenDeps`). 36 mutants = 100%,
       1.980 → 1.911 lines
+- [x] repainting the panel: `panel-refresh` — one repaint at a time, and the last one wins. The
+      token of staleness is not a counter but an IDENTITY (`newest = {}`), because a repaint that
+      returns late must not be mistaken for the current one; a repaint asked while an earlier one is
+      still running DEFERS instead of stacking, and the deferral is what the modal stall guard
+      reads (`isDeferred`), so the "still working" banner follows the real work, not the queue.
+      Resuming after a modal response clears the deferral even when the view went away while the
+      modal was up. Two states (running, deferred) and one question (`hasShown`), all in
+      `PanelRefresh`; the panel keeps only `this.page`. 40 mutants = 100%, 1.911 → 1.856 lines
 - [ ] remaining blocks, by size: `constructor` + field wiring (~295), `enginePort` closure bag (~86),
-      `refresh` (~68), `postSwitchView` (~49), `compactForOverflow` + sub-agent history (~37),
+      `postSwitchView` (~49), `compactForOverflow` + sub-agent history (~37),
       `promptSwitchToBuild` (~37), `createNew` (~31), `usableBudgetFor` (~33), `buildHtml` (~62),
       `closeTab` (~29), `openSessionId` (~34). The first two are provider-bound: the constructor is a
       WIRING BAG (every collaborator of the panel, passed in one object) and `enginePort` is the
