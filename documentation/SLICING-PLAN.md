@@ -209,6 +209,23 @@ undo is now gated on `msg.action === "send"`, and the redundant `turn.flush()`/`
 (equivalent mutants, `reset()` does both) went with it. Baseline 11 → 7; ONE hole stays:
 `follow.syncLedger()` after the bubble is removed (the ledger is not observable in jsdom).
 
+- [x] `config-routes.ts` — what the HOST says about the session's CONFIGURATION: the `config`
+      push (the `configSeq` guard the clock owns, the model, the thinking level, trust BEFORE the
+      mode and the trust-gate re-render for a push without one, the parallel pill, the run policy
+      the live run is reported against, the caps/sampler/metrics envelope, the two penalties — a
+      `0` is a value, not a missing one — and the compaction policy projected from the same
+      payload), the skills list and the five MCP answers (`configPanel.handle`), the tool scope on
+      its own, and the provider editor's four replies. Declared facade — it owns NOTHING: 6 deps
+      (`clock`, `panels { modelController, configPanel, compactionCard }`, `policy`, `controls`,
+      `run { isActive }`, `providers`), API `createConfigRoutes(deps) → { handlers }`, spread into
+      the router's table (`...configRoutes.handlers`) beside `...streamMessages.handlers`.
+      `view.ts` 1504 → 1442 lines, and it drops three imports (`compactionPolicyFromConfig`,
+      `isChatMode`, `ConfigState`) plus the six `modelControls` render destructures nobody else in
+      the file read. Stryker 102/102 (100%), config in the same commit
+- [x] re-derive the `view.ts` ranges after the config-routes cut: `webview.conf.json` `1194-1207` →
+      `1201-1214` (the busy/switch block); `936-959` (`endTurn`) and `637-658` (visibility) did not
+      move, and no range covered the extracted route entries — the seven `view.ts` anchors in
+      `ratchet-anchors.test.ts` all still match
 - [ ] close the root: `view.ts` ≤ 800 lines, ≤ 5 `let`s left, no `state: { get, set }`
 
 ## Phase 5 — tranche C: `chat-view.ts` (3.429 lines)

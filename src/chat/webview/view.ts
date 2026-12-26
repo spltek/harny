@@ -1,6 +1,5 @@
 import { vscode } from "./bootstrap";
-import type { ChatMsg, ConfigState, InitState, SessionInfo } from "./state";
-import { compactionPolicyFromConfig } from "./compaction-state";
+import type { ChatMsg, InitState, SessionInfo } from "./state";
 import { createModelController } from "./model-controller";
 import { createAlertModal, createNameModal, type AlertRequest } from "./modals";
 import { createDbVacuum, type DbVacuumResult } from "./db-vacuum";
@@ -32,7 +31,7 @@ import { createCompactionPolicy, type CompactionPreview } from "./compaction-pol
 import { createGuardrails } from "./guardrails";
 import { createAttachments } from "./attachments";
 import { createCompositions, draftKey } from "./composition";
-import { createPolicy, isChatMode } from "./policy";
+import { createPolicy } from "./policy";
 import { createSlashMenu } from "./slash-menu";
 import { createSteer, isMacPlatform } from "./steer";
 import { createLockTable, type LockSnapshot } from "./locks";
@@ -56,6 +55,9 @@ import { createTranscriptRender, THINKING_LABEL } from "./transcript-render";
 // (see stream-messages.ts).
 import { createHostRouter } from "./host-router";
 import { createStreamMessages } from "./stream-messages";
+// What the host says about the session's CONFIGURATION — the `config` push, the skills/MCP answers,
+// the tool scope and the provider editor's replies (see config-routes.ts).
+import { createConfigRoutes } from "./config-routes";
 // What SHOWING a session does — the clock's list, the config paint, the rebuilt transcript and the
 // live turn still in flight, in the one order every path must use (see session-show.ts).
 import { createSessionShow } from "./session-show";
@@ -157,8 +159,6 @@ const modelControls = createModelControls({
   setTip,
   clearTip,
 });
-const { renderContextWindow, renderOutputTokens, renderSamplerControl, renderMetrics } = modelControls;
-const { renderPresence, renderFrequency } = modelControls;
 const {
   ctxRange,
   ctxValue,
@@ -1049,6 +1049,17 @@ const show = createSessionShow({
   chrome: { homeShell, runChrome, gestures, applyWorkingLock, syncRangeFills, focusPrompt },
 });
 
+// The config push, the skills/MCP answers, the tool scope and the provider editor's replies:
+// six collaborators that already own the state, and the table that routes to them.
+const configRoutes = createConfigRoutes({
+  clock,
+  panels: { modelController, configPanel, compactionCard },
+  policy,
+  controls: modelControls,
+  run: { isActive: () => runChrome.isActive() },
+  providers: providersController,
+});
+
 createHostRouter({
   activeId: () => clock.activeId(),
   // A hand-back is SESSION-SCOPED without being about the visible tab: the words go to the box of
@@ -1056,11 +1067,7 @@ createHostRouter({
   bypass: { steerReturned: (msg) => compositions.returnSteer(msg) },
   routes: {
     ...streamMessages.handlers,
-    toolScope: (msg) => {
-      // The HOST is the truth (it persisted the value). The scope normally rides on every `config`
-      // push (see applyToolScope); this route exists for a host that sends it on its own.
-      configPanel.applyToolScope(msg.scope);
-    },
+    ...configRoutes.handlers,
     openFind: () => {
       // The host's keybinding (⌘F/Ctrl+F while this view has the focus) lands here: VS Code keeps
       // the chord for itself otherwise, opening its own find and taking the focus away from us.
@@ -1209,75 +1216,6 @@ createHostRouter({
     // Another session's whole state, and the live fragments of the run it may still be running —
     // see session-show.ts.
     switchView: (msg) => show.switchView(msg),
-    // The skills list and the four MCP answers: the panel that draws them reads them (see
-    // config-panel.ts) — the router only knows they belong together.
-    skills: (msg) => configPanel.handle(msg),
-    mcpServers: (msg) => configPanel.handle(msg),
-    mcpSaved: (msg) => configPanel.handle(msg),
-    mcpToolSelectionSaved: (msg) => configPanel.handle(msg),
-    mcpTested: (msg) => configPanel.handle(msg),
-    config: (msg) => {
-      // Ignore a STALE config push: an older async response can resolve after a
-      // newer one and would otherwise revert the mode/controls it carries.
-      if (typeof msg.configSeq === "number") {
-        if (!clock.acceptConfig(msg.configSeq)) return;
-      }
-      modelController.render(msg.config || {});
-      configPanel.renderThinkingSelect(msg.config || {});
-      // Trust BEFORE the mode: applyMode decides what the menu may offer.
-      if (msg.config && typeof msg.config.workspaceTrusted === "boolean") {
-        policy.setTrusted(msg.config.workspaceTrusted);
-      }
-      if (msg.config && isChatMode(msg.config.mode)) {
-        policy.applyMode(msg.config.mode);
-      } else {
-        // A push without a mode (a partial config, another window's) still has to re-render the
-        // TRUST GATE: otherwise "Build" would stay clickable until the next full push, and the
-        // one message that says the folder is untrusted would be the one that changes nothing.
-        policy.applyMode(policy.mode());
-      }
-      if (msg.config && typeof msg.config.parallel === "boolean") {
-        policy.applyParallel(msg.config.parallel);
-      }
-      // The pill keeps telling the truth while the run works: the host says which policies the RUN
-      // is using, and the config push is its answer to a click (accepted → the choice it carries;
-      // refused → the `denied` below). Without this the panel would paint a mode over a run that
-      // is still enforcing the old one.
-      policy.applyRunPolicy({
-        streaming: runChrome.isActive(),
-        runMode: msg.config?.runMode,
-        runParallel: msg.config?.runParallel,
-      });
-      renderContextWindow(msg.config || {});
-      renderOutputTokens(msg.config || {});
-      renderSamplerControl(msg.config || {});
-      configPanel.renderControl((msg.config || {}) as ConfigState);
-      renderPresence(msg.config && msg.config.presencePenalty);
-      renderFrequency(msg.config && msg.config.frequencyPenalty);
-      compactionCard.applyPolicy(compactionPolicyFromConfig(msg.config));
-      renderMetrics(msg.config || {});
-    },
-    providersEditor: (msg) => {
-      providersController.open(msg.data || {});
-    },
-    providersTested: (msg) => {
-      providersController.tested(msg);
-    },
-    providersSaved: (msg) => {
-      providersController.saved(!!msg.ok);
-    },
-    providersExported: (msg) => {
-      providersController.showIo(
-        msg.ok ? "Exported to " + (msg.path || "file") : "Export failed" + (msg.error ? ": " + msg.error : ""),
-        !!msg.ok,
-      );
-    },
-    providersImported: (msg) => {
-      providersController.showIo(
-        msg.ok ? "Imported from " + (msg.path || "file") : "Import failed" + (msg.error ? ": " + msg.error : ""),
-        !!msg.ok,
-      );
-    },
   },
 });
 
