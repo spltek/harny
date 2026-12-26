@@ -132,6 +132,21 @@ Order (one commit each):
       `649-670` (visibility), `1116-1139` (`endTurn`), `1517-1554` (the `host` message), `1674-1688`
       (the active switch); `attach-gesture.conf.json` holds `view.ts:1470-1483` (the refused action)
 
+- [x] `config-panel.ts` — the config card as one owner: the module's three `let`s
+      (`sessionToolScope`, `lastMcpConfig`, `thinkingCapable`), the MCP card/list/popover/editor
+      nodes, `renderControl`/`renderSkills`/`renderThinkingSelect`/`applyToolScope` and the measured
+      column count of the control stack. 6 deps (`post`, `runActive`, `sessionBusy`, `guardrails`,
+      `slash`, `prompt { input, focus }`), the listeners it installs (the popover's click/Esc, the
+      thinking radios' `change`) built inside the factory. `view.ts` 2249 → 2039 lines. The guards
+      whose mutants could never be seen went: `ctl-cards`/`lgFields`/`lgToggle` null checks stayed
+      (the missing-noise case is one test), the `!row` half of the measurement early exit is dead by
+      construction (the `+8` gap), `if (lastMcpConfig)` before the redraw is the empty card either
+      way, and the popover's `hidden` check before `hide()` guarded a no-op. Stryker 204/204 (100%,
+      4 runtime errors on the null-node guard), config in the same commit
+- [x] re-derive the `view.ts` ranges again after the `config-panel.ts` cut: `webview.conf.json`
+      `639-660` (visibility), `934-957` (`endTurn`), `1312-1349` (the `host` message),
+      `1469-1483` (the active switch); `attach-gesture.conf.json` `1265-1278` (the refused action)
+
 Every slice that touches `view.ts` MOVES the line ranges of the configs that anchor into it
 (`webview`, `attach-gesture`): re-derive them from the pre-slice commit (first/last non-blank line
 of the covered text, ±8 lines of slack — `git show HEAD~1:src/chat/webview/view.ts`) instead of

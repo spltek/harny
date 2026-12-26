@@ -28,9 +28,7 @@ import { createSessionClock } from "./session-clock";
 // lock a working session holds over its own × (see tabs.ts).
 import { createTabs } from "./tabs";
 import { createFind } from "./find";
-import { createMcpCard } from "./mcp-card";
-import { createMcpToolsPopover } from "./mcp-tools-popover";
-import { createMcpEditor } from "./mcp-editor";
+import { createConfigPanel } from "./config-panel";
 import { createCompactionPolicy, type CompactionPreview } from "./compaction-policy";
 import { createGuardrails } from "./guardrails";
 import { createAttachments } from "./attachments";
@@ -76,13 +74,6 @@ import { rafThrottle } from "./raf-throttle";
 // from: no prose lives in this file any more (see src/i18n/).
 import { clearTip, installTips, setHelpEnabled, setTip } from "./tips";
 import { label } from "../../i18n";
-// The SAME boundary the core uses to decide what the model receives: importing it
-// (it is pure and dependency-free) is what keeps the transcript's marker and the
-// request from ever disagreeing about where the window starts.
-import { EMPTY_TOOL_SCOPE, normalizeToolScope, type ToolScope } from "../../core/tools/tool-scope";
-// The ONE ladder of thinking levels the core validates: importing it (pure, dependency-free) is
-// what keeps a radio this panel offers from being a level the host would silently drop.
-import { isThinkingLevel } from "../../core/config/types";
 import type { SessionLiveProjection } from "../session-live-state";
 // The two shapes the HOST owns and this panel only reads: the per-turn metrics it persists
 // with every message, and the attachment metadata it stores beside the text. Imported, never
@@ -154,7 +145,6 @@ const insertHintLabel = insertHintWord.querySelector(".mode-pill-label") as HTML
 const abortBtn = document.getElementById("abort-btn") as HTMLButtonElement;
 const attachBtn = document.getElementById("attach-btn") as HTMLButtonElement;
 const modelBtn = document.getElementById("model-btn") as HTMLButtonElement;
-const thinkingRadios = Array.from(document.querySelectorAll<HTMLInputElement>('input[name="thinking-level"]'));
 // The request-envelope widgets (context/output sliders, the three sampling steppers, the footer
 // metrics): they live in model-controls.ts, which owns their CAPS and their messages.
 const modelControls = createModelControls({
@@ -891,151 +881,6 @@ const guardrails = createGuardrails({
   activeId: () => clock.activeId(),
   locked: () => runChrome.isActive(),
 });
-const skillsCard = document.getElementById("skills-card") as HTMLDivElement;
-const skillsList = document.getElementById("skills-list") as HTMLDivElement;
-const mcpCard = document.getElementById("mcp-card") as HTMLDivElement;
-const mcpList = document.getElementById("mcp-list") as HTMLDivElement;
-const mcpToolsPopover = document.getElementById("mcp-tools-popover") as HTMLDivElement;
-const mcpConfigure = document.getElementById("mcp-configure") as HTMLButtonElement;
-const mcpModal = document.getElementById("mcp-modal") as HTMLDivElement;
-const mcpSelect = document.getElementById("mcp-select") as HTMLSelectElement;
-const mcpName = document.getElementById("mcp-name") as HTMLInputElement;
-const mcpUrl = document.getElementById("mcp-url") as HTMLInputElement;
-const mcpCommand = document.getElementById("mcp-command") as HTMLInputElement;
-const mcpArgs = document.getElementById("mcp-args") as HTMLTextAreaElement;
-const mcpEnv = document.getElementById("mcp-env") as HTMLTextAreaElement;
-const mcpHeaders = document.getElementById("mcp-headers") as HTMLTextAreaElement;
-const mcpEnabled = document.getElementById("mcp-enabled") as HTMLInputElement;
-const mcpTest = document.getElementById("mcp-test") as HTMLButtonElement;
-const mcpTestResult = document.getElementById("mcp-test-result") as HTMLSpanElement;
-const mcpAdd = document.getElementById("mcp-add") as HTMLButtonElement;
-const mcpDelete = document.getElementById("mcp-delete") as HTMLButtonElement;
-const mcpSave = document.getElementById("mcp-save") as HTMLButtonElement;
-const mcpCancel = document.getElementById("mcp-cancel") as HTMLButtonElement;
-
-/** What the ACTIVE session may use, as the host last reported it. The card reads it (the switches
- *  are this session's), and `applyToolScope` is the only writer. */
-let sessionToolScope: ToolScope = EMPTY_TOOL_SCOPE;
-
-// ── Responsive column count for the control stack ──
-const ctlCardsEl = document.getElementById("ctl-cards") as HTMLDivElement;
-// The Loop Guard sensitivity row is `nowrap`, so it IS the minimum card width:
-// instead of guessing a breakpoint in rem (which drifts with the font), MEASURE
-// the row and pick 1 / 2 / 4 columns so the text never overflows its card.
-// CSS media queries stay as the fallback for the very first paint.
-function layoutControlColumns(): void {
-  if (!ctlCardsEl || !guardrails.lgFields || !guardrails.lgToggle) return;
-  const avail = ctlCardsEl.clientWidth;
-  // MEASURE the INTRINSIC row: the radios' content width (scrollWidth keeps
-  // reporting the real content width even when the toggle is clipped by
-  // overflow:hidden) PLUS the chevron and the head gap. Measuring the head row
-  // itself would report its USED — already shrunk — width, which collapses
-  // everything to a single column.
-  const row = guardrails.lgToggle.scrollWidth + (guardrails.lgCollapse ? guardrails.lgCollapse.offsetWidth : 0) + 8;
-  if (!avail || !row) return; // not laid out yet: keep the CSS fallback
-  const GAP = 8;
-  const CARD_PAD = 24; // 2x10px card padding + slack
-  const need = row + CARD_PAD;
-  let cols = 1;
-  if (need * 4 + GAP * 3 <= avail) cols = 4;
-  else if (need * 2 + GAP <= avail) cols = 2;
-  ctlCardsEl.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
-  // The parameter fields follow: 2 columns only when the card is half-width.
-  guardrails.lgFields.style.gridTemplateColumns = cols === 2 ? "repeat(2, minmax(0, 1fr))" : "minmax(0, 1fr)";
-}
-// Coalesced to one layout pass per frame: `layoutControlColumns` reads
-// clientWidth/scrollWidth on the control cards (forced layout) on every resize
-// event of the gesture.
-const layoutControlColumnsSoon = rafThrottle(layoutControlColumns);
-if (typeof ResizeObserver !== "undefined") new ResizeObserver(layoutControlColumnsSoon).observe(ctlCardsEl);
-window.addEventListener("resize", layoutControlColumnsSoon);
-
-function renderControl(config: ConfigState): void {
-  // The card owns its own widgets, its state and its messages: hand it the push.
-  guardrails.render(config);
-  renderSkills(config.skills ?? []);
-  // BEFORE the MCP list: the switches and the tool checkboxes are read from the scope, so it must
-  // already be the one this config describes (adopting it also redraws, which is why the render
-  // below is what the user actually sees).
-  sessionToolScope = normalizeToolScope(config.toolScope) ?? EMPTY_TOOL_SCOPE;
-  renderMcpCard(config.mcp);
-}
-
-/** One chip per installed skill; clicking fills the prompt with `/skill <name> `
- * so the host can activate it deterministically (bypassing the model's choice). */
-function renderSkills(skills: { name: string; description: string }[]): void {
-  slash.setSkills(skills);
-  skillsCard.classList.toggle("hidden", skills.length === 0);
-  skillsList.innerHTML = "";
-  for (const s of skills) {
-    const item = document.createElement("span");
-    item.className = "skill-item";
-    item.textContent = "🧩 " + s.name;
-    item.title = s.description || s.name;
-    item.addEventListener("click", () => {
-      inputEl.value = `/skill ${s.name} `;
-      inputEl.style.height = "auto";
-      inputEl.dispatchEvent(new Event("input"));
-      focusPrompt();
-    });
-    skillsList.appendChild(item);
-  }
-}
-
-/** What `renderMcp` last drew. A config push arrives often (metrics, tokens, every
- * session switch) and rebuilding the list each time made the rows flicker and re-create
- * themselves while the user was clicking in the card. Same data → same DOM. */
-/** The last MCP payload, so a SCOPE change can redraw the same list without a config push. */
-let lastMcpConfig: ConfigState["mcp"] | undefined;
-
-/** Adopt the scope the host reports (from a `config` push or a scope-only message). */
-function applyToolScope(raw: unknown): void {
-  sessionToolScope = normalizeToolScope(raw) ?? EMPTY_TOOL_SCOPE;
-  // The switches and the tool checkboxes are derived from it: redraw them from the last payload,
-  // without waiting for another config push.
-  if (lastMcpConfig) renderMcpCard(lastMcpConfig);
-}
-
-/** The MCP card lives in `./mcp-card` now: rows, the session switch, the `(N/M tools)` button and
- *  the status line. This module keeps what the card cannot own — the tools popover (a draft), the
- *  editor modal, and the messages. */
-const mcpCardUi = createMcpCard({
-  card: mcpCard,
-  list: mcpList,
-  post: (message) => vscode.postMessage(message as never),
-  openTools: (anchor, server, tools) => mcpTools.show(anchor, server, tools),
-});
-
-/** The card's ONE entry point: it remembers the payload, so a SCOPE-only change can redraw the same
- *  list without waiting for another config push (see applyToolScope). */
-function renderMcpCard(mcp: ConfigState["mcp"] | undefined): void {
-  lastMcpConfig = mcp;
-  mcpCardUi.render(mcp, sessionToolScope, runChrome.isActive());
-}
-
-/**
- * The tools popover lives in `./mcp-tools-popover` now: the draft, the filter, the counts, the two
- * switches per tool (the session's exposure and the session's Analyze declaration) and the Save as
- * INTENT.
- *
- * `busy` is passed as a GETTER: the popover outlives the moment it was built — a run can start
- * underneath it, and a captured boolean would go stale exactly when it matters.
- */
-const mcpTools = createMcpToolsPopover({
-  popover: mcpToolsPopover,
-  post: (message) => vscode.postMessage(message as never),
-  busy: () => runChrome.isActive(),
-});
-
-document.addEventListener("click", (e) => {
-  if (mcpToolsPopover.classList.contains("hidden")) return;
-  if (e.target instanceof Node && mcpToolsPopover.contains(e.target)) return;
-  mcpTools.hide();
-});
-window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") mcpTools.hide();
-});
-
 // ── Slash menu: skill autocomplete (only when the prompt STARTS with "/") ──
 // The menu owns the filtered rows, the highlighted one and the skill list the host last sent; the
 // panel owns the two things it writes the query into and over (see slash-menu.ts).
@@ -1044,44 +889,17 @@ const slash = createSlashMenu({
   input: inputEl,
   resize: resizeInput,
 });
-
-/**
- * The MCP editor lives in `./mcp-editor` now: the local draft of the server map, the form, the Test
- * line, and the save as the WHOLE map (with the keys the form does not edit preserved).
- *
- * `busy` is a GETTER: the modal can be open when a run starts, and saving reconnects every server.
- */
-const mcpEditor = createMcpEditor({
-  modal: mcpModal,
-  backdrop: mcpModal.querySelector(".mcp-backdrop"),
-  select: mcpSelect,
-  name: mcpName,
-  url: mcpUrl,
-  command: mcpCommand,
-  args: mcpArgs,
-  env: mcpEnv,
-  headers: mcpHeaders,
-  enabled: mcpEnabled,
-  add: mcpAdd,
-  del: mcpDelete,
-  save: mcpSave,
-  cancel: mcpCancel,
-  test: mcpTest,
-  testResult: mcpTestResult,
+/** The config panel: what a `config` push paints below the transcript — the guardrails card,
+ *  the skill chips, this session's tool scope, the MCP card / popover / editor and the thinking
+ *  radios, with the scope in the ONE place the switches read it (see config-panel.ts). */
+const configPanel = createConfigPanel({
   post: (message) => vscode.postMessage(message as never),
-  busy: () => sessionBusy(),
+  runActive: () => runChrome.isActive(),
+  sessionBusy: () => sessionBusy(),
+  guardrails,
+  slash,
+  prompt: { input: inputEl, focus: focusPrompt },
 });
-
-// The gear that opens the editor. `open()` repeats the mid-run guard: the button is already
-// disabled by the lock table, and this is the same rule one level down.
-mcpConfigure.addEventListener("click", () => mcpEditor.open());
-
-// ── View lock (per active session) ──
-// While the active session's LLM works (streaming OR compaction) everything
-// below the transcript is disabled except Stop; the sessions list / tabs stay
-// usable so you can open or switch to another session and work in parallel.
-// The run's own chrome — the flag, the beat and `setStreaming` — lives in run-chrome.ts.
-let thinkingCapable = false; // provider declares thinking control (bool/effort)
 
 /** Return keyboard focus to the prompt after the agent finishes working. */
 function focusPrompt(): void {
@@ -1171,7 +989,7 @@ const runChrome = createRunChrome({
   releaseActive,
   applyWorkingLock,
   applyWorkingRows,
-  refreshMcpSwitches: (busy) => mcpCardUi.refreshSwitches(busy),
+  refreshMcpSwitches: (busy) => configPanel.refreshMcpSwitches(busy),
   ensureWorking: () => {
     turn.ensureWorking();
   },
@@ -1186,29 +1004,6 @@ const modelController = createModelController({
   post: (message) => vscode.postMessage(message),
   focusPrompt,
 });
-
-// ── Thinking level (reasoning effort, generalized across providers) ──
-function renderThinkingSelect(c: ConfigState): void {
-  const mode = c.thinkingMode;
-  const enabled = mode === "bool" || mode === "effort" || mode === "type" || mode === "reasoning";
-  thinkingCapable = enabled;
-  const level = c.thinkingLevel && isThinkingLevel(c.thinkingLevel) ? c.thinkingLevel : "off";
-  for (const r of thinkingRadios) {
-    r.disabled = runChrome.isActive() || !enabled;
-    r.checked = r.value === level;
-    // The card sits on the LABEL (the radio itself has no box to hover) and says WHY it is dead
-    // when the provider declares no thinking control.
-    if (r.parentElement) setTip(r.parentElement, enabled ? "thinking.level" : "thinking.unsupported");
-  }
-}
-for (const r of thinkingRadios) {
-  r.addEventListener("change", () => {
-    if (!r.checked || r.disabled) return;
-    const level = r.value;
-    if (!isThinkingLevel(level)) return;
-    vscode.postMessage({ type: "setThinkingLevel", level });
-  });
-}
 
 compactBtn.addEventListener("click", () => vscode.postMessage({ type: "compact" }));
 
@@ -1246,7 +1041,7 @@ window.addEventListener("message", (e) => {
     case "toolScope": {
       // The HOST is the truth (it persisted the value). The scope normally rides on every `config`
       // push (see applyToolScope); this route exists for a host that sends it on its own.
-      applyToolScope((msg as { scope?: unknown }).scope);
+      configPanel.applyToolScope((msg as { scope?: unknown }).scope);
       break;
     }
     case "openFind": {
@@ -1544,7 +1339,7 @@ window.addEventListener("message", (e) => {
       );
       // A refresh (e.g. after a ✂ cut) rebuilds the transcript: return the caret
       // to the prompt so the user can keep typing from the clean point.
-      if (Array.isArray(msg.skills)) renderSkills(msg.skills);
+      if (Array.isArray(msg.skills)) configPanel.renderSkills(msg.skills);
       // Open sections back, scroll NOT (the anchor below is authoritative there).
       viewMemory.restore(clock.activeId());
       // The content is settled: the END for whoever was at it, the ANCHOR for whoever had parked.
@@ -1731,27 +1526,14 @@ window.addEventListener("message", (e) => {
       focusPrompt();
       break;
     }
+    // The skills list and the four MCP answers: the panel that draws them reads them (see
+    // config-panel.ts) — the router only knows they belong together.
     case "skills":
-      renderSkills((msg.skills as { name: string; description: string }[]) || []);
-      break;
     case "mcpServers":
-      mcpEditor.render((msg.data || {}) as ConfigState["mcp"], msg.open === true);
-      break;
     case "mcpSaved":
-      // A refused save says WHY (a running session is using the server being removed), and the
-      // editor stays exactly as the user left it.
-      if (msg.ok) mcpEditor.close();
-      else if (typeof msg.reason === "string" && msg.reason) mcpEditor.error(msg.reason);
-      break;
     case "mcpToolSelectionSaved":
-      // The tools panel's Save: success closes it, failure keeps the draft and says why.
-      mcpTools.saved(msg.ok === true);
-      break;
     case "mcpTested":
-      mcpTestResult.className = "mcp-io " + (msg.ok ? "ok" : "err");
-      mcpTestResult.textContent = msg.ok
-        ? `✅ Connected — ${msg.toolCount} tool(s)${Array.isArray(msg.tools) && msg.tools.length > 0 ? ": " + (msg.tools as string[]).slice(0, 6).join(", ") : ""}`
-        : `❌ ${msg.error ?? "failed"}`;
+      configPanel.handle(msg);
       break;
     case "config":
       // Ignore a STALE config push: an older async response can resolve after a
@@ -1760,7 +1542,7 @@ window.addEventListener("message", (e) => {
         if (!clock.acceptConfig(msg.configSeq)) break;
       }
       modelController.render(msg.config || {});
-      renderThinkingSelect(msg.config || {});
+      configPanel.renderThinkingSelect(msg.config || {});
       // Trust BEFORE the mode: applyMode decides what the menu may offer.
       if (msg.config && typeof msg.config.workspaceTrusted === "boolean") {
         policy.setTrusted(msg.config.workspaceTrusted);
@@ -1788,7 +1570,7 @@ window.addEventListener("message", (e) => {
       renderContextWindow(msg.config || {});
       renderOutputTokens(msg.config || {});
       renderSamplerControl(msg.config || {});
-      renderControl((msg.config || {}) as ConfigState);
+      configPanel.renderControl((msg.config || {}) as ConfigState);
       renderPresence(msg.config && msg.config.presencePenalty);
       renderFrequency(msg.config && msg.config.frequencyPenalty);
       compactionCard.applyPolicy(compactionPolicyFromConfig(msg.config));
@@ -1856,9 +1638,9 @@ const locks = createLockTable({
       guardrails.parValue,
       ...guardrails.lgRadios,
     ],
-    thinkingRadios,
+    thinkingRadios: configPanel.thinkingRadios,
     providers: providersController.button,
-    mcpConfigure,
+    mcpConfigure: configPanel.mcpConfigureBtn,
     sessionsGear: sessionsGearBtn,
     follow: autoscrollBtn,
   },
@@ -1876,7 +1658,7 @@ function applyLocks(): void {
   const snap: LockSnapshot = {
     activeBusy: sessionBusy(),
     anyBusy: clock.workingIds().size > 0 || runChrome.isActive(),
-    thinkingCapable,
+    thinkingCapable: configPanel.thinkingCapable(),
   };
   locks.apply(snap);
   // The Follow rides the same snapshot, and this is the only place that sees every EDGE of it: the
@@ -1971,7 +1753,7 @@ function renderViewState(state: {
   renderSessions(clock.sessions());
   renderTabs(clock.sessions());
   modelController.render(state.config || {});
-  renderThinkingSelect(state.config || {});
+  configPanel.renderThinkingSelect(state.config || {});
   // Trust BEFORE the mode: applyMode decides what the menu may offer.
   if (state.config && typeof state.config.workspaceTrusted === "boolean") {
     policy.setTrusted(state.config.workspaceTrusted);
@@ -1984,7 +1766,7 @@ function renderViewState(state: {
   renderContextWindow(state.config || {});
   renderOutputTokens(state.config || {});
   renderSamplerControl(state.config || {});
-  renderControl(state.config || {});
+  configPanel.renderControl(state.config || {});
   renderPresence(state.config && state.config.presencePenalty);
   renderFrequency(state.config && state.config.frequencyPenalty);
   compactionCard.applyPolicy(compactionPolicyFromConfig(state.config));
@@ -2187,7 +1969,7 @@ function anyOverlayVisible(): boolean {
     dbVacuum.isOpen() ||
     compactionCard.isOpen() ||
     providersController.isOpen() ||
-    !mcpModal.classList.contains("hidden") ||
+    configPanel.mcpOverlay.visible() ||
     modelController.isOpen() ||
     sessionsManager.isOpen() ||
     policy.menuOpen() ||
@@ -2202,7 +1984,7 @@ const ESC_OVERLAYS: { visible: () => boolean; close: () => void }[] = [
   { visible: () => dbVacuum.isOpen(), close: () => dbVacuum.close() },
   { visible: () => compactionCard.isOpen(), close: () => compactionCard.close() },
   { visible: () => providersController.isOpen(), close: () => providersController.close() },
-  { visible: () => !mcpModal.classList.contains("hidden"), close: () => mcpEditor.close() },
+  configPanel.mcpOverlay,
   {
     visible: () => modelController.isOpen(),
     close: () => {

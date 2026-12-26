@@ -38,6 +38,7 @@ const WEBVIEW_MODULES = [
   "./webview/view.ts",
   "./webview/bubble-actions.ts",
   "./webview/transcript-render.ts",
+  "./webview/config-panel.ts",
   "./webview/pending-section.ts",
   "./webview/mcp-card.ts",
   "./webview/mcp-tools-popover.ts",

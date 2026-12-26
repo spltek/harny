@@ -1269,6 +1269,11 @@
           "count": 1
         }
       ]
+    },
+    "config-panel": {
+      "measured": "2026-12-25",
+      "mutants": 208,
+      "survivors": []
     }
   }
 }

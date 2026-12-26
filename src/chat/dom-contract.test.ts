@@ -27,6 +27,7 @@ const MODULES = [
   "view.ts",
   "bubble-actions.ts",
   "transcript-render.ts",
+  "config-panel.ts",
   "pending-section.ts",
   "find.ts",
   "mcp-card.ts",
