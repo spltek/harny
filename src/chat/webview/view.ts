@@ -26,6 +26,7 @@ import { createSessionClock } from "./session-clock";
 // lock a working session holds over its own × (see tabs.ts).
 import { createTabs } from "./tabs";
 import { createFind } from "./find";
+import { createKeyboard } from "./keyboard";
 import { createConfigPanel } from "./config-panel";
 import { createCompactionPolicy } from "./compaction-policy";
 import { createGuardrails } from "./guardrails";
@@ -672,7 +673,7 @@ inputEl.addEventListener("keydown", (e) => {
     // An open modal/overlay owns Esc (the LIFO dispatcher closes the top-most
     // one); it must NOT also stop the run. When no overlay is open, Esc in the
     // prompt is the Stop shortcut.
-    if (anyOverlayVisible()) return;
+    if (keyboard.isOverlayVisible()) return;
     if (!abortBtn.disabled) vscode.postMessage({ type: "abort" });
   }
 });
@@ -728,79 +729,6 @@ const transcript = createTranscriptRender({
 // projection (see pending-tools.ts). Built here, after every bubble builder it paints with.
 const pendingTools = createPendingTools({ transcript, subAgents, toolOutput, turn, focus });
 
-// ⌘F / Ctrl+F opens find; Esc closes it. The modifier is the host OS's, like every other one.
-window.addEventListener(
-  "keydown",
-  (e) => {
-    const primary = isMacPlatform() ? e.metaKey : e.ctrlKey;
-    if (primary && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f") {
-      e.preventDefault();
-      // Also stop the event: our listener is in the CAPTURE phase on window, so this keeps the
-      // chord away from any listener the host injects into the page. (When the host's keybinding
-      // wins, the key never gets here and the `openFind` message does the job instead.)
-      e.stopPropagation();
-      e.stopImmediatePropagation?.();
-      // Standard behaviour, owned by the engine: ⌘F brings you TO the field (selecting what is
-      // there) and never toggles the bar away — Esc is the way out.
-      find.focusOrOpen();
-      return;
-    }
-    // ⌘C / Ctrl+C: the OS's own copy, OWNED. The native path copies the FOCUSED frame's selection,
-    // which is the prompt's textarea as often as it is the transcript — and an empty textarea
-    // copies nothing, so the clipboard silently kept the previous content (see
-    // `lastSelectionRange`). Copying from here also means the selection is read at THIS keystroke,
-    // every keystroke, so the same passage can be copied again and another one can be copied next.
-    if (primary && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "c") {
-      const el = e.target instanceof Element ? e.target : null;
-      // A control carrying its OWN selection (a prompt the user select-all'd) is the control's
-      // copy: leave it to the browser, which is the only one that can see that selection.
-      if (!clipboard.ownsSelection(el?.closest("input, textarea, [contenteditable='true']") ?? null)) {
-        const { text, range } = clipboard.copyable(!anyOverlayVisible());
-        if (text) {
-          e.preventDefault();
-          // Same reason as ⌘F: the chord is ours, not the host's.
-          e.stopPropagation();
-          e.stopImmediatePropagation?.();
-          void clipboard.copyText(text, range);
-          return;
-        }
-      }
-    }
-    if (e.key === "Escape") {
-      if (find.isOpen()) {
-        // Esc closes find BEFORE it reaches Stop: searching is the more local context.
-        e.preventDefault();
-        e.stopPropagation();
-        find.close();
-        return;
-      }
-      if (clipboard.isMenuOpen()) {
-        e.preventDefault();
-        e.stopPropagation();
-        clipboard.hideMenu();
-      }
-    }
-  },
-  true,
-);
-
-// GLOBAL Esc = Stop. The textarea is no longer disabled while working, but Esc
-// in a modal/overlay must still take precedence. Modals/overlays take
-// precedence: if one is open, Esc closes it (its own handler) and must NOT
-// abort the run.
-window.addEventListener("keydown", (e) => {
-  // Ignore stale handlers (a re-imported module in tests leaves its listener on
-  // the shared window) and any detached button: only the live view acts.
-  // The slash menu owns Esc while it is open (it closes the menu).
-  if (e.key !== "Escape" || !abortBtn.isConnected || abortBtn.disabled || slash.visible()) return;
-  // Do NOT hijack an Escape that is closing a native control (an open <select>,
-  // a focused input/button): that is the user dismissing something, not Stop.
-  const target = e.target as HTMLElement | null;
-  if (target?.closest?.("input, textarea, select, button, [contenteditable='true']")) return;
-  if (anyOverlayVisible()) return;
-  e.preventDefault();
-  vscode.postMessage({ type: "abort" });
-});
 abortBtn.addEventListener("click", () => vscode.postMessage({ type: "abort" }));
 // Collapse/expand the control stack (model, window, sampling, metrics).
 ctlToggle.addEventListener("click", () => {
@@ -960,6 +888,37 @@ function endTurn(): void {
 function releaseActive(): void {
   clock.release();
 }
+
+// ── The global key matrix: ⌘F, ⌘C, and the two Esc rules ──
+// Built HERE, after the pieces it drives and BEFORE the policy: its listeners must be registered
+// ahead of the policy dropdown's own Esc handler, or closing the menu would leave the Stop guard
+// reading "nothing is up" and abort the run on the same keystroke.
+const keyboard = createKeyboard({
+  overlays: [
+    { visible: () => bubbles.isLightboxOpen(), close: () => bubbles.closeImageLightbox() },
+    { visible: () => alertDialog.isOpen(), close: () => alertDialog.close(false) },
+    { visible: () => nameDialog.isOpen(), close: () => nameDialog.cancel() },
+    { visible: () => dbVacuum.isOpen(), close: () => dbVacuum.close() },
+    { visible: () => compactionCard.isOpen(), close: () => compactionCard.close() },
+    { visible: () => providersController.isOpen(), close: () => providersController.close() },
+    configPanel.mcpOverlay,
+    {
+      visible: () => modelController.isOpen(),
+      close: () => {
+        modelController.close();
+        focusPrompt();
+      },
+    },
+    { visible: () => sessionsManager.isOpen(), close: () => sessionsManager.close() },
+    // The policy dropdown closes itself on Esc; it still has to count as "something is up".
+    { visible: () => policy.menuOpen() },
+  ],
+  find,
+  clipboard,
+  slash,
+  abort: { button: abortBtn, post: () => vscode.postMessage({ type: "abort" }) },
+  onKeydown: (handler, capture) => window.addEventListener("keydown", handler, capture),
+});
 
 // ── Mode + Parallel: the two behaviour pills, and what the run in flight enforces ──
 // The CHOICE on screen, the policy the run is actually using, what a click would do to it, what
@@ -1273,57 +1232,6 @@ pending.render(init.pending || []);
 if (clock.activeId()) vscode.postMessage({ type: "getConfig" });
 // Opening the panel on a session lands the caret in the prompt.
 if (clock.activeId()) focusPrompt();
-
-// ── Esc closes the TOP-MOST overlay only (LIFO) ──
-// ONE dispatcher instead of a listener per modal: with nested modals open (e.g.
-// All sessions → Compact) Esc must close the LAST one opened, not whichever
-// listener happens to fire first (which also left the inner modal open).
-
-/** True when ANY modal/overlay is open: Esc must close the top-most one and must
- * NOT be interpreted as "stop the run". Single source of truth shared by the
- * prompt/global Esc handlers and the LIFO dispatcher. */
-function anyOverlayVisible(): boolean {
-  return (
-    nameDialog.isOpen() ||
-    alertDialog.isOpen() ||
-    dbVacuum.isOpen() ||
-    compactionCard.isOpen() ||
-    providersController.isOpen() ||
-    configPanel.mcpOverlay.visible() ||
-    modelController.isOpen() ||
-    sessionsManager.isOpen() ||
-    policy.menuOpen() ||
-    bubbles.isLightboxOpen()
-  );
-}
-
-const ESC_OVERLAYS: { visible: () => boolean; close: () => void }[] = [
-  { visible: () => bubbles.isLightboxOpen(), close: () => bubbles.closeImageLightbox() },
-  { visible: () => alertDialog.isOpen(), close: () => alertDialog.close(false) },
-  { visible: () => nameDialog.isOpen(), close: () => nameDialog.cancel() },
-  { visible: () => dbVacuum.isOpen(), close: () => dbVacuum.close() },
-  { visible: () => compactionCard.isOpen(), close: () => compactionCard.close() },
-  { visible: () => providersController.isOpen(), close: () => providersController.close() },
-  configPanel.mcpOverlay,
-  {
-    visible: () => modelController.isOpen(),
-    close: () => {
-      modelController.close();
-      focusPrompt();
-    },
-  },
-  { visible: () => sessionsManager.isOpen(), close: () => sessionsManager.close() },
-];
-window.addEventListener("keydown", (e) => {
-  if (e.key !== "Escape") return;
-  for (const o of ESC_OVERLAYS) {
-    if (o.visible()) {
-      e.preventDefault();
-      o.close();
-      return;
-    }
-  }
-});
 
 // ── Hover explanations ──
 // One delegated listener serves every control on the page; the text comes from the catalog under

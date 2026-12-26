@@ -1287,6 +1287,11 @@
       "measured": "2026-12-26",
       "mutants": 108,
       "survivors": []
+    },
+    "keyboard": {
+      "measured": "2026-12-26",
+      "mutants": 104,
+      "survivors": []
     }
   }
 }
