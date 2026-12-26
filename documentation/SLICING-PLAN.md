@@ -146,6 +146,27 @@ Order (one commit each):
 - [x] re-derive the `view.ts` ranges again after the `config-panel.ts` cut: `webview.conf.json`
       `639-660` (visibility), `934-957` (`endTurn`), `1312-1349` (the `host` message),
       `1469-1483` (the active switch); `attach-gesture.conf.json` `1265-1278` (the refused action)
+- [x] `pending-tools.ts` — the calls still IN FLIGHT as one owner: the `Map` id → bubble, the phase
+      it names (`running()`), and the `replay(lt)` of a host projection. 5 deps (`transcript { toolCall }`,
+      `subAgents { add, setStatus, onEvent, flush }`, `toolOutput { renderToolOutput }`,
+      `turn { flush, setPhase, clearThinking, clearAnswer }`, `focus { on, onLive }`), API
+      `open`/`started`/`event`/`result`/`clear`/`values`/`replay`. `subagent-bubbles.ts` gives up
+      `pendingToolCalls`: its `onEvent` now takes the RESOLVED bubble, and `toolEls` becomes a
+      `WeakMap` keyed by that bubble (`linesOf(el)`), so the nested-log state belongs to the
+      bubble it paints; `view.ts` 2031 → 1921 lines. The eight holes the first run left were
+      covered, not recorded: the `12000`-char cap is asserted against BOTH renderers (an ordinary
+      output through `renderToolOutput`, a sub-agent report through its rendered text), an ordinary
+      tool result asserts the sub-agent surface stayed untouched (no status, no flush), a done call
+      whose `output` never arrived paints `""`, a replayed bubble without its Output section is
+      skipped, and a projection with no `toolCalls` key replays nothing. Stryker 119/119 (100%),
+      config in the same commit
+- [x] re-derive the `view.ts` ranges after the `pending-tools.ts` cut: `webview.conf.json`
+      `635-656` (visibility), `934-957` (`endTurn`), `1264-1301` (the `host` message), `1421-1435`
+      (the active switch); `attach-gesture.conf.json` `1217-1230` (the refused action). Derive them
+      from the COMMITTED numbers (`git show HEAD:tests/mutation/<conf>`) — matching a block against
+      `view.ts` and then re-running the same slide on the already-shifted working copy is how a
+      range walks off its own text: the visibility window landed 3 lines short and dropped
+      `follow.recoverPosition(wasAtEnd, follow.syncLedger);`, which the anchor guard caught
 
 Every slice that touches `view.ts` MOVES the line ranges of the configs that anchor into it
 (`webview`, `attach-gesture`): re-derive them from the pre-slice commit (first/last non-blank line

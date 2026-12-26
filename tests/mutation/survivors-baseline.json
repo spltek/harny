@@ -1274,6 +1274,11 @@
       "measured": "2026-12-25",
       "mutants": 208,
       "survivors": []
+    },
+    "pending-tools": {
+      "measured": "2026-12-26",
+      "mutants": 119,
+      "survivors": []
     }
   }
 }

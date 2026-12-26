@@ -66,6 +66,9 @@ import { createFollow } from "./follow";
 // The page's own furniture — the switch veil, the interactive-help switch and the id counter of the
 // messages waiting to be sent — in one module (see page-gestures.ts).
 import { createPageGestures } from "./page-gestures";
+// The tool bubbles still in flight: the map a call is id-registered in and the replay of a run's
+// projection, in one module (see pending-tools.ts).
+import { createPendingTools } from "./pending-tools";
 // The tool bubble's Output and Diff sections: the diff fence, the language hint and the trailer,
 // in one module (see tool-output.ts).
 import { createToolOutput } from "./tool-output";
@@ -189,8 +192,8 @@ const clock = createSessionClock(init);
 
 // ── The live turn ──
 // The streaming surfaces and the state that decides which of them a chunk belongs to live in
-// `live-turn.ts`; the panel keeps only what is the TRANSCRIPT's own bookkeeping.
-const pendingToolCalls = new Map<string, HTMLDivElement>();
+// `live-turn.ts`; the tool bubbles still in flight — and the replay of a run's projection — in
+// `pending-tools.ts`. The panel keeps only the WIRING: when a call opens, ends, is replayed.
 
 // ── Pending attachments: files picked via the "+" button, dropped or pasted and queued
 // for the next send. Per session (they belong to that session's draft) and PERSISTED across a
@@ -409,7 +412,7 @@ const focus = createFocus({
   setState: (state) => vscode.setState(state),
   draftKey,
   activeId: () => clock.activeId(),
-  pendingTools: () => pendingToolCalls.values(),
+  pendingTools: () => pendingTools.values(),
   currentThinking: () => turn.thinking(),
   fold: setBodyFold,
   pill: focusModeBtn,
@@ -419,7 +422,6 @@ const focus = createFocus({
 /** The sub-agent bubbles: chip, nested live log, report — see `subagent-bubbles.ts`. */
 const subAgents = createSubAgentBubbles({
   container: messagesEl,
-  pendingToolCalls,
   post: (message) => vscode.postMessage(message),
   setBodyFold,
   phaseLockPulse,
@@ -437,16 +439,10 @@ const turn = createLiveTurn({
   addThinking: addThinkingBlock,
   focus: (el) => focus.on(el),
   clearTools: () => {
-    pendingToolCalls.clear();
+    pendingTools.clear();
     subAgents.clear();
   },
 });
-
-/** The tool of the most recent call that has NOT finished yet, if any. */
-function runningToolName(): string | undefined {
-  const pending = [...pendingToolCalls.values()];
-  return pending[pending.length - 1]?.dataset.tool;
-}
 
 // The transcript's renderers live in `transcript-render.ts`: the rebuild is theirs, and the lock
 // that follows a rebuild is this file's.
@@ -722,6 +718,10 @@ const transcript = createTranscriptRender({
   subAgents,
   toolOutput,
 });
+
+// The tool bubbles still in flight: the map a call is registered in and the replay of a run's
+// projection (see pending-tools.ts). Built here, after every bubble builder it paints with.
+const pendingTools = createPendingTools({ transcript, subAgents, toolOutput, turn, focus });
 
 // ⌘F / Ctrl+F opens find; Esc closes it. The modifier is the host OS's, like every other one.
 window.addEventListener(
@@ -1087,68 +1087,20 @@ window.addEventListener("message", (e) => {
       bubbles.appendTurnBadge(msg.meta);
       break;
     case "toolCall": {
-      // A tool phase ends the current answer segment: commit pending renders
-      // and close the bubble — later text becomes a NEW blue bubble.
-      turn.flush();
-      // Sub-agents get their own visible bubble (goal + status + resources).
-      // A Delegate call is always a SUB-AGENT bubble. The host hides the tool
-      // when Parallel is OFF, so gating the UI on the (async) Parallel state
-      // only caused a race that rendered it as a plain tool.
-      const toolEl =
-        msg.name === "Delegate" ? subAgents.add(msg.arguments) : transcript.toolCall(msg.name, msg.arguments);
-      pendingToolCalls.set(msg.id, toolEl);
-      toolEl.dataset.toolCallId = msg.id;
-      // Focus: this bubble is where the agent works now, so it opens and the previous one folds
-      // (one step late, so a tool's output is still readable when it lands). No name test here:
-      // a sub-agent bubble is excluded inside `focusTargetOf`, in one place instead of two.
-      focus.on(toolEl);
-      turn.setPhase(msg.name);
-      turn.clearThinking();
-      turn.clearAnswer();
+      pendingTools.open(msg);
       break;
     }
     case "subagentStart": {
-      // The delegate left the queue and is running now (concurrency cap made
-      // visible: queued bubbles flip to running only when they actually start).
-      const el = pendingToolCalls.get(msg.toolCallId);
-      if (el) subAgents.setStatus(el, "running");
+      pendingTools.started(msg.toolCallId);
       break;
     }
     case "subagentEvent": {
       // Nested live streaming from inside the running sub-agent.
-      subAgents.onEvent(msg.toolCallId, msg.event as SubAgentStreamEvent);
+      pendingTools.event(msg.toolCallId, msg.event as SubAgentStreamEvent);
       break;
     }
     case "toolResult": {
-      const el = pendingToolCalls.get(msg.toolCallId);
-      // The call is over whatever became of its bubble: the map decides which tool the bar names,
-      // so an id with no element (a rebuild raced it) must not stay "pending" for ever.
-      pendingToolCalls.delete(msg.toolCallId);
-      if (el) {
-        el.classList.remove("tool-call-pending");
-        const isSubAgent = el.classList.contains("subagent");
-        if (isSubAgent) {
-          const out = String(msg.output);
-          subAgents.setStatus(
-            el,
-            !msg.isError ? "done" : /aborted/i.test(out) || /interrupted/i.test(out) ? "aborted" : "failed",
-          );
-        }
-        // The nested live log ends here: paint its buffered chunk BEFORE the
-        // final report lands below it.
-        if (isSubAgent) subAgents.flush(el);
-        const resultEl = el.querySelector(".tool-result");
-        if (resultEl) {
-          // A sub-agent report is Markdown (its own answer); ordinary tool
-          // output stays the plain/diff-aware renderer.
-          if (isSubAgent) resultEl.innerHTML = renderMarkdown(String(msg.output).slice(0, 12000));
-          else toolOutput.renderToolOutput(resultEl as HTMLPreElement, String(msg.output).slice(0, 12000));
-          resultEl.classList.toggle("tool-result-error", !!msg.isError);
-        }
-      }
-      // Another call may still be running (Parallel, or a sub-agent's tools): the bar keeps a name
-      // until the LAST one lands, then goes back to plain "Working…".
-      turn.setPhase(runningToolName());
+      pendingTools.result(msg);
       break;
     }
     case "interrupted": {
@@ -1840,7 +1792,7 @@ function restoreLiveStream(state: {
   // written after a tool result belongs below.
   const textFirst = !lt?.textAfterTools;
   if (textFirst) turn.appendLive(thinking, answer);
-  replayLiveTurn(lt);
+  pendingTools.replay(lt);
   // With bubbles replayed BELOW it, the restored text is no longer the bubble the
   // next delta must extend (the live path drops the reference on `toolCall` for
   // the same reason). Without this, post-rebuild text would keep growing above
@@ -1850,68 +1802,6 @@ function restoreLiveStream(state: {
     turn.clearThinking();
   }
   if (!textFirst) turn.appendLive(thinking, answer);
-}
-
-/**
- * Rebuild the in-flight turn's TOOL bubbles from the host's projection, with
- * the SAME builders the live events use — so a replayed bubble is
- * indistinguishable from one that never left the page, and the events still to
- * come keep updating it.
- */
-function replayLiveTurn(lt: SessionLiveProjection | undefined): void {
-  if (!lt) return;
-  for (const tc of lt.toolCalls ?? []) {
-    const el = tc.name === "Delegate" ? subAgents.add(tc.args) : transcript.toolCall(tc.name, tc.args);
-    el.dataset.toolCallId = tc.id;
-    // Kept registered: the run continues, so the next live event for this call
-    // must land HERE (otherwise it would be dropped — no bubble to paint).
-    pendingToolCalls.set(tc.id, el);
-    if (tc.abortRequested && !tc.done) {
-      // The user already pressed ⏹ on this sub-agent before the rebuild: keep the
-      // button pending instead of resurrecting it as clickable.
-      el.dataset.aborting = "1";
-      const abortBtn = el.querySelector(".subagent-abort") as HTMLButtonElement | null;
-      if (abortBtn) {
-        abortBtn.disabled = true;
-        abortBtn.classList.add("pending");
-      }
-    }
-    if (tc.done) {
-      el.classList.remove("tool-call-pending");
-      const out = el.querySelector(".tool-result") as HTMLElement | null;
-      const text = String(tc.output ?? "");
-      if (out) {
-        if (tc.name === "Delegate") {
-          out.innerHTML = renderMarkdown(text.slice(0, 12000));
-          subAgents.setStatus(
-            el,
-            /aborted|interrupted/i.test(text) ? "aborted" : tc.isError || / failed:/.test(text) ? "failed" : "done",
-          );
-        } else {
-          toolOutput.renderToolOutput(out as HTMLPreElement, text.slice(0, 12000));
-          out.classList.toggle("tool-result-error", tc.isError);
-        }
-      }
-    } else {
-      // The in-flight call is the run's current phase: say so on the bar.
-      turn.setPhase(tc.name);
-    }
-  }
-  // Then the nested logs, through the SAME handler the live events use
-  // (markdown coalescing, tool lines, terminal states included).
-  for (const [parentId, sa] of Object.entries(lt.subAgents ?? {})) {
-    const el = pendingToolCalls.get(parentId);
-    if (!el) continue;
-    for (const event of sa.events) subAgents.onEvent(parentId, event);
-    // Paint the replayed log NOW: the markdown coalescer would otherwise wait a
-    // frame, and a rebuild must show what the bubble already contained.
-    subAgents.flush(el);
-    subAgents.setStatus(el, sa.status);
-  }
-  // A rebuild is not an ACTIVATION, so nothing opens on its own here — but a run that CONTINUES
-  // must not be left with nothing on screen: Focus re-opens the tool it is still inside. Only
-  // that one: the calls already done are the transcript's business, not the mode's.
-  focus.onLive();
 }
 
 // ── Initial render ──

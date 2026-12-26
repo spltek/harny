@@ -45,6 +45,7 @@ const MODULES = [
   "model-controls.ts",
   "focus.ts",
   "subagent-bubbles.ts",
+  "pending-tools.ts",
   "clipboard.ts",
   "tabs.ts",
   "fold.ts",

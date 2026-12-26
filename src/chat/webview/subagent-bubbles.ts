@@ -6,8 +6,9 @@
  * The module OWNS the bubble's DOM and its buffers: the status chip (and the pulse that settles
  * it on a terminal state), the per-bubble markdown coalescers of the nested log, and the nested
  * tool lines. `view.ts` owns the WIRING: it decides WHEN a bubble is born (a replayed tool call, a
- * rebuild, a live `toolCall` message), finds the bubble a live event names (`pendingToolCalls`),
- * and calls `flush` where a terminal event or a visible panel cannot wait a frame.
+ * rebuild, a live `toolCall` message), resolves the bubble a live event names (`pending-tools.ts`
+ * holds the in-flight map) and calls `flush` where a terminal event or a visible panel cannot wait
+ * a frame.
  */
 import { icon, toolIcon } from "../icons";
 import { highlightToHtml } from "./highlight";
@@ -44,8 +45,6 @@ export interface MdCoalescer {
 export interface SubAgentDeps {
   /** Where a new bubble lands (the transcript). */
   container: HTMLElement;
-  /** The live tool bubbles by call id: a running sub-agent is found by the Delegate's own id. */
-  pendingToolCalls: Map<string, HTMLElement>;
   /** Post to the host: the per-bubble abort goes out through here. */
   post(message: unknown): void;
   /** Fold a body (goal/resources/stream/report) — the panel's own fold helper, passed in. */
@@ -61,8 +60,8 @@ export interface SubAgentBubbles {
   add(args: unknown): HTMLDivElement;
   /** Update a bubble's status chip (running pulses it, a terminal state settles it). */
   setStatus(el: HTMLElement, status: SubAgentStatus): void;
-  /** Stream one nested event into the bubble its parent id names. */
-  onEvent(parentId: string, event: SubAgentStreamEvent): void;
+  /** Stream one nested event into the bubble it was resolved to. */
+  onEvent(el: HTMLElement, event: SubAgentStreamEvent): void;
   /** Paint a sub-agent's buffered text right now. */
   flush(scope: Element): void;
   /** Drop the nested tool lines: the stream state is being torn down. */
@@ -79,9 +78,19 @@ export interface SubAgentBubbles {
 const SUBAGENT_MD_INTERVAL_MS = 100;
 
 export function createSubAgentBubbles(deps: SubAgentDeps): SubAgentBubbles {
-  const { container, pendingToolCalls, post, setBodyFold, phaseLockPulse, throttledMd } = deps;
-  /** The nested tool lines, keyed by the parent bubble and the nested call's id. */
-  const toolEls = new Map<string, HTMLElement>();
+  const { container, post, setBodyFold, phaseLockPulse, throttledMd } = deps;
+  /** The nested tool lines, keyed by the bubble that owns them and the nested call's id. */
+  let toolEls = new WeakMap<HTMLElement, Map<string, HTMLElement>>();
+
+  /** The nested tool lines of ONE bubble, created on first use. */
+  function linesOf(el: HTMLElement): Map<string, HTMLElement> {
+    let lines = toolEls.get(el);
+    if (!lines) {
+      lines = new Map();
+      toolEls.set(el, lines);
+    }
+    return lines;
+  }
   const coalescers = new WeakMap<Element, MdCoalescer>();
 
   function coalescerFor(node: Element): MdCoalescer {
@@ -255,9 +264,7 @@ export function createSubAgentBubbles(deps: SubAgentDeps): SubAgentBubbles {
   }
 
   /** Stream one sub-agent event into its bubble (thinking, answer text, tools). */
-  function onEvent(parentId: string, event: SubAgentStreamEvent): void {
-    const el = pendingToolCalls.get(parentId);
-    if (!el) return;
+  function onEvent(el: HTMLElement, event: SubAgentStreamEvent): void {
     const log = logFor(el);
     if (event.type === "thinking_delta" && typeof event.content === "string") {
       let t = log.querySelector(".sa-thinking") as RawEl | null;
@@ -297,9 +304,9 @@ export function createSubAgentBubbles(deps: SubAgentDeps): SubAgentBubbles {
         escapeHtml(toolLabel(event.toolCall.name)) +
         (target ? " " + escapeHtml(target) : "");
       log.appendChild(line);
-      toolEls.set(parentId + ":" + id, line);
+      linesOf(el).set(id, line);
     } else if (event.type === "tool_result" && event.toolResult) {
-      const line = toolEls.get(parentId + ":" + event.toolResult.toolCallId);
+      const line = linesOf(el).get(event.toolResult.toolCallId);
       if (line) {
         line.classList.remove("pending");
         line.classList.add(event.toolResult.isError ? "err" : "ok");
@@ -330,7 +337,9 @@ export function createSubAgentBubbles(deps: SubAgentDeps): SubAgentBubbles {
     // The nested tool lines go with the bubbles they lived in: keeping the entries would only
     // grow a map of detached nodes across every rebuild (a replay re-registers the ones that
     // still matter).
-    clear: () => toolEls.clear(),
+    clear: () => {
+      toolEls = new WeakMap();
+    },
   };
 }
 
