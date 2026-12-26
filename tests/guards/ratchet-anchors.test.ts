@@ -44,7 +44,9 @@ const ANCHORS: Record<string, string[]> = {
     // the release is the CLOCK's now (session-clock.ts, tested at 100%): the panel still says WHO
     // ended, and the range must keep covering the sentence that says it
     "clock.release();",
-    "else if (msg.active === false) releaseActive();",
+    // (the `status` handler that used to sit in this range — the busy list the host sends, the
+    // release when it says this session stopped, the patch and the flag — moved WHOLE to
+    // host-routes.ts, whose own config mutates the file and pins it at 100%: no range, no anchor)
   ],
   // THE TRANSCRIPT'S RENDERERS (transcript-render.ts), lifted out of view.ts whole: the ORDER a
   // rebuild must keep (answer, then its tool bubbles — the live stream paints them that way), the

@@ -1291,6 +1291,11 @@
       "measured": "2026-12-26",
       "mutants": 56,
       "survivors": []
+    },
+    "host-routes": {
+      "measured": "2026-12-26",
+      "mutants": 33,
+      "survivors": []
     }
   }
 }

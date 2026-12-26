@@ -58,6 +58,8 @@ import { createTranscriptRender, THINKING_LABEL } from "./transcript-render";
 // the table of what the RUN ON SCREEN says — the stream, the calls in flight, the ways it ends
 // (see stream-messages.ts).
 import { createHostRouter } from "./host-router";
+// The rest of what the host says: the routes with no table of their own (see host-routes.ts).
+import { createHostRoutes } from "./host-routes";
 import { createStreamMessages } from "./stream-messages";
 // What the host says about the session's CONFIGURATION — the `config` push, the skills/MCP answers,
 // the tool scope and the provider editor's replies (see config-routes.ts).
@@ -957,8 +959,8 @@ const compactionCard = createCompactionPolicy({
 // router's (see host-router.ts); what the RUN ON SCREEN says — the stream, the calls in flight and
 // the four ways a turn ends — is the stream's own table (see stream-messages.ts); what SHOWING a
 // session does — the rebuild of a `refresh` and the whole state of a `switchView` — is the show's
-// (see session-show.ts); what follows is the rest of the host's messages, each answered by the
-// collaborator that owns the reacting state.
+// (see session-show.ts); the rest of the host's messages are answered by the collaborator that owns
+// the reacting state, and their table is its own (see host-routes.ts).
 const streamMessages = createStreamMessages({
   turn,
   pendingTools,
@@ -1004,57 +1006,33 @@ const sessionRoutes = createSessionRoutes({
   tips: { setTip },
 });
 
+// The rest of what the host says — the find bar the keybinding opens, the chips it picked or
+// refused, a `refresh`, a `switchView`, the `status` of a run and the veil of a switch — with the
+// three tables it spreads in (see host-routes.ts).
+const hostRoutes = createHostRoutes({
+  clock,
+  tables: {
+    stream: streamMessages.handlers,
+    config: configRoutes.handlers,
+    sessions: sessionRoutes.handlers,
+  },
+  find,
+  attach,
+  show,
+  chrome: {
+    releaseActive,
+    applyWorkingRows,
+    setStreaming: (active) => runChrome.setStreaming(active),
+    showVeil: (name) => gestures.showVeil(name),
+  },
+});
+
 createHostRouter({
   activeId: () => clock.activeId(),
   // A hand-back is SESSION-SCOPED without being about the visible tab: the words go to the box of
   // the session they were typed in, so the guard above must not drop them.
   bypass: { steerReturned: (msg) => compositions.returnSteer(msg) },
-  routes: {
-    ...streamMessages.handlers,
-    ...configRoutes.handlers,
-    ...sessionRoutes.handlers,
-    openFind: () => {
-      // The host's keybinding (⌘F/Ctrl+F while this view has the focus) lands here: VS Code keeps
-      // the chord for itself otherwise, opening its own find and taking the focus away from us.
-      find.open();
-    },
-    attachRefused: (msg) => {
-      // The host took a path from a drag/paste and could NOT attach it: the panel gives the
-      // reader's text back or says why (see `refused` in attachments.ts).
-      attach.refused(msg);
-    },
-    attachments: (msg) => {
-      // Host response to "pickFiles": APPEND the picked files, de-duplicated by path.
-      attach.picked(msg);
-    },
-    // The rebuild of the transcript from the committed messages the host sends (a compaction, a
-    // cut, a new model) — see session-show.ts.
-    refresh: (msg) => show.refresh(msg),
-    status: (msg) => {
-      if (Array.isArray(msg.workingIds)) clock.adoptBusy(msg.workingIds as string[]);
-      // …and when the host says THIS session is not streaming while sending no list at all, the list
-      // we are holding is the previous one: a set that outlives the turn keeps `sessionBusy()` true
-      // and the Follow lit over nothing (see `endTurn`, the same sentence from the other side). The
-      // host's word about the session on screen beats a bulk answer it did not repeat.
-      else if (msg.active === false) releaseActive();
-      // The rows and the tab × read this set: patched in one place (applyWorkingRows), the same one
-      // `setStreaming` uses when a turn ends — so no surface can be left showing the previous state.
-      applyWorkingRows();
-      // The streaming flag LAST and ALONE: it is the choke point the whole panel derives from, and
-      // it already re-patches the locks (see applyLocks), so a second call here was a no-op — the
-      // mutation run said so ("call removed: survived"). One state, one pass, in flow order.
-      runChrome.setStreaming(!!msg.active);
-    },
-    switching: (msg) => {
-      // The host is loading/activating a session right now. The name is resolved from
-      // the list we ALREADY have (the tab's own title): asking the host for it would
-      // add a `SELECT *` to the very click we are trying to make feel fast.
-      gestures.showVeil(typeof msg.id === "string" ? clock.sessions().find((s) => s.id === msg.id)?.name : undefined);
-    },
-    // Another session's whole state, and the live fragments of the run it may still be running —
-    // see session-show.ts.
-    switchView: (msg) => show.switchView(msg),
-  },
+  routes: hostRoutes.routes,
 });
 
 // ── What is inert while a run works ──
