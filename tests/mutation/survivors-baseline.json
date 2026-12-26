@@ -1351,6 +1351,11 @@
       "measured": "2026-12-26",
       "mutants": 13,
       "survivors": []
+    },
+    "elements": {
+      "measured": "2026-12-26",
+      "mutants": 53,
+      "survivors": []
     }
   }
 }

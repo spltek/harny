@@ -1,5 +1,7 @@
 import { vscode } from "./bootstrap";
-import type { ChatMsg, InitState } from "./state";
+import type { ChatMsg } from "./state";
+// The panel's element bag and the state the host inlined (see elements.ts).
+import { collectElements, readInit } from "./elements";
 import { createModelController } from "./model-controller";
 import { createAlertModal, createNameModal } from "./modals";
 import { createDbVacuum } from "./db-vacuum";
@@ -116,44 +118,8 @@ import { label } from "../../i18n";
 // `type`), so the bundle gains no host code, and a field added or renamed there is now a
 // compile error HERE instead of a key this side silently ignores.
 
-const sessionsEl = document.getElementById("sessions") as HTMLDivElement;
-const sessionSearchInput = document.getElementById("session-search") as HTMLInputElement;
-const sessionSearchRow = document.getElementById("session-search-row") as HTMLDivElement;
-const sessionHead = document.getElementById("session-head") as HTMLDivElement;
-const sessionsGearBtn = document.getElementById("sessions-gear-btn") as HTMLButtonElement;
-const newSessionBtn = document.getElementById("new-session") as HTMLButtonElement;
-const tabsEl = document.getElementById("tabs") as HTMLDivElement;
-/** Overlay shown while a session is being loaded/activated (see showVeil in page-gestures.ts). */
-const switchVeil = document.getElementById("switch-veil");
-const messagesEl = document.getElementById("messages") as HTMLDivElement;
-// The pulsing working indicator: a REAL footer glued below the transcript (NOT
-// a bubble in the flow), shown/hidden instead of being appended/removed.
-const workingBar = document.getElementById("working-bar") as HTMLDivElement;
-const inputEl = document.getElementById("user-input") as HTMLTextAreaElement;
-const slashMenu = document.getElementById("slash-menu") as HTMLDivElement;
-const ctlToggle = document.getElementById("ctl-toggle") as HTMLDivElement;
-const collapseAllBtn = document.getElementById("collapse-all") as HTMLButtonElement;
-const focusModeBtn = document.getElementById("focus-mode") as HTMLButtonElement;
-const autoscrollBtn = document.getElementById("autoscroll") as HTMLButtonElement;
-const modeSelectEl = document.getElementById("mode-select") as HTMLDivElement;
-const modeBtn = document.getElementById("mode-btn") as HTMLButtonElement;
-const modeBtnLabel = document.getElementById("mode-btn-label") as HTMLSpanElement;
-const modeBtnIconAnalyze = document.querySelector<SVGSVGElement>("#mode-btn-icon-analyze")!;
-const modeBtnIconAgent = document.querySelector<SVGSVGElement>("#mode-btn-icon-agent")!;
-/** The tail's other face: a padlock instead of the chevron while the run holds the mode. */
-const modeBtnLock = document.getElementById("mode-btn-lock") as HTMLSpanElement;
-const modeMenu = document.getElementById("mode-menu") as HTMLDivElement;
-const modeItems = Array.from(modeMenu.querySelectorAll<HTMLButtonElement>(".mode-item"));
-const parallelBtn = document.getElementById("parallel-btn") as HTMLButtonElement;
-const sendBtn = document.getElementById("send-btn") as HTMLButtonElement;
-const insertHint = document.getElementById("insert-hint") as HTMLSpanElement;
-const insertHintWord = document.getElementById("insert-hint-word") as HTMLSpanElement;
-/** The visible label INSIDE the pill: the pill also holds a hidden sizer (the wider of the two
- *  labels) so the box keeps its width — writing to the pill itself would wipe that sizer. */
-const insertHintLabel = insertHintWord.querySelector(".mode-pill-label") as HTMLSpanElement;
-const abortBtn = document.getElementById("abort-btn") as HTMLButtonElement;
-const attachBtn = document.getElementById("attach-btn") as HTMLButtonElement;
-const modelBtn = document.getElementById("model-btn") as HTMLButtonElement;
+// Every node the panel drives, looked up once and named (see elements.ts).
+const els = collectElements(document);
 // The request-envelope widgets (context/output sliders, the three sampling steppers, the footer
 // metrics): they live in model-controls.ts, which owns their CAPS and their messages.
 const modelControls = createModelControls({
@@ -178,15 +144,10 @@ const {
   freqValue,
   freqAuto,
 } = modelControls.els;
-const compactBtn = document.getElementById("compact-btn") as HTMLButtonElement;
-const compactThresholdLabel = document.getElementById("compact-threshold-label") as HTMLSpanElement;
-// The gear and its label stay here: the lock table below puts a tooltip on the button, and the
-// policy card (`compaction-policy.ts`) only writes the text between Compact and the gear.
-const compactSettingsBtn = document.getElementById("compact-settings-btn") as HTMLButtonElement;
+// The gear's own note: the lock table below puts a tooltip on the button, and the policy card
+// (`compaction-policy.ts`) only writes the text between Compact and the gear.
 
-const init = JSON.parse(
-  (document.getElementById("harny-view-init") as HTMLScriptElement).textContent ?? "{}",
-) as InitState;
+const init = readInit(document);
 
 // ── Where we are ──
 // Which session is on screen, the open tabs, who is working, the window's folder and the two
@@ -199,9 +160,9 @@ const clock = createSessionClock(init);
 // top: the bubbles below repaint the row on every append, and the row reads the Follow and the
 // panel's busy flag, both of which are built much later — hence the two getters.
 const transcriptActions = createTranscriptActions({
-  transcript: messagesEl,
-  collapseAll: collapseAllBtn,
-  followPill: autoscrollBtn,
+  transcript: els.messagesEl,
+  collapseAll: els.collapseAllBtn,
+  followPill: els.autoscrollBtn,
   follow: { following: () => follow.following() },
   busy: () => sessionBusy(),
 });
@@ -218,7 +179,7 @@ const { update: updateTranscriptActions, collapseAll: collapseAllSections, revea
 // three gestures live in attachments.ts. ──
 // Every bubble the transcript grows is built here; the panel only decides WHERE and WHEN.
 const bubbles = createBubbles({
-  messages: messagesEl,
+  messages: els.messagesEl,
   renderMarkdown,
   setTip,
   afterAppend: updateTranscriptActions,
@@ -229,7 +190,7 @@ const bubbles = createBubbles({
 // Its height (up to the cap, then it scrolls), the text a swallowed gesture hands back at the
 // caret and focus: the box's own behaviour lives in ./prompt-box. `slash` is read lazily — the
 // menu is built further down, and an insert only ever runs after the page is wired.
-const promptBox = createPromptBox({ input: inputEl, slash: { update: () => slash.update() } });
+const promptBox = createPromptBox({ input: els.inputEl, slash: { update: () => slash.update() } });
 const { resize: resizeInput, insert: insertIntoPrompt, focus: focusPrompt } = promptBox;
 
 const attach = createAttachments({
@@ -246,9 +207,9 @@ const attach = createAttachments({
 // only the box and the chip queue it reads and writes.
 const compositions = createCompositions({
   activeId: () => clock.activeId(),
-  text: () => inputEl.value,
+  text: () => els.inputEl.value,
   setText: (text) => {
-    inputEl.value = text;
+    els.inputEl.value = text;
   },
   files: () => attach.files(),
   replaceFiles: (files) => attach.replace(files),
@@ -263,8 +224,8 @@ const compositions = createCompositions({
 // The switch veil, the interactive-help switch and the id counter of the queued messages belong to
 // the PAGE, not to a session (see page-gestures.ts). Built BEFORE the lists that raise the veil.
 const gestures = createPageGestures({
-  veil: switchVeil,
-  helpToggle: document.getElementById("help-toggle") as HTMLButtonElement,
+  veil: els.switchVeil,
+  helpToggle: els.helpToggle,
   setHelpEnabled,
   post: (message) => vscode.postMessage(message),
 });
@@ -279,9 +240,9 @@ const gestures = createPageGestures({
 // it, the re-read of the order that opening asks for and the busy lock the rows share with the tab
 // strip — is `sessions-chrome.ts`.
 const sessionsChrome = createSessionsChrome({
-  list: sessionsEl,
-  searchRow: sessionSearchRow,
-  head: sessionHead,
+  list: els.sessionsEl,
+  searchRow: els.sessionSearchRow,
+  head: els.sessionHead,
   post: (message) => vscode.postMessage(message),
   workingIds: () => clock.workingIds(),
   // Read lazily: the strip is built a few lines below, and only a working session's × is locked.
@@ -289,7 +250,7 @@ const sessionsChrome = createSessionsChrome({
 });
 const { setExpanded: setSessionsExpanded, applyWorkingRows } = sessionsChrome;
 const sessionList = createSessionList(
-  { list: sessionsEl, search: sessionSearchInput },
+  { list: els.sessionsEl, search: els.sessionSearchInput },
   {
     post: (message) => vscode.postMessage(message),
     clock,
@@ -304,7 +265,7 @@ const { render: renderSessions, applySearch: applySessionSearch } = sessionList;
 // that reorders them, the lock a working session holds over its own × — live in `tabs.ts`. The
 // panel keeps the state the tabs read (see the deps) and decides WHEN to draw.
 const tabs = createTabs(
-  { strip: tabsEl },
+  { strip: els.tabsEl },
   {
     post: (message) => vscode.postMessage(message),
     clock,
@@ -319,8 +280,8 @@ const { render: renderTabs } = tabs;
  * reader's declaration and the ledger, so the panel asks it to move rather than reaching for a number.
  */
 const follow = createFollow({
-  box: messagesEl,
-  pill: autoscrollBtn,
+  box: els.messagesEl,
+  pill: els.autoscrollBtn,
   busy: sessionBusy,
   transcriptActions: updateTranscriptActions,
   pulseLock: phaseLockPulse,
@@ -333,7 +294,7 @@ const toolOutput = createToolOutput({ syncLedger: () => follow.syncLedger() });
 // The hero screens and the greeting (see home-shell.ts): the folder state is read through a getter
 // because the host re-reports it, and the transcript's action row follows whatever just replaced it.
 const homeShell = createHomeShell({
-  messages: messagesEl,
+  messages: els.messagesEl,
   init,
   workspace: () => clock.workspace(),
   post: (msg) => vscode.postMessage(msg as Parameters<typeof vscode.postMessage>[0]),
@@ -344,7 +305,7 @@ const homeShell = createHomeShell({
 // What you had open, per session (see view-memory.ts). The sections are the transcript's own, read
 // when asked; the live thinking block is the one that follows the STREAM, not the saved state.
 const viewMemory = createViewMemory({
-  sections: () => Array.from(messagesEl.querySelectorAll<HTMLElement>(TRANSCRIPT_SECTIONS)),
+  sections: () => Array.from(els.messagesEl.querySelectorAll<HTMLElement>(TRANSCRIPT_SECTIONS)),
   live: () => turn.thinking(),
   setFold: setBodyFold,
 });
@@ -370,13 +331,13 @@ const focus = createFocus({
   pendingTools: () => pendingTools.values(),
   currentThinking: () => turn.thinking(),
   fold: setBodyFold,
-  pill: focusModeBtn,
+  pill: els.focusModeBtn,
   onFold: updateTranscriptActions,
 });
 
 /** The sub-agent bubbles: chip, nested live log, report — see `subagent-bubbles.ts`. */
 const subAgents = createSubAgentBubbles({
-  container: messagesEl,
+  container: els.messagesEl,
   post: (message) => vscode.postMessage(message),
   setBodyFold,
   phaseLockPulse,
@@ -388,8 +349,8 @@ const subAgents = createSubAgentBubbles({
 // its deps talk to them, and the two closures declared ABOVE this line that read a surface ask
 // `turn` only when they run.
 const turn = createLiveTurn({
-  messages: messagesEl,
-  workingBar,
+  messages: els.messagesEl,
+  workingBar: els.workingBar,
   render: renderMarkdown,
   addThinking: addThinkingBlock,
   focus: (el) => focus.on(el),
@@ -411,12 +372,11 @@ function renderMessages(msgs: ChatMsg[]): boolean {
 // The queue/steer footer lives in its own module (pending-section.ts): the section
 // with its counts, the per-bubble fold and the two commands. It is built once at
 // load, with the DOM it owns and the ONE way it may talk to the host.
-const pendingArea = document.getElementById("pending-area") as HTMLElement;
 const pending = createPendingSection({
-  section: document.getElementById("pending-section") as HTMLElement,
-  head: document.getElementById("pending-head") as HTMLElement,
-  headText: document.getElementById("pending-head-text") as HTMLElement,
-  area: pendingArea,
+  section: els.pendingSection,
+  head: els.pendingHead,
+  headText: els.pendingHeadText,
+  area: els.pendingArea,
   post: (message) => vscode.postMessage(message),
   // The SAME renderer a user bubble uses for its attachments, so the previews inside
   // a pending message are identical to the ones it will show once delivered.
@@ -431,8 +391,8 @@ const pending = createPendingSection({
 // The module owns the flag, the macOS key rule, the paint and the recovery when the keyup is lost
 // (see steer.ts); the panel owns the hint's elements and the two facts it reads.
 const steer = createSteer({
-  hint: insertHint,
-  label: insertHintLabel,
+  hint: els.insertHint,
+  label: els.insertHintLabel,
   tip: setTip,
   working: () => runChrome.isActive(),
   hasSelection: () => clipboard.hasTextSelection(),
@@ -445,10 +405,10 @@ const steer = createSteer({
 const send = createSend({
   clock,
   prompt: {
-    text: () => inputEl.value,
+    text: () => els.inputEl.value,
     clear: () => {
-      inputEl.value = "";
-      inputEl.style.height = "auto"; // back to a single line for the next message
+      els.inputEl.value = "";
+      els.inputEl.style.height = "auto"; // back to a single line for the next message
     },
   },
   files: attach,
@@ -470,11 +430,11 @@ const send = createSend({
 // ── Custom hover tooltip removed: native title attributes are used instead ──
 
 // The play key uses the SAME mode as Enter (toggle state, Ctrl/Cmd override).
-sendBtn.addEventListener("click", (e) => {
+els.sendBtn.addEventListener("click", (e) => {
   steer.holdIfModifier(e);
   send.press();
 });
-attachBtn.addEventListener("click", () => {
+els.attachBtn.addEventListener("click", () => {
   // A new attempt supersedes the old verdict: the notice reports the last GESTURE, and this is one.
   attach.clearNotice();
   vscode.postMessage({ type: "pickFiles" });
@@ -494,22 +454,19 @@ steer.install(window, document);
  */
 const find = createFind(
   {
-    bar: document.getElementById("find-bar") as HTMLDivElement,
-    input: document.getElementById("find-input") as HTMLInputElement,
-    count: document.getElementById("find-count") as HTMLSpanElement,
-    prev: document.getElementById("find-prev") as HTMLButtonElement,
-    next: document.getElementById("find-next") as HTMLButtonElement,
-    close: document.getElementById("find-close") as HTMLButtonElement,
-    transcript: messagesEl,
+    bar: els.findBar,
+    input: els.findInput,
+    count: els.findCount,
+    prev: els.findPrev,
+    next: els.findNext,
+    close: els.findClose,
+    transcript: els.messagesEl,
   },
   { reveal: revealForMatch, onJump: () => follow.setFollow(false) },
 );
 
 // ── Copy, and the transcript's own context menu ──
-const clipboard = createClipboard(
-  { transcript: messagesEl, menu: document.getElementById("ctx-menu") as HTMLDivElement },
-  { setTip },
-);
+const clipboard = createClipboard({ transcript: els.messagesEl, menu: els.ctxMenu }, { setTip });
 // Ctrl+click IS a secondary click on macOS, and right-click on the transcript's prose is OURS:
 // the delegated rule (the two platforms' menus differ) lives in ./context-menu.
 installContextMenu(document, { clipboard, isMac: isMacPlatform });
@@ -524,7 +481,7 @@ const bubbleActions = createBubbleActions({
 // The transcript's renderers (see transcript-render.ts). Built here — after the pieces they paint
 // with, before the handlers that rebuild the transcript — and asked, never reached into.
 const transcript = createTranscriptRender({
-  messages: messagesEl,
+  messages: els.messagesEl,
   viewMemory,
   turn,
   clock,
@@ -544,15 +501,15 @@ const pendingTools = createPendingTools({ transcript, subAgents, toolOutput, tur
 // page-wiring.ts). Installed here, where their elements and the focus/follow facade already exist.
 const pageWiring = createPageWiring({
   els: {
-    abortBtn,
-    ctlToggle,
-    collapseAllBtn,
-    focusModeBtn,
-    followPill: autoscrollBtn,
-    newSessionBtn,
-    sessionHead,
-    messages: messagesEl,
-    pendingArea,
+    abortBtn: els.abortBtn,
+    ctlToggle: els.ctlToggle,
+    collapseAllBtn: els.collapseAllBtn,
+    focusModeBtn: els.focusModeBtn,
+    followPill: els.autoscrollBtn,
+    newSessionBtn: els.newSessionBtn,
+    sessionHead: els.sessionHead,
+    messages: els.messagesEl,
+    pendingArea: els.pendingArea,
   },
   host: {
     state: () => vscode.getState() as object | undefined,
@@ -563,7 +520,7 @@ const pageWiring = createPageWiring({
   transcript: { collapseAll: collapseAllSections, updateActions: updateTranscriptActions },
   focus,
   follow,
-  sessions: { list: sessionsEl, setExpanded: setSessionsExpanded },
+  sessions: { list: els.sessionsEl, setExpanded: setSessionsExpanded },
 });
 pageWiring.install(window);
 
@@ -605,8 +562,8 @@ const guardrails = createGuardrails({
 // The menu owns the filtered rows, the highlighted one and the skill list the host last sent; the
 // panel owns the two things it writes the query into and over (see slash-menu.ts).
 const slash = createSlashMenu({
-  menu: slashMenu,
-  input: inputEl,
+  menu: els.slashMenu,
+  input: els.inputEl,
   resize: resizeInput,
 });
 /** The config panel: what a `config` push paints below the transcript — the guardrails card,
@@ -618,7 +575,7 @@ const configPanel = createConfigPanel({
   sessionBusy: () => sessionBusy(),
   guardrails,
   slash,
-  prompt: { input: inputEl, focus: focusPrompt },
+  prompt: { input: els.inputEl, focus: focusPrompt },
 });
 
 // A TURN IS OVER, the sentence that releases the session, and the way back to the live edge: all
@@ -659,7 +616,7 @@ const keyboard = createKeyboard({
   find,
   clipboard,
   slash,
-  abort: { button: abortBtn, post: () => vscode.postMessage({ type: "abort" }) },
+  abort: { button: els.abortBtn, post: () => vscode.postMessage({ type: "abort" }) },
   onKeydown: (handler, capture) => window.addEventListener("keydown", handler, capture),
 });
 
@@ -669,14 +626,14 @@ const keyboard = createKeyboard({
 // reads the slash menu and the key matrix above, and installed in the one place the listeners
 // were: the paste and the drop before the `input` listeners (see prompt-events.ts).
 const promptEvents = createPromptEvents({
-  input: inputEl,
+  input: els.inputEl,
   attach,
   resize: resizeInput,
   slash,
   typing: { steer, send },
   keyboard,
-  abort: { button: abortBtn, post: () => vscode.postMessage({ type: "abort" }) },
-  hidden: { turn, subAgents, messages: messagesEl, follow },
+  abort: { button: els.abortBtn, post: () => vscode.postMessage({ type: "abort" }) },
+  hidden: { turn, subAgents, messages: els.messagesEl, follow },
 });
 promptEvents.install(window, document);
 
@@ -687,12 +644,12 @@ promptEvents.install(window, document);
 // halves of "busy" — the run in flight and the host's working list — are edges it must see.
 const lockWiring = createLockWiring({
   controls: {
-    model: modelBtn,
-    mode: modeBtn,
-    modePadlock: modeBtnLock,
-    parallel: parallelBtn,
-    compact: compactBtn,
-    compactSettings: compactSettingsBtn,
+    model: els.modelBtn,
+    mode: els.modeBtn,
+    modePadlock: els.modeBtnLock,
+    parallel: els.parallelBtn,
+    compact: els.compactBtn,
+    compactSettings: els.compactSettingsBtn,
     envelope: [
       ctxRange,
       ctxValue,
@@ -717,8 +674,8 @@ const lockWiring = createLockWiring({
     thinkingRadios: configPanel.thinkingRadios,
     providers: providersController.button,
     mcpConfigure: configPanel.mcpConfigureBtn,
-    sessionsGear: sessionsGearBtn,
-    follow: autoscrollBtn,
+    sessionsGear: els.sessionsGearBtn,
+    follow: els.autoscrollBtn,
   },
   tip: setTip,
   pinned: () => policy.pinned(),
@@ -745,14 +702,14 @@ function sessionBusy(): boolean {
 // is the state it reads that the panel owns (a run is live) and the lock table it re-patches.
 const policy = createPolicy({
   els: {
-    modeSelect: modeSelectEl,
-    modeBtn,
-    modeBtnLabel,
-    modeBtnIconAnalyze,
-    modeBtnIconAgent,
-    modeMenu,
-    modeItems,
-    parallelBtn,
+    modeSelect: els.modeSelectEl,
+    modeBtn: els.modeBtn,
+    modeBtnLabel: els.modeBtnLabel,
+    modeBtnIconAnalyze: els.modeBtnIconAnalyze,
+    modeBtnIconAgent: els.modeBtnIconAgent,
+    modeMenu: els.modeMenu,
+    modeItems: els.modeItems,
+    parallelBtn: els.parallelBtn,
   },
   post: (message) => vscode.postMessage(message),
   setTip,
@@ -767,7 +724,7 @@ const policy = createPolicy({
 // (see run-chrome.ts). It is built AFTER `policy` because a run start and a run end are its two
 // sentences, and every reader of `isActive()` above is a closure that runs later.
 const runChrome = createRunChrome({
-  els: { sendBtn, abortBtn, attachBtn, inputEl },
+  els: { sendBtn: els.sendBtn, abortBtn: els.abortBtn, attachBtn: els.attachBtn, inputEl: els.inputEl },
   activeSession: () => clock.activeId(),
   releaseActive,
   applyWorkingLock: applyLocks,
@@ -783,12 +740,12 @@ const runChrome = createRunChrome({
 
 // ── Model dropdown (all providers, declared or detected from the host) ──
 const modelController = createModelController({
-  button: modelBtn,
+  button: els.modelBtn,
   post: (message) => vscode.postMessage(message),
   focusPrompt,
 });
 
-compactBtn.addEventListener("click", () => vscode.postMessage({ type: "compact" }));
+els.compactBtn.addEventListener("click", () => vscode.postMessage({ type: "compact" }));
 
 // Compaction policy card (the gear next to Compact): the two knobs, the transcript switch, the
 // host's preview and the label between Compact and the gear (see compaction-policy.ts). "Auto" in
@@ -797,7 +754,7 @@ compactBtn.addEventListener("click", () => vscode.postMessage({ type: "compact" 
 const compactionCard = createCompactionPolicy({
   post: (m) => vscode.postMessage(m),
   setLabel: (text) => {
-    compactThresholdLabel.textContent = text;
+    els.compactThresholdLabel.textContent = text;
   },
 });
 
@@ -891,7 +848,7 @@ installRangeFills();
 // seeded before the first transcript render, the host's `init` reflected and never overwritten,
 // the veil before the `ready` — lives in boot.ts, with the reason for each line.
 boot({
-  page: { body: document.body, toggle: ctlToggle, installTips },
+  page: { body: document.body, toggle: els.ctlToggle, installTips },
   host: {
     state: () => vscode.getState() as { controlsCollapsed?: boolean } | undefined,
     post: (message) => vscode.postMessage(message),

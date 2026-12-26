@@ -14,6 +14,10 @@ import { join } from "node:path";
  *  - the ids every production webview module resolves by NAME (the ones that can silently be null), and
  *  - the ids the fixture actually contains.
  *
+ * The ids reach the page through two spellings: `getElementById("x")` at a call-site, and the
+ * `byId<...>(doc, "x")` / `bySelector<...>(doc, "#x")` helpers `elements.ts` uses. Both are read
+ * here: a slice that moves a lookup behind a helper must not walk out of this guard.
+ *
  * It lives here and not next to the fixture for a real reason: the webview project
  * (`tsconfig.webview.json`) has no Node types, so `node:fs` does not compile inside the webview
  * sources — a check that READS files belongs to the guards, which are allowed to.
@@ -30,6 +34,26 @@ function idsAfter(source: string, needle: string): string[] {
     .slice(1)
     .map((rest) => rest.slice(0, rest.indexOf('"')))
     .filter((id) => id.length > 0);
+}
+
+/**
+ * Ids handed to the `byId` / `bySelector` helpers of `elements.ts`, e.g. `byId<HTMLDivElement>(doc,
+ * "sessions")`. `byId` always names an id; a `bySelector` only does in its `#x` spelling — a class
+ * selector is not a page id.
+ */
+function idsThroughHelper(source: string): string[] {
+  const ids: string[] = [];
+  for (const needle of ["byId<", "bySelector<"]) {
+    for (const segment of source.split(needle).slice(1)) {
+      const call = segment.slice(0, segment.indexOf(")"));
+      const open = call.indexOf(', "');
+      if (open < 0) continue;
+      const id = call.slice(open + 3).split('"')[0];
+      if (needle === "byId<") ids.push(id);
+      else if (id.startsWith("#")) ids.push(id.slice(1));
+    }
+  }
+  return ids;
 }
 
 /** The fixture markup, sliced out of the test that installs it. */
@@ -50,7 +74,10 @@ describe("the hand-written DOM fixture", () => {
       (file) => file.endsWith(".ts") && !file.endsWith(".test.ts") && !file.endsWith(".d.ts"),
     );
     const resolved = new Set(
-      modules.flatMap((file) => idsAfter(readFileSync(join(WEBVIEW, file), "utf-8"), 'getElementById("')),
+      modules.flatMap((file) => {
+        const source = readFileSync(join(WEBVIEW, file), "utf-8");
+        return [...idsAfter(source, 'getElementById("'), ...idsThroughHelper(source)];
+      }),
     );
     const markup = fixtureMarkup();
     // A guard that reads nothing proves nothing: the scan has to FIND the markup and the ids.
