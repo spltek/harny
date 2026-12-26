@@ -14,7 +14,7 @@ import { requiresApiKey } from "../core/config/requires-api-key";
 import type { ModelInfo, ModelListProvider } from "../core/llm/model-list";
 import { HostModels } from "./host-models";
 import type { SessionManager } from "../core/sessions/session-manager";
-import type { DbVacuumStats, SessionSettingsPatch, SessionSummary } from "../core/sessions/types";
+import type { SessionSettingsPatch, SessionSummary } from "../core/sessions/types";
 import { SESSION_SETTING_KEYS } from "../core/sessions/types";
 import type { SessionConflictError } from "../core/sessions/session-conflict";
 import type { SessionRegistry, SessionRuntime } from "./session-registry";
@@ -81,6 +81,7 @@ import { PanelLifecycleMessageHandler } from "./message-handlers/panel-lifecycle
 import { ModelLimitStore } from "./model-limit-store";
 import { ModelLimitsResolver, type ModelsDevLimits } from "./model-limits-resolver";
 import { ConfigPush } from "./config-push";
+import { DbVacuum } from "./db-vacuum";
 import { SessionConfigService } from "./session-config-service";
 import { SessionMetaPatches } from "./session-meta-patches";
 import { TokenMetricFlush } from "./token-metric-flush";
@@ -167,8 +168,8 @@ export class ChatViewProvider implements WebviewViewProvider {
   /** Bumped by every `refresh()`: a build that finishes after a NEWER one started must not
    * install its (older) HTML over the newer page. */
   private refreshSeq = 0;
-  /** True while the shared "compact database" modal is open (avoid re-prompts). */
-  private vacuumPromptOpen = false;
+  /** Database compaction (VACUUM): settings, suggestion, the "a bocce ferme" run. */
+  private readonly dbVacuum: DbVacuum;
 
   /** Event-loop + webview-traffic probe (see telemetry.ts). It prints one line every
    * 30 s through the env-gated debug log, so it costs nothing with the flag off: the lag
@@ -178,8 +179,6 @@ export class ChatViewProvider implements WebviewViewProvider {
   private readonly configPush: ConfigPush;
   /** Sessions whose context-token metric is waiting for its coalesced write. */
   private readonly tokenMetric: TokenMetricFlush;
-  /** The one-shot startup vacuum check (cleared on dispose). */
-  private startupVacuumTimer: ReturnType<typeof setTimeout> | undefined;
   /** The session row's date patch, coalesced (see session-meta-patches.ts). */
   private readonly sessionMeta = new SessionMetaPatches({ target: () => this.view?.webview });
   /** Every "open a folder" flow: the picker and `vscode.openFolder` in ONE place. */
@@ -378,6 +377,22 @@ export class ChatViewProvider implements WebviewViewProvider {
     // never reaches for `vscode` itself, and a new flow is a call, not a new command.
     this.workspace = options.workspace ?? new WorkspaceActions();
     this.modals = new PanelModalQueue((msg) => this.view?.webview.postMessage(msg));
+    // Database compaction (VACUUM): settings, suggestion, the "a bocce ferme" run.
+    this.dbVacuum = new DbVacuum({
+      settings: () => workspace.getConfiguration("harny"),
+      busy: () => this.dbBusy(),
+      panel: () => !!this.view,
+      ask: (req) => this.modals.request(req),
+      post: (message) => this.view?.webview.postMessage(message),
+      store: {
+        pending: () => this.sessions.pendingMaintenance(),
+        stats: () => this.sessions.dbVacuumStats(),
+        settle: () => this.sessions.settlePending(),
+        maintain: () => this.sessions.maintain({ freeRatioThreshold: 0 }),
+        queue: () => this.sessions.queueMaintenance("compact"),
+      },
+      waitMs: options.vacuumWaitMs,
+    });
     this.modalGuard = new ModalStallGuard({
       // A stall is a modal ON SCREEN while a rebuild waits behind it. A dialog simply left
       // open (nothing to redraw) is the user reading, and is none of the guard's business —
@@ -434,11 +449,11 @@ export class ChatViewProvider implements WebviewViewProvider {
       flushModals: () => this.modals.flush(),
       postSwitchView: (force) => this.postSwitchView(force),
       modalResponse: (id, value) => this.onPanelModalResponse(id, value),
-      runVacuum: () => this.runVacuum(),
+      runVacuum: () => this.dbVacuum.run(),
       vacuumStats: () => this.sessions.dbVacuumStats(),
-      openVacuumModal: (stats) => this.openVacuumModal(stats),
-      setVacuumThreshold: (percent) => this.setVacuumThreshold(percent),
-      setVacuumMinFreeMB: (mb) => this.setVacuumMinFreeMB(mb),
+      openVacuumModal: (stats) => this.dbVacuum.open(stats),
+      setVacuumThreshold: (percent) => this.dbVacuum.setThreshold(percent),
+      setVacuumMinFreeMB: (mb) => this.dbVacuum.setMinFreeMB(mb),
     });
     // The panel is the ONLY listener for history writes: a write moves the session's
     // `updatedAt` and the list on screen follows it. Registered HERE, not in the
@@ -645,8 +660,8 @@ export class ChatViewProvider implements WebviewViewProvider {
       // DB compaction controls (threshold + free-page stats) for the footer.
       vacuum: {
         stats: this.sessions.dbVacuumStats(),
-        threshold: this.vacuumThresholdPercent(),
-        minFreeMB: this.vacuumMinFreeMB(),
+        threshold: this.dbVacuum.thresholdPercent(),
+        minFreeMB: this.dbVacuum.minFreeMB(),
       },
     };
   }
@@ -976,7 +991,7 @@ export class ChatViewProvider implements WebviewViewProvider {
     // back up.
     rt.contextTokens = estimateContextTokens(rt.history.conversation());
     this.sessions.saveSettings(rt.sessionId, { contextTokens: rt.contextTokens });
-    void this.maybeSuggestVacuum();
+    void this.dbVacuum.suggest();
     // Any previously reported cache hit is meaningless for the new layout.
     rt.cachedTokens = 0;
     rt.cachedWriteTokens = 0;
@@ -1294,120 +1309,6 @@ export class ChatViewProvider implements WebviewViewProvider {
     return this.workingIds().length > 0 || this.registry.listOpenIds().some((id) => this.pendingQueue.isDraining(id));
   }
 
-  /**
-   * Discharge a compaction the store left owing: a pass refused because another connection was
-   * reading, the copy of pages a VACUUM already rebuilt into the `-wal`, or a request the user made
-   * that found the panel too busy to run it.
-   *
-   * Called at the four moments the database naturally goes quiet — after a ✂ cut, after a session
-   * delete, after a rewind, and once when the panel comes up — never by a timer: `busy` belongs to
-   * another window's read snapshot and no amount of polling can know when it lets go. Still busy?
-   * Nothing happens and the debt stays. (The `copy` half of it is paid far more often than that:
-   * every write path in the store calls `drainCopiedPages`, which moves bytes and cannot freeze.)
-   */
-  private settleDbPending(): void {
-    if (this.sessions.pendingMaintenance() === "none") return;
-    // A VACUUM is SYNCHRONOUS on this thread: over a live turn it would freeze every session.
-    if (this.dbBusy()) return;
-    const result = this.sessions.settlePending();
-    if (!result) return;
-    this.view?.webview.postMessage({ type: "dbVacuumResult", result });
-  }
-
-  /** Suggested-compaction threshold (free-page %), from the VS Code setting. */
-  private vacuumThresholdPercent(): number {
-    const v = workspace.getConfiguration("harny").get<number>("dbVacuumThresholdPercent");
-    return typeof v === "number" && Number.isFinite(v) ? Math.min(100, Math.max(1, Math.round(v))) : 20;
-  }
-
-  /** Minimum RECLAIMABLE megabytes below which we never SUGGEST compaction. */
-  private vacuumMinFreeMB(): number {
-    const mb = workspace.getConfiguration("harny").get<number>("dbVacuumMinFreeMB");
-    return typeof mb === "number" && Number.isFinite(mb) ? Math.max(0, Math.round(mb)) : 128;
-  }
-
-  /**
-   * After a ✂ cut / session delete / rewind (and once at startup): SUGGEST compaction
-   * when the DB has too many free pages. The check is O(1) (header only);
-   * nothing is shown below the threshold. Skipped while a prompt is already up.
-   */
-  private async maybeSuggestVacuum(): Promise<void> {
-    // Before deciding anything: pay what a previous compaction left owing. The request is the
-    // user's, only the moment was ours to choose, so it is honoured here instead of asking for a
-    // second click.
-    this.settleDbPending();
-    if (this.vacuumPromptOpen || !this.view) return;
-    const stats = this.sessions.dbVacuumStats();
-    if (stats.pageCount === 0) return;
-    if (stats.ratio * 100 < this.vacuumThresholdPercent()) return;
-    // Never nag for a few hundred KB: only suggest when it reclaims REAL space.
-    if (stats.bytesFree < this.vacuumMinFreeMB() * 1024 * 1024) return;
-    await this.openVacuumModal(stats);
-  }
-
-  /** Open the SHARED vacuum modal (auto suggestion OR the All-Sessions button). */
-  private async openVacuumModal(stats: DbVacuumStats): Promise<void> {
-    if (this.vacuumPromptOpen) return;
-    this.vacuumPromptOpen = true;
-    try {
-      await this.modals.request({
-        kind: "dbVacuum",
-        stats,
-        threshold: this.vacuumThresholdPercent(),
-        minFreeMB: this.vacuumMinFreeMB(),
-      });
-    } finally {
-      this.vacuumPromptOpen = false;
-    }
-  }
-
-  /**
-   * Run a compaction "a bocce ferme": a VACUUM is SYNCHRONOUS and freezes the
-   * host event loop, so it waits until no session is streaming/draining a queue,
-   * then reports the before/after result to the open modal.
-   */
-  private async runVacuum(): Promise<void> {
-    if (this.dbBusy()) this.view?.webview.postMessage({ type: "dbVacuumRunning" });
-    const deadline = Date.now() + (this.options.vacuumWaitMs ?? 5 * 60_000);
-    while (this.dbBusy() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 1000));
-    // Still busy after waiting: NEVER run a synchronous VACUUM over a live turn
-    // (it would freeze the extension host mid-stream). The request is QUEUED instead of dropped:
-    // the user asked, the moment was ours to choose, so the next quiet moment pays it — a save, a
-    // cut, a delete, a rewind, the panel coming up — and it outlives this extension host.
-    if (this.dbBusy()) {
-      this.sessions.queueMaintenance("compact");
-      this.view?.webview.postMessage({ type: "dbVacuumSkipped" });
-      return;
-    }
-    const result = this.sessions.maintain({ freeRatioThreshold: 0 });
-    this.view?.webview.postMessage({ type: "dbVacuumResult", result });
-  }
-
-  /** Persist the suggested-compaction threshold (global VS Code setting). */
-  private async setVacuumThreshold(percent: number): Promise<void> {
-    const n = Number(percent);
-    const v = Number.isFinite(n) ? Math.min(100, Math.max(1, Math.round(n))) : 20;
-    await workspace.getConfiguration("harny").update("dbVacuumThresholdPercent", v, true);
-    this.pushVacuumSettings();
-  }
-
-  /** Persist the minimum reclaimable MB (global VS Code setting). */
-  private async setVacuumMinFreeMB(mb: number): Promise<void> {
-    const n = Number(mb);
-    const v = Number.isFinite(n) ? Math.min(10240, Math.max(0, Math.round(n))) : 0;
-    await workspace.getConfiguration("harny").update("dbVacuumMinFreeMB", v, true);
-    this.pushVacuumSettings();
-  }
-
-  /** Push both vacuum settings to the webview (footer + modal inputs). */
-  private pushVacuumSettings(): void {
-    this.view?.webview.postMessage({
-      type: "dbVacuumSettings",
-      threshold: this.vacuumThresholdPercent(),
-      minFreeMB: this.vacuumMinFreeMB(),
-    });
-  }
-
   /** Push the full view state WITHOUT reloading the webview page. */
   private async postSwitchView(includeSessions = true): Promise<void> {
     if (!this.view) return;
@@ -1471,8 +1372,7 @@ export class ChatViewProvider implements WebviewViewProvider {
     // + webview traffic). Prints nothing unless HARNY_DEBUG is set.
     this.telemetry.start();
     // Startup suggestion: cheap O(1) check once the page is up.
-    this.startupVacuumTimer = setTimeout(() => void this.maybeSuggestVacuum(), 3000);
-    this.startupVacuumTimer.unref?.();
+    this.dbVacuum.armStartup();
   }
 
   /**
@@ -1486,10 +1386,8 @@ export class ChatViewProvider implements WebviewViewProvider {
     this.telemetry.stop();
     // A coalesced config push still waiting goes with the panel.
     this.configPush.dispose();
-    if (this.startupVacuumTimer !== undefined) {
-      clearTimeout(this.startupVacuumTimer);
-      this.startupVacuumTimer = undefined;
-    }
+    // A startup compaction check still waiting goes too.
+    this.dbVacuum.dispose();
     // Nobody is left listening: pending patches go with the page.
     this.sessionMeta.drop();
     // A modal still waiting has nobody left to answer it: resolve it as CANCELLED so the
@@ -2299,7 +2197,7 @@ export class ChatViewProvider implements WebviewViewProvider {
       }
     }
     this.sessions.remove(id);
-    void this.maybeSuggestVacuum();
+    void this.dbVacuum.suggest();
     this.resubscribe();
     await this.postSwitchView();
     // The manage-sessions form (if open) must drop the deleted row too.
@@ -2431,7 +2329,7 @@ export class ChatViewProvider implements WebviewViewProvider {
       rt.cachedTokens = 0;
       rt.cachedWriteTokens = 0;
     }
-    void this.maybeSuggestVacuum();
+    void this.dbVacuum.suggest();
     // Only the ACTIVE session is on screen; the others are re-rendered when the
     // user opens them (their transcript is read off disk).
     if (rt && this.activeId === id) {
