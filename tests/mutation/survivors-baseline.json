@@ -278,7 +278,7 @@
     },
     "webview": {
       "measured": "2026-12-26",
-      "mutants": 648,
+      "mutants": 636,
       "survivors": [
         {
           "file": "src/chat/webview/clipboard.ts",
@@ -363,12 +363,6 @@
           "mutator": "CallExpression",
           "replacement": ";",
           "count": 2
-        },
-        {
-          "file": "src/chat/webview/view.ts",
-          "mutator": "ConditionalExpression",
-          "replacement": "true",
-          "count": 1
         }
       ]
     },
