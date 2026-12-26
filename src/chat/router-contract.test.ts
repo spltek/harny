@@ -63,6 +63,7 @@ const WEBVIEW_MODULES = [
   "./webview/page-gestures.ts",
   "./webview/page-wiring.ts",
   "./webview/boot.ts",
+  "./webview/sessions-chrome.ts",
   "./webview/home-shell.ts",
 ];
 

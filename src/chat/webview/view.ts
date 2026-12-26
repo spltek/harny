@@ -17,7 +17,7 @@ import { createModelControls } from "./model-controls";
 import { createFocus } from "./focus";
 // Icon/glyph artwork is FILES under media/icons/, never markup in here (see
 // src/chat/icons.ts): this module only names the icon and its size.
-import { setBodyFold, setFold } from "./fold";
+import { setBodyFold } from "./fold";
 import { createTranscriptActions, TRANSCRIPT_SECTIONS } from "./transcript-actions";
 import { createSessionList } from "./session-list";
 // Which session is on screen, the tabs, who is working, the window's folder and the two sequence
@@ -83,6 +83,7 @@ import { createBubbles } from "./bubbles";
 import { createClipboard } from "./clipboard";
 import { createFollow } from "./follow";
 import { installContextMenu } from "./context-menu";
+import { createSessionsChrome } from "./sessions-chrome";
 // The page's own furniture — the switch veil, the interactive-help switch and the id counter of the
 // messages waiting to be sent — in one module (see page-gestures.ts).
 import { createPageGestures } from "./page-gestures";
@@ -116,32 +117,6 @@ import { label } from "../../i18n";
 const sessionsEl = document.getElementById("sessions") as HTMLDivElement;
 const sessionSearchInput = document.getElementById("session-search") as HTMLInputElement;
 const sessionSearchRow = document.getElementById("session-search-row") as HTMLDivElement;
-
-/** Show/hide the sessions list AND its search field together (the search must
- * not linger when the section is collapsed). */
-function setSessionsVisible(visible: boolean): void {
-  sessionsEl.classList.toggle("hidden", !visible);
-  sessionSearchRow.classList.toggle("hidden", !visible);
-}
-
-/**
- * Expand/collapse the sessions section, keeping the header arrow in sync. EVERY
- * path that changes the visibility goes through here, so the arrow can never
- * contradict the list (the header click, the empty hero, and picking a session).
- *
- * Opening is also when the ORDER is re-evaluated — through the host, which owns it
- * (`SessionManager.list()` sorts, `sessionsForView()` puts this folder's sessions
- * first). Live patches move a row's DATES but never its rank, on purpose (re-sorting
- * under a pointer that is about to click a row is worse than a stale order), so the
- * order on screen is only as fresh as the last list the host sent. Asking for it here
- * makes opening the section that "next real render": one `SELECT *`, no transcript
- * rebuild, and the rows come back sorted by the dates you are about to read.
- */
-function setSessionsExpanded(expanded: boolean): void {
-  setSessionsVisible(expanded);
-  setFold(sessionHead, expanded);
-  if (expanded) vscode.postMessage({ type: "refreshSessions" });
-}
 const sessionHead = document.getElementById("session-head") as HTMLDivElement;
 const sessionsGearBtn = document.getElementById("sessions-gear-btn") as HTMLButtonElement;
 const newSessionBtn = document.getElementById("new-session") as HTMLButtonElement;
@@ -290,6 +265,20 @@ const gestures = createPageGestures({
 // filters them: `session-list.ts` owns the drawing and the ids a reply narrows the list to. The
 // panel keeps the state the rows read (see the deps) and decides WHEN to draw — a switch, a fresh
 // list from the host, an emptied field.
+//
+// The SECTION's own chrome — the list and its search field moving together, the arrow that opens
+// it, the re-read of the order that opening asks for and the busy lock the rows share with the tab
+// strip — is `sessions-chrome.ts`.
+const sessionsChrome = createSessionsChrome({
+  list: sessionsEl,
+  searchRow: sessionSearchRow,
+  head: sessionHead,
+  post: (message) => vscode.postMessage(message),
+  workingIds: () => clock.workingIds(),
+  // Read lazily: the strip is built a few lines below, and only a working session's × is locked.
+  applyTabLocks: () => tabs.applyLocks(),
+});
+const { setExpanded: setSessionsExpanded, applyWorkingRows } = sessionsChrome;
 const sessionList = createSessionList(
   { list: sessionsEl, search: sessionSearchInput },
   {
@@ -313,22 +302,7 @@ const tabs = createTabs(
     veil: gestures.showVeil,
   },
 );
-const { render: renderTabs, applyLocks: applyTabLocks } = tabs;
-
-/** Paint the busy state of the two lists that read it — the session rows on the left and the tab
- *  strip — in ONE place, so the `status` handler and the release inside `setStreaming` cannot leave
- *  a surface (or one of its buttons) showing the turn that just ended. Patching in place is
- *  deliberate either way: rebuilding the rows re-creates their buttons and they visibly flash on
- *  every status message while a session works. */
-function applyWorkingRows(): void {
-  for (const row of document.querySelectorAll<HTMLElement>(".srow")) {
-    const w = clock.workingIds().has(row.dataset.id ?? "");
-    row.classList.toggle("is-working", w);
-    for (const b of row.querySelectorAll("button")) b.disabled = w;
-  }
-  // Same lock for the tab × (a working session cannot be closed).
-  applyTabLocks();
-}
+const { render: renderTabs } = tabs;
 
 // ── Chat rendering engine ──
 /**

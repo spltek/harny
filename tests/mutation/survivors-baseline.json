@@ -1336,6 +1336,11 @@
       "measured": "2026-12-26",
       "mutants": 27,
       "survivors": []
+    },
+    "sessions-chrome": {
+      "measured": "2026-12-26",
+      "mutants": 22,
+      "survivors": []
     }
   }
 }

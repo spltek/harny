@@ -65,6 +65,7 @@ const MODULES = [
   "stream-messages.ts",
   "page-wiring.ts",
   "boot.ts",
+  "sessions-chrome.ts",
 ];
 const HTML = src("./view-html.ts");
 /**
