@@ -1316,6 +1316,11 @@
       "measured": "2026-12-26",
       "mutants": 21,
       "survivors": []
+    },
+    "prompt-events": {
+      "measured": "2026-12-26",
+      "mutants": 55,
+      "survivors": []
     }
   }
 }

@@ -20,27 +20,10 @@ const CONFIGS = join(ROOT, "tests", "mutation");
 
 /** The statements each measured range must still cover. */
 const ANCHORS: Record<string, string[]> = {
-  "src/chat/webview/view.ts": [
-    // the streaming block (the deltas, the surfaces they paint into) MOVED WHOLE to live-turn.ts.
-    // It needs no anchor: `live-turn.conf.json` mutates the whole FILE, so there is no range that
-    // can slide — and its floor is the file's 100%, re-measured on every run.
-    // (the STATIC switch-to-Build banner and the bubbles it sits among moved out whole: see
-    // bubbles.ts, whose own tests pin it — "Prepared as previews" vs "needs Build" and the early
-    // return that keeps it off the screen while the switch is pending)
-    // the follow engine moved out (the switch, the ledger, the enforcement: see follow.ts below),
-    // and what stays here is the every-moment half of its position rule: the way back from another
-    // tab (position read on the way OUT, before the layout goes away) and the turn closing. The
-    // run-end rebuild — position read before the wipe, restored after — moved WHOLE to
-    // session-show.ts (`refresh`), whose own config mutates the file and pins it at 100%.
-    "const wasAtEnd = follow.resumeFromHidden();",
-    "follow.recoverPosition(wasAtEnd, follow.syncLedger);",
-    // (a turn ENDING — `endTurn` and `releaseActive`: the unconditional release, the two halves it
-    // drops and the last-paint repair that must come BEFORE them — moved WHOLE to turn-end.ts,
-    // whose own config mutates the file and pins it at 100%: no range, no anchor)
-    // (the `status` handler that used to sit in this range — the busy list the host sends, the
-    // release when it says this session stopped, the patch and the flag — moved WHOLE to
-    // host-routes.ts, whose own config mutates the file and pins it at 100%: no range, no anchor)
-  ],
+  // (src/chat/webview/view.ts carries NO range any more: the last one — the hidden tab's way back,
+  // turns whose flush and position recovery sat in the `visibilitychange` handler — went out WHOLE
+  // to prompt-events.ts, whose own config mutates the file and pins it at 100%. Every slice the
+  // view has lost so far has that shape: no range, no anchor, a whole-file floor.)
   // THE TRANSCRIPT'S RENDERERS (transcript-render.ts), lifted out of view.ts whole: the ORDER a
   // rebuild must keep (answer, then its tool bubbles — the live stream paints them that way), the
   // marker that says where the context window opens, the collapse of the checkpoints already

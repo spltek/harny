@@ -88,10 +88,13 @@ import { createPageGestures } from "./page-gestures";
 // The tool bubbles still in flight: the map a call is id-registered in and the replay of a run's
 // projection, in one module (see pending-tools.ts).
 import { createPendingTools } from "./pending-tools";
+// Every gesture the prompt box answers to — paste, drop, the two `input` listeners, the coalesced
+// measure, a hidden tab coming back, Enter and Esc — in the order they must fire (see
+// prompt-events.ts).
+import { createPromptEvents } from "./prompt-events";
 // The tool bubble's Output and Diff sections: the diff fence, the language hint and the trailer,
 // in one module (see tool-output.ts).
 import { createToolOutput } from "./tool-output";
-import { rafThrottle } from "./raf-throttle";
 // The one hover-explanation mechanism for the whole panel, and the catalog it reads its text
 // from: no prose lives in this file any more (see src/i18n/).
 import { clearTip, installTips, setHelpEnabled, setTip } from "./tips";
@@ -552,66 +555,6 @@ function insertIntoPrompt(text: string): void {
   inputEl.focus();
 }
 
-inputEl.addEventListener("paste", (e) => {
-  void attach.handlePaste(e);
-});
-
-attach.installDragAndDrop();
-inputEl.addEventListener("input", resizeInput);
-inputEl.addEventListener("input", () => slash.update());
-// Recompute the height when the input's width changes (panel/window resize),
-// because line wrapping depends on width. Guarded ResizeObserver avoids loops.
-// Both paths are COALESCED to one measure per frame: `resizeInput` reads
-// `scrollHeight` (a forced layout of the whole transcript), and a resize gesture
-// fires these handlers dozens of times per second — one gesture could force
-// hundreds of layouts back to back.
-const resizeInputSoon = rafThrottle(resizeInput);
-if (typeof ResizeObserver !== "undefined") {
-  new ResizeObserver(resizeInputSoon).observe(inputEl);
-}
-window.addEventListener("resize", resizeInputSoon);
-// Frames AND timers are throttled while the webview is hidden or occluded: when
-// it comes back (or the resize ends) the buffered stream must show at once
-// instead of waiting for a frame that may not come.
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState !== "visible") {
-    // Read the position BEFORE the layout goes away (see `rememberGap`).
-    follow.rememberGap();
-    return;
-  }
-  turn.flush();
-  for (const bubble of Array.from(messagesEl.querySelectorAll(".msg.tool.subagent"))) {
-    subAgents.flush(bubble);
-  }
-  // Everything that landed while the tab was away — the flush just above, the tool bubbles the run
-  // kept appending, the stop line of an interrupt — grew a transcript no pin could follow, because
-  // the box was collapsed. And if the run ENDED meanwhile the clock is stopped, so `pinToBottom`
-  // refuses from here on: the turn's last block was left BELOW the fold, which is what a reader
-  // coming back from another tab saw. A reader who was AT the end when the tab went away finds the
-  // end again; one who had parked stays on their own line (the same permission every other pin
-  // asks for, answered from the geometry read BEFORE the layout went away).
-  const wasAtEnd = follow.resumeFromHidden();
-  // The restore also moves the offset under the browser's hand: the ledger takes it where the reader
-  // was not at the end, so the scroll event that follows is not read as a reader going back.
-  follow.recoverPosition(wasAtEnd, follow.syncLedger);
-});
-inputEl.addEventListener("keydown", (e) => {
-  // The slash menu captures navigation/selection keys while it is open.
-  if (slash.handleKey(e)) return;
-  if (e.key === "Enter" && !e.shiftKey) {
-    e.preventDefault();
-    // The OS's own modifier is a momentary override to Steer; otherwise the toggle decides.
-    steer.holdIfModifier(e);
-    send.press();
-  }
-  if (e.key === "Escape") {
-    // An open modal/overlay owns Esc (the LIFO dispatcher closes the top-most
-    // one); it must NOT also stop the run. When no overlay is open, Esc in the
-    // prompt is the Stop shortcut.
-    if (keyboard.isOverlayVisible()) return;
-    if (!abortBtn.disabled) vscode.postMessage({ type: "abort" });
-  }
-});
 // ── Find in the transcript (⌘F / Ctrl+F) ──
 // A webview has NO native find: the browser's ⌘F belongs to the host window and never reaches
 // the panel, so without this the shortcut does nothing at all here.
@@ -815,6 +758,23 @@ const keyboard = createKeyboard({
   abort: { button: abortBtn, post: () => vscode.postMessage({ type: "abort" }) },
   onKeydown: (handler, capture) => window.addEventListener("keydown", handler, capture),
 });
+
+// ── The prompt's own events ──
+// Paste, drop, the two `input` listeners, the coalesced measure of the box's height, the catch-up
+// of a hidden tab and the two keys the box claims (Enter sends, Esc stops). Built HERE because it
+// reads the slash menu and the key matrix above, and installed in the one place the listeners
+// were: the paste and the drop before the `input` listeners (see prompt-events.ts).
+const promptEvents = createPromptEvents({
+  input: inputEl,
+  attach,
+  resize: resizeInput,
+  slash,
+  typing: { steer, send },
+  keyboard,
+  abort: { button: abortBtn, post: () => vscode.postMessage({ type: "abort" }) },
+  hidden: { turn, subAgents, messages: messagesEl, follow },
+});
+promptEvents.install(window, document);
 
 // ── What is inert while a run works ──
 // The rules live in ./locks (the lock table, the two axes, the padlock), the reading of "is this
