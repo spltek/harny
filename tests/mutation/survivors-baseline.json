@@ -367,8 +367,8 @@
       ]
     },
     "chat-panel": {
-      "measured": "2026-11-13",
-      "mutants": 8,
+      "measured": "2026-12-26",
+      "mutants": 10,
       "survivors": []
     },
     "num-field": {
@@ -1405,6 +1405,16 @@
     "config-limits": {
       "measured": "2026-12-26",
       "mutants": 8,
+      "survivors": []
+    },
+    "workspace-facts": {
+      "measured": "2026-12-26",
+      "mutants": 12,
+      "survivors": []
+    },
+    "session-flags": {
+      "measured": "2026-12-26",
+      "mutants": 41,
       "survivors": []
     }
   }

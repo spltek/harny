@@ -41,13 +41,14 @@ import { debugLog, infoLog } from "../logger";
 import { renderViewHtml } from "./view-html";
 import { usableContext } from "../core/config/context-window";
 import { limitsPayload } from "./config-limits";
+import { workspaceFacts, workspaceReady, workspaceTrusted } from "./workspace-facts";
+import { effectiveMode, sessionFlagsPayload } from "./session-flags";
 import { PanelModalQueue } from "./panel-modal-queue";
 import { Compactor, CompactionSettings, estimateContextTokens } from "../core/sessions/compactor";
 import { CompactionTally } from "../core/sessions/compaction-tally";
 import type { SkillRegistry } from "../core/skills/skill-registry";
 import type { McpManager } from "../core/mcp";
 import type { McpServerConfig } from "../core/config/types";
-import { LOOP_GUARD_FIELD_RANGES, loopGuardPresets } from "../core/agent/loop-guard";
 import type { LoopGuardOptions } from "../core/agent/loop-guard";
 import { DEFAULT_MAX_PARALLEL_SUB_AGENTS } from "../core/agent/agent";
 import type { ContextOverflowEvidence } from "../core/agent/agent";
@@ -756,40 +757,19 @@ export class ChatViewProvider implements WebviewViewProvider {
     await this.openSessionAt(id, folder);
   }
 
-  /** True when exactly one workspace folder is open (sessions are bucketed centrally). */
+  /** True when exactly one workspace folder is open (the rule lives in `workspace-facts`). */
   private workspaceReady(): boolean {
-    return this.options.workspaceReady ? this.options.workspaceReady() : true;
+    return workspaceReady(this.options);
   }
 
   /** Is this window's folder TRUSTED (VS Code Workspace Trust)? Absent = true (see the option). */
   private workspaceTrusted(): boolean {
-    return this.options.workspaceTrusted ? this.options.workspaceTrusted() : true;
+    return workspaceTrusted(this.options);
   }
 
-  /**
-   * The mode a session really runs in — the ONE place trust becomes a mode.
-   *
-   * Restricted Mode (an untrusted folder) can only ever resolve to Analyze: Build is a promise to
-   * write and to run, and that is precisely what Workspace Trust is asked about. Everything
-   * downstream follows from this single answer — the system prompt, the tool list, the preview
-   * contract, the badge under the answer, and the pill in the panel — so the UI can never show a
-   * Build that silently previews. The stored preference is left ALONE: it is the user's choice, and
-   * trusting the folder turns it back on without another click.
-   */
+  /** The mode a session really runs in — the ONE place trust becomes a mode (see `session-flags`). */
   private effectiveMode(mode: "analyze" | "agent"): "analyze" | "agent" {
-    return mode === "agent" && this.workspaceTrusted() ? "agent" : "analyze";
-  }
-
-  /**
-   * How many folders the window has open. The webview needs the NUMBER, not only the
-   * verdict: "no folder" and "three folders" are the same refusal but a different
-   * sentence, and someone looking at three open roots must not be told none is open.
-   */
-  private workspaceFolderCount(): number {
-    if (this.options.workspaceFolderCount) return this.options.workspaceFolderCount();
-    // No reporter (tests, other embedders): derive it from the verdict, so the two can
-    // never contradict each other.
-    return this.workspaceReady() ? 1 : 0;
+    return effectiveMode(mode, this.workspaceTrusted());
   }
 
   async createNew(): Promise<void> {
@@ -2552,7 +2532,6 @@ export class ChatViewProvider implements WebviewViewProvider {
     // The ACTIVE session's effective config: the panel shows what the next send
     // will use, not the host defaults everything else falls back to.
     const cfg = this.effectiveConfig();
-    const active = this.activeRuntime();
     // EVERY provider gets a fetch (declared models or host-only alike): the
     // dropdown shows only the LIVE lists from each host. A provider whose
     // fetch fails shows up red with the error instead of its stale config list.
@@ -2591,55 +2570,38 @@ export class ChatViewProvider implements WebviewViewProvider {
     // The window's root AS IT IS: the home hero must be able to NAME a folder that no
     // longer exists (that is the whole difference between "no folder" and "your folder is
     // gone"), and `currentFolder()` above deliberately hides it from the LIST.
-    const rootPath = this.options.currentFolder ? this.options.currentFolder() : undefined;
+    const workspaceSection = workspaceFacts({
+      reporters: this.options,
+      interactiveHelp: this.interactiveHelp,
+      configHome: this.options.configHome,
+    });
     return {
       provider: cfg.provider,
       activeProvider: sessionProvider,
       model: sessionModel,
       hasKey: !requiresApiKey(cfg),
-      workspaceReady: this.workspaceReady(),
-      workspaceFolderCount: this.workspaceFolderCount(),
       // Restricted Mode travels with the config the panel already receives (no extra message to
       // race the switch view): the view needs it to disable Build, and to know that Analyze was
-      // not the user's click.
-      workspaceTrusted: this.workspaceTrusted(),
-      // Interactive help is a UI preference that must OUTLIVE the webview but never touch disk:
-      // VS Code destroys the page whenever the panel is hidden, so a module-level flag in the view
-      // would silently flip back on every time the side bar was reopened. It rides with the config
-      // the panel already receives (like `workspaceTrusted`) instead of a message that could race
-      // the switch view.
-      interactiveHelp: this.interactiveHelp,
-      ...(rootPath ? { workspaceFolder: rootPath } : {}),
+      // not the user's click. So does Interactive help (see `workspace-facts`).
+      ...workspaceSection,
       models: cfg.availableModels ?? [],
       providerModels,
       modelMissing,
       ...(modelsDevError ? { modelsDevError: true } : {}),
       hostModelErrors,
       noModels,
-      configHome: this.options.configHome ?? "",
       thinkingMode: cfg.thinkingMode,
       thinkingLevel: cfg.thinkingLevel,
-      // CONCRETE mode (never undefined): a fresh session is analyze, so the UI always mirrors
-      // what the agent ACTUALLY enforces (no stale read-only) — including Restricted Mode, where
-      // a stored "agent" preference resolves to analyze and the panel must say so.
-      mode: this.effectiveMode(this.activeRuntime()?.mode ?? "analyze"),
-      parallel: this.activeRuntime()?.parallel === true,
-      // What the RUN is enforcing, as opposed to the choice above: a switch mid-run is accepted
-      // and lands at a turn boundary, and the pill has to show the boundary, not the click.
-      ...(active?.agent.streaming ? { runMode: active.agent.runMode, runParallel: active.agent.runParallel } : {}),
-      // The SESSION's tool scope travels with the config it already receives: a separate message
-      // would have to race the switch view (the webview drops one for a session it is not showing).
-      toolScope: this.activeRuntime()?.toolScope,
-      // The EFFECTIVE cap the agent will use (session override > config > 4).
-      maxParallelSubAgents: this.effectiveParallelCap(),
-      loopGuard: this.activeRuntime()?.loopGuard,
-      loopGuardResponse: this.activeRuntime()?.loopGuardResponse,
-      // The SAVED per-session field values (absent = fall back to the preset).
-      loopGuardParams: this.activeRuntime()?.loopGuardOverrides,
-      // The preset VALUES + the editable RANGES behind the Loop Guard fields,
-      // so the UI never duplicates them (one source of truth in the core).
-      loopGuardPresets: loopGuardPresets(),
-      loopGuardRanges: LOOP_GUARD_FIELD_RANGES,
+      // The session's own switches, the run in flight, compaction and sampling: one section, built
+      // where the rules live (see `session-flags`).
+      ...sessionFlagsPayload({
+        rt,
+        facts: {
+          trusted: this.workspaceTrusted(),
+          parallelCap: this.effectiveParallelCap(),
+          targetPercent: (runtime) => this.targetPercentFor(runtime),
+        },
+      }),
       skills: this.skillCatalog(),
       mcp: { servers: this.providers.readMcpServers?.() ?? {}, statuses: this.mcpStatusesForView() },
       contextWindow: limits.contextWindow,
@@ -2649,31 +2611,12 @@ export class ChatViewProvider implements WebviewViewProvider {
       // The slider SCALE is the model's real max (no global cap): an identified
       // model can go up to its own limit, an unknown one uses the fallback.
       maxContextWindow: limits.maxContextWindow,
-      // Only the session override, so the UI can show "Auto" (undefined) vs
-      // an explicit value. Config-file defaults stay effective but hidden.
-      compactionThresholdPercent: this.activeRuntime()?.compactionThresholdPercent,
-      // The EFFECTIVE landing point plus whether AUTO is in force: the modal shows the number
-      // and whether it is a decision or the derived default (no duplicated rule per side).
-      compactionTargetPercent: rt ? this.targetPercentFor(rt) : undefined,
-      compactionTargetAuto: this.activeRuntime()?.compactionTargetPercent === undefined,
-      // Whether this session keeps its whole transcript across compactions (absent = prune).
-      keepTranscript: rt?.keepTranscript === true,
       // The displayed value may be SMALLER than the slider MIN (a provider's
       // declared maxTokens like 123 must be honoured) but never above the
       // model's real max (`outMax`).
       outputTokens: limits.outputTokens,
       // Same rule for the output scale: the model's real max, else the fallback.
       maxOutputTokens: limits.maxOutputTokens,
-      // Only the session override, so the UI can show "Auto" (undefined) vs
-      // an explicit value. Config-file defaults stay effective but hidden.
-      temperature: this.activeRuntime()?.temperature,
-      presencePenalty: this.activeRuntime()?.presencePenalty,
-      frequencyPenalty: this.activeRuntime()?.frequencyPenalty,
-      topP: this.activeRuntime()?.topP,
-      sampler: this.activeRuntime()?.sampler,
-      contextTokens: this.activeRuntime()?.contextTokens,
-      cachedTokens: this.activeRuntime()?.cachedTokens,
-      cachedWrite: this.activeRuntime()?.cachedWriteTokens,
     };
   }
 
