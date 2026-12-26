@@ -3272,13 +3272,14 @@ describe("ChatViewProvider", () => {
     expect(view.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "config" }));
   });
 
-  it("pushConfig swallows a buildConfig failure (no unhandled rejection)", async () => {
+  it("a config push swallows a buildConfig failure (no unhandled rejection)", async () => {
     const { provider } = buildHarness();
     const { view } = resolveWith(provider);
-    const p = provider as unknown as { buildConfig: () => Promise<unknown>; pushConfig: () => Promise<void> };
+    const p = provider as unknown as { buildConfig: () => Promise<unknown> };
     p.buildConfig = vi.fn().mockRejectedValue(new Error("boom"));
 
-    await expect(p.pushConfig()).resolves.toBeUndefined();
+    provider.refreshConfig();
+    await new Promise((r) => setTimeout(r, 0));
 
     expect(view.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "config" }));
   });

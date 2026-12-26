@@ -80,18 +80,12 @@ import { WorkspaceMessageHandler } from "./message-handlers/workspace-messages";
 import { PanelLifecycleMessageHandler } from "./message-handlers/panel-lifecycle-messages";
 import { ModelLimitStore } from "./model-limit-store";
 import { ModelLimitsResolver, type ModelsDevLimits } from "./model-limits-resolver";
+import { ConfigPush } from "./config-push";
 import { SessionConfigService } from "./session-config-service";
 import { SessionMetaPatches } from "./session-meta-patches";
 import { TokenMetricFlush } from "./token-metric-flush";
 import type { ChatHistory } from "../core/history/chat-history";
 import type { ChatMessage } from "../core/history/types";
-
-/**
- * Coalescing window for BACKGROUND config pushes (see `pushConfigSoon`): a burst
- * of usage reports collapses into one build+post. Small enough to be invisible,
- * large enough to swallow a whole turn's worth of noise from several sessions.
- */
-const CONFIG_COALESCE_MS = 120;
 
 /**
  * Cache-busting token for a file handed to the panel as a URI (the webview bundle, the brand
@@ -132,14 +126,10 @@ export class ChatViewProvider implements WebviewViewProvider {
   private interactiveHelp = false;
   private context: ExtensionContext | undefined;
   private activeId: string | undefined;
-  /** Monotonic id for config pushes: `buildConfig` awaits, so an older push can
-   * resolve AFTER a newer one and would clobber the UI (e.g. revert the mode).
-   * Every push gets a seq; stale results are dropped. */
-  private configSeq = 0;
-  /** Monotonic id for `switchView` posts. SEPARATE from `configSeq` on purpose:
-   * a sibling `pushConfig` (a model-limits adoption, a metrics update) bumps that
-   * counter, and sharing it would let an unrelated push invalidate a legitimate
-   * tab switch. */
+  /** Monotonic id for `switchView` posts. SEPARATE from the config push's ids on
+   * purpose: a sibling config push (a model-limits adoption, a metrics update) takes
+   * one of ITS ids, and sharing the counter would let an unrelated push invalidate a
+   * legitimate tab switch. */
   private switchSeq = 0;
   /** What each HOST's model list was, keyed by endpoint (see {@link HostModelsDeps}). */
   private readonly hostModels: HostModels;
@@ -184,8 +174,8 @@ export class ChatViewProvider implements WebviewViewProvider {
    * 30 s through the env-gated debug log, so it costs nothing with the flag off: the lag
    * histogram is sampled in native code, and the only timer here is the 30 s report. */
   private readonly telemetry = new Telemetry();
-  /** Coalesced config push in flight (see pushConfigSoon). */
-  private configSoonTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The `config` channel: one monotonic id, one coalescing timer (see config-push.ts). */
+  private readonly configPush: ConfigPush;
   /** Sessions whose context-token metric is waiting for its coalesced write. */
   private readonly tokenMetric: TokenMetricFlush;
   /** The one-shot startup vacuum check (cleared on dispose). */
@@ -215,13 +205,13 @@ export class ChatViewProvider implements WebviewViewProvider {
       return;
     }
     if (event.type === "contextAdopted") {
-      if (active) this.pushConfigSoon();
+      if (active) this.configPush.soon();
       return;
     }
     if (event.type === "overflowFinished") {
       if (active && event.compacted) {
         this.refreshTranscript(event.rt);
-        void this.pushConfig();
+        void this.configPush.now();
       }
       return;
     }
@@ -232,7 +222,7 @@ export class ChatViewProvider implements WebviewViewProvider {
         ok: event.compacted,
         sessionId: event.rt.sessionId,
       });
-      this.pushConfigSoon();
+      this.configPush.soon();
     }
   }
   /** A refresh was requested while a modal was open: run it once the queue
@@ -316,8 +306,16 @@ export class ChatViewProvider implements WebviewViewProvider {
       isCurrent: (rt, model) => this.activeRuntime() === rt && rt.model === model,
       save: (id, patch) => sessions.saveSettings(id, patch),
       commit: (persist) => this.commitSetting(persist),
-      pushConfig: () => this.pushConfig(),
+      pushConfig: () => void this.configPush.now(),
       ask: (req) => this.requestPanelModal(req),
+    });
+    // The `config` channel: one id counter, one coalescing timer.
+    this.configPush = new ConfigPush({
+      build: () => this.buildConfig(),
+      post: (config, seq) => {
+        this.view?.webview.postMessage({ type: "config", config, configSeq: seq });
+      },
+      log: (message, error) => debugLog(message, error),
     });
     this.sessionConfigService =
       options.sessionConfig ?? new SessionConfigService({ config: this.config, registry, providers, modelLimits });
@@ -340,7 +338,7 @@ export class ChatViewProvider implements WebviewViewProvider {
       skills: options.skills,
       mcp: options.mcp,
       post: (message) => this.view?.webview.postMessage(message),
-      pushConfig: () => this.pushConfig(),
+      pushConfig: () => this.configPush.now(),
       skillCatalog: () => this.skillCatalog(),
       mcpEditorData: () => this.mcpEditorData(),
       workingIds: () => this.workingIds(),
@@ -355,7 +353,7 @@ export class ChatViewProvider implements WebviewViewProvider {
       mcp: options.mcp,
       activeRuntime: () => this.activeRuntime(),
       post: (message) => this.view?.webview.postMessage(message),
-      pushConfig: () => this.pushConfig(),
+      pushConfig: () => this.configPush.now(),
       fetchHostModels: (provider) => this.hostModels.models(provider),
       ensureModelLimits: (rt, model, provider, alert, adoptedCtx, adoptedOut) =>
         this.modelLimits.ensure(rt, model, provider, alert, adoptedCtx, adoptedOut),
@@ -982,7 +980,7 @@ export class ChatViewProvider implements WebviewViewProvider {
     // Any previously reported cache hit is meaningless for the new layout.
     rt.cachedTokens = 0;
     rt.cachedWriteTokens = 0;
-    void this.pushConfig();
+    void this.configPush.now();
     this.refreshTranscript(rt, true);
   }
 
@@ -1416,7 +1414,7 @@ export class ChatViewProvider implements WebviewViewProvider {
     try {
       const active = this.activeRuntime();
       const seq = ++this.switchSeq;
-      const configSeq = ++this.configSeq;
+      const configSeq = this.configPush.nextSeq();
       const config = await this.buildConfig();
       // A STALER switchView must never be applied: `buildConfig` awaits, and a
       // second switch can start while this one is in flight. Posting the older
@@ -1486,10 +1484,8 @@ export class ChatViewProvider implements WebviewViewProvider {
   dispose(): void {
     this.unsubscribeCompaction();
     this.telemetry.stop();
-    if (this.configSoonTimer !== undefined) {
-      clearTimeout(this.configSoonTimer);
-      this.configSoonTimer = undefined;
-    }
+    // A coalesced config push still waiting goes with the panel.
+    this.configPush.dispose();
     if (this.startupVacuumTimer !== undefined) {
       clearTimeout(this.startupVacuumTimer);
       this.startupVacuumTimer = undefined;
@@ -1625,7 +1621,7 @@ export class ChatViewProvider implements WebviewViewProvider {
     // knows the config just changed, so the write happens here — and only for the rows that
     // actually differ (see reconcileToolScope).
     this.reconcileToolScopes();
-    void this.pushConfig();
+    void this.configPush.now();
   }
 
   /**
@@ -1795,7 +1791,7 @@ export class ChatViewProvider implements WebviewViewProvider {
     }
     // Update the metrics immediately via a lightweight config push (no full
     // HTML rebuild, so the user's input/scroll are preserved).
-    if (this.activeId === rt.sessionId) this.pushConfigSoon();
+    if (this.activeId === rt.sessionId) this.configPush.soon();
     // A message typed while the summary ran was PARKED (see SessionEngine.working): deliver
     // it now. Inside a send this is a no-op — that run drains its own queue at the end.
     await rt.engine.resume(this.enginePort(rt));
@@ -1979,7 +1975,7 @@ export class ChatViewProvider implements WebviewViewProvider {
    *  re-apply, and a flag that decides whether to re-apply is a leftover of the layer. */
   private commitSetting(persist: () => void): void {
     persist();
-    void this.pushConfig();
+    void this.configPush.now();
   }
 
   /**
@@ -2439,7 +2435,7 @@ export class ChatViewProvider implements WebviewViewProvider {
     // Only the ACTIVE session is on screen; the others are re-rendered when the
     // user opens them (their transcript is read off disk).
     if (rt && this.activeId === id) {
-      void this.pushConfig();
+      void this.configPush.now();
       this.refreshTranscript(rt, true);
     }
     // The manage form (if open) shows message counts and dates: refresh its rows.
@@ -2571,7 +2567,7 @@ export class ChatViewProvider implements WebviewViewProvider {
       // The numbers the config shows belong to the ACTIVE session: a hidden
       // session's usage must not trigger a rebuild+post (it used to, for every
       // session, every turn).
-      if (this.activeId === sessionId) this.pushConfigSoon();
+      if (this.activeId === sessionId) this.configPush.soon();
     },
     onSteerApplied: (sessionId, ids) => this.pendingQueue.onSteerApplied(sessionId, ids),
     onPreviewReady: (sessionId, reason) => void this.promptSwitchToBuild(sessionId, reason),
@@ -2909,36 +2905,6 @@ export class ChatViewProvider implements WebviewViewProvider {
       ...(rt.agent.streaming ? { runMode: rt.agent.runMode, runParallel: rt.agent.runParallel } : {}),
       ...(rt.agent.streaming && live ? { liveThinking: live.thinking, liveAnswer: live.answer, liveTurn: live } : {}),
     });
-  }
-
-  /**
-   * Coalesced variant for BACKGROUND config pushes (a usage report from a session
-   * you are not watching, a compaction that is not on screen): N calls in a burst
-   * collapse into ONE build + ONE post. It carries no new information of its own —
-   * the metrics it renders are the ACTIVE session's — so the noisy callers skip it
-   * entirely when they are not the active one.
-   */
-  private pushConfigSoon(): void {
-    if (this.configSoonTimer !== undefined) return;
-    this.configSoonTimer = setTimeout(() => {
-      this.configSoonTimer = undefined;
-      void this.pushConfig();
-    }, CONFIG_COALESCE_MS);
-    this.configSoonTimer.unref?.();
-  }
-
-  private async pushConfig(): Promise<void> {
-    try {
-      const seq = ++this.configSeq;
-      const config = await this.buildConfig();
-      // Drop a STALE result: an older `buildConfig` can resolve after a newer one.
-      if (seq !== this.configSeq) return;
-      this.view?.webview.postMessage({ type: "config", config, configSeq: seq });
-    } catch (e) {
-      // `pushConfig` is fire-and-forget: never let a failure become an
-      // unhandled rejection (the next push recovers the UI).
-      debugLog("pushConfig failed", e);
-    }
   }
 
   /** The editor font size in px (editor.fontSize). Harny's root font follows
