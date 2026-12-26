@@ -38,9 +38,9 @@ import {
   cleanupPlan,
   isRewindable,
   nameTaken,
-  nameTakenAlert,
   type CleanupAnswer,
 } from "./session-cleanup";
+import { askUniqueName, renameMessage, type NamingDeps } from "./session-naming";
 import { branchEnd, branchSettings, contextTokensOf, cutConfirm, cutPlan } from "./transcript-edit";
 import { preparePrompt, rejectMissingModel, type SendPromptDeps } from "./send-prompt";
 import { PanelModalQueue } from "./panel-modal-queue";
@@ -781,13 +781,9 @@ export class ChatViewProvider implements WebviewViewProvider {
       await this.chooseFolder({ kind: "create" });
       return;
     }
-    const name = await this.askName("create");
-    if (name === undefined) return;
-    if (this.sessionNameTaken(name)) {
-      await this.warnNameTaken(name);
-      return;
-    }
-    const rt = this.registry.create(name);
+    const outcome = await askUniqueName(this.namingDeps(), "create");
+    if (outcome.kind !== "accepted") return;
+    const rt = this.registry.create(outcome.name);
     // A NEW session always starts with Parallel OFF (orchestration is opt-in).
     rt.agent.setDelegation(false);
     // …and with every MCP server OFF, WRITTEN explicitly (see ensureToolScope, called on every
@@ -836,8 +832,19 @@ export class ChatViewProvider implements WebviewViewProvider {
     return nameTaken(this.currentFolderSessions(), name, excludeId);
   }
 
-  private async warnNameTaken(name: string): Promise<void> {
-    await this.inPanelAlert(nameTakenAlert(name));
+  /** What the name flows need from the panel (see `session-naming`). */
+  private namingDeps(): NamingDeps {
+    return {
+      hasPanel: () => this.view !== undefined,
+      currentName: (id) => this.sessions.list().find((s) => s.id === id)?.name,
+      panelModal: (req) => this.requestPanelModal(req),
+      nativeInput: async (opts) => {
+        const { window } = await import("vscode");
+        return window.showInputBox(opts);
+      },
+      taken: (name, excludeId) => this.sessionNameTaken(name, excludeId),
+      alert: (opts) => this.inPanelAlert(opts),
+    };
   }
 
   /**
@@ -854,14 +861,10 @@ export class ChatViewProvider implements WebviewViewProvider {
     // pre-request auto-compaction) is work too, and the runtime must not be
     // branched away while a run is being prepared.
     if (this.isWorking(id)) return;
-    const name = await this.askName("branch", id);
-    if (name === undefined) return;
-    if (this.sessionNameTaken(name)) {
-      await this.warnNameTaken(name);
-      return;
-    }
+    const outcome = await askUniqueName(this.namingDeps(), "branch", id);
+    if (outcome.kind !== "accepted") return;
     const loaded = this.sessions.load(id);
-    await this.createBranch(id, name, loaded.messages);
+    await this.createBranch(id, outcome.name, loaded.messages);
   }
 
   /**
@@ -876,16 +879,12 @@ export class ChatViewProvider implements WebviewViewProvider {
     if (!Number.isInteger(index) || index < 0) return;
     const loaded = this.sessions.load(rt.sessionId);
     if (index >= loaded.messages.length) return; // stale bubble, treat as gone
-    const name = await this.askName("branch", rt.sessionId);
-    if (name === undefined) return;
-    if (this.sessionNameTaken(name)) {
-      await this.warnNameTaken(name);
-      return;
-    }
+    const outcome = await askUniqueName(this.namingDeps(), "branch", rt.sessionId);
+    if (outcome.kind !== "accepted") return;
     // Copy the WHOLE turn the clicked reply belongs to, unless that turn is itself
     // damaged: where the copy stops is the module's call (see `branchEnd`).
     const end = branchEnd(loaded.messages, index);
-    await this.createBranch(rt.sessionId, name, loaded.messages.slice(0, end));
+    await this.createBranch(rt.sessionId, outcome.name, loaded.messages.slice(0, end));
   }
 
   /**
@@ -1070,35 +1069,6 @@ export class ChatViewProvider implements WebviewViewProvider {
     if (next) await this.options.pending?.remember(folder, next);
     await this.workspace.open(folder);
     return folder;
-  }
-
-  /**
-   * Ask for a session name through the IN-PANEL modal (blurred overlay), so the
-   * prompt stays in the Harny area. Falls back to the native input box only
-   * when the webview is not resolved yet (e.g. command fired before the panel).
-   */
-  private async askName(mode: "create" | "rename" | "branch", id?: string): Promise<string | undefined> {
-    const current = id ? this.sessions.list().find((s) => s.id === id)?.name : undefined;
-    if (!this.view) {
-      const { window } = await import("vscode");
-      return window.showInputBox({
-        prompt:
-          mode === "rename" ? "Rename session" : mode === "branch" ? "Branch session" : "Name for the new session",
-        value: current ?? "New Session",
-        placeHolder: "Session name",
-        validateInput: (v) => {
-          const name = v.trim();
-          if (!name) return "Name cannot be empty";
-          // For rename the session itself is excluded (keeping its own name);
-          // for create/branch the new name must differ from EVERY session.
-          return this.sessionNameTaken(name, id)
-            ? "A session with this name already exists in this workspace — pick another name."
-            : undefined;
-        },
-      });
-    }
-    const v = await this.requestPanelModal({ kind: "name", mode, id, current });
-    return typeof v === "string" ? v : undefined;
   }
 
   /**
@@ -1929,44 +1899,17 @@ export class ChatViewProvider implements WebviewViewProvider {
   }
 
   /**
-   * THIS session's own runtime overrides. Everything here is derived from the
-   * session's runtime + the named provider entry, so it can be re-derived at any
-   * time and never has to be reconciled between sessions.
-   *
-   * `rt` is a PARAMETER, deliberately: this used to read `activeRuntime()`, i.e.
-   * the tab the view was showing. An agent re-reads its config at EVERY turn, so
-   * deriving a session's overrides from the visible tab meant switching tabs (or
-   * opening a new one, which CLEARED the shared layer) rewrote the next request of
-   * a run happening elsewhere — wrong model, wrong samplers, and no
-   * `x-opencode-session` (400 MissingSessionID on strict hosts).
+   * Rename a session in place: the store takes the new name, the panel repaints that ONE row with
+   * {@link renameMessage} (no full HTML rebuild, so the streaming UI survives).
    */
-  /**
-   * Rename a session in place (lightweight DOM update posted to the view, NO
-   * full HTML rebuild, so streaming UI is preserved). Also carries the new
-   * timestamps so the sessions list can refresh its dates without a rebuild.
-   */
-  updateSessionName(id: string, name: string): void {
-    const summary = this.sessions.rename(id, name);
-    this.view?.webview.postMessage({
-      type: "renameSession",
-      id,
-      name,
-      createdAt: summary.createdAt,
-      updatedAt: summary.updatedAt,
-    });
-  }
-
   private async renameSession(id: string): Promise<void> {
     // The ✎ buttons are DISABLED while the session works (silent guard).
     if (this.isWorking(id)) return;
-    const name = await this.askName("rename", id);
-    if (name === undefined) return;
-    // Same-name renames are allowed (self excluded); any OTHER collision is not.
-    if (this.sessionNameTaken(name, id)) {
-      await this.warnNameTaken(name);
-      return;
-    }
-    this.updateSessionName(id, name);
+    // Same-name renames are allowed (the session excludes ITSELF); any OTHER collision is not.
+    const outcome = await askUniqueName(this.namingDeps(), "rename", id, id);
+    if (outcome.kind !== "accepted") return;
+    const summary = this.sessions.rename(id, outcome.name);
+    this.view?.webview.postMessage(renameMessage(id, outcome.name, summary));
   }
 
   private async deleteSession(id: string): Promise<void> {

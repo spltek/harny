@@ -234,7 +234,7 @@ undo is now gated on `msg.action === "send"`, and the redundant `turn.flush()`/`
       a "Pending attachments" block describing `attachments.ts` from three sections away) gone.
       No behaviour moved: 5059 tests, 235 files, green
 
-## Phase 5 — tranche C: `chat-view.ts` (3.429 → 2.437 lines)
+## Phase 5 — tranche C: `chat-view.ts` (3.429 → 2.380 lines)
 
 One commit per slice, module + tests + Stryker conf + `mutate:<name>` + baseline at 0; the pace is
 now BLOCKS (a whole 150-250 line block per commit, one Stryker run, the `chat-panel` anchor checked
@@ -273,10 +273,17 @@ with a `diff` against `git show HEAD:` and measured again only when the text cha
       config edit invalidates, `staleScopes`; and the servers + statuses pair the panel reads with
       every tool flagged, `mcpView`. There, `off` and `analyzeFlag` are this session's answers and
       `readOnly` is what Analyze will do, server declaration included; 0 deps, 52 mutants = 100%
+- [x] session naming: `session-naming` — asking for a name on BOTH surfaces (the panel's modal, the
+      native box as fallback: `NAME_PROMPT`, `nameInputError`, `nameModalRequest`) and the ONE
+      decision every gesture makes, `askUniqueName`. Two parameters, not one, because the collision
+      check ignores the session being RENAMED and nothing else: a branch copies a session and may
+      not take its name (passing the source's id as the exclusion made `branchSession` accept the
+      duplicate). The rename post moved too, `renameMessage`; 6 deps, 47 mutants = 100%; the
+      `updateSessionName` orphan doc and its two dead wrappers are gone, 2.437 → 2.380 lines
 - [ ] remaining blocks, by size: `constructor` + field wiring (253), `enginePort` (~180),
-      `updateSessionName` + branch/truncate/rewrite (~200),
-      `effectiveConfig` + config helpers (~110), `compactNow` + compaction wrappers (~120),
-      `refresh` + `buildHtml` + `postSwitchView` (~180), `onMessage` wiring + `refreshConfig` (~140)
+      branch/truncate/rewrite (~190), `effectiveConfig` + config helpers (~110),
+      `compactNow` + compaction wrappers (~120), `refresh` + `buildHtml` + `postSwitchView` (~180),
+      `onMessage` wiring + `refreshConfig` (~140)
 - [x] session row edits: `session-cleanup` — the three-answer question (`cleanupMessage`,
       `cleanupPickItems`, `cleanupPanelRequest`), the two answer mappings, the plan
       (`cleanupPlan` + `isRewindable`, which owns the “no checkpoint → no rewind” refusal) and the
