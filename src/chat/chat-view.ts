@@ -35,14 +35,13 @@ import {
   cleanupMessage,
   cleanupPanelRequest,
   cleanupPickItems,
-  cleanupPlan,
-  isRewindable,
   nameTaken,
   type CleanupAnswer,
 } from "./session-cleanup";
 import { askUniqueName, renameMessage, type NamingDeps } from "./session-naming";
 import { folderSessions, managerPayload, sessionRows, type SessionRow } from "./session-list";
-import { branchEnd, branchSettings, contextTokensOf, cutConfirm, cutPlan } from "./transcript-edit";
+import { deleteSessionFlow, type RemovalOutcome, type SessionRemovalDeps } from "./session-removal";
+import { branchEnd, branchSettings, cutConfirm, cutPlan } from "./transcript-edit";
 import { preparePrompt, rejectMissingModel, type SendPromptDeps } from "./send-prompt";
 import { PanelModalQueue } from "./panel-modal-queue";
 import { Compactor, CompactionSettings, estimateContextTokens } from "../core/sessions/compactor";
@@ -70,7 +69,6 @@ import { SessionConfigService } from "./session-config-service";
 import { SessionMetaPatches } from "./session-meta-patches";
 import { TokenMetricFlush } from "./token-metric-flush";
 import type { ChatHistory } from "../core/history/chat-history";
-import type { ChatMessage } from "../core/history/types";
 
 /**
  * Cache-busting token for a file handed to the panel as a URI (the webview bundle, the brand
@@ -431,7 +429,7 @@ export class ChatViewProvider implements WebviewViewProvider {
       branchSession: (id) => this.branchSession(id),
       branchAt: (index) => this.branchAt(index),
       truncateAt: (index) => this.truncateAt(index),
-      deleteSession: (id) => this.deleteSession(id),
+      deleteSession: async (id) => this.finishRemoval(id, await deleteSessionFlow(this.removalDeps(), id)),
       sessionsManagerPayload: (show) => this.sessionsManagerPayload(show),
       dropPendingSessionMeta: () => this.sessionMeta.drop(),
       sessionsForView: () => this.sessionsForView(),
@@ -825,6 +823,42 @@ export class ChatViewProvider implements WebviewViewProvider {
       taken: (name, excludeId) => this.sessionNameTaken(name, excludeId),
       alert: (opts) => this.inPanelAlert(opts),
     };
+  }
+
+  /** What the three destructive answers need from the panel (see `session-removal`). */
+  private removalDeps(): SessionRemovalDeps {
+    return {
+      registry: this.registry,
+      sessions: this.sessions,
+      detach: (id) => this.streamTee.detach(id),
+      pending: this.pendingQueue,
+      working: (id) => this.isWorking(id),
+      ask: (name, rewindable) => this.askSessionCleanup(name, rewindable),
+      alert: (opts) => void this.inPanelAlert(opts),
+    };
+  }
+
+  /** Paint what the 🗑 gesture did: config, transcript, tab, manager form — no more than that. */
+  private async finishRemoval(id: string, outcome: RemovalOutcome): Promise<void> {
+    if (outcome.action === "none") return;
+    void this.dbVacuum.suggest();
+    if (outcome.action === "rewritten") {
+      const rt = this.registry.get(id);
+      // Only the ACTIVE session is on screen; the others are re-rendered when the user opens
+      // them (their transcript is read off disk).
+      if (rt && this.activeId === id) {
+        void this.configPush.now();
+        this.refreshTranscript(rt, true);
+      }
+      // The manage form (if open) shows message counts and dates: refresh its rows.
+      this.pushSessionsManager();
+      return;
+    }
+    if (this.activeId === id) this.activeId = outcome.nextActive;
+    this.resubscribe();
+    await this.postSwitchView();
+    // The manage-sessions form (if open) must drop the deleted row too.
+    this.pushSessionsManager();
   }
 
   /**
@@ -1775,59 +1809,6 @@ export class ChatViewProvider implements WebviewViewProvider {
     this.view?.webview.postMessage(renameMessage(id, outcome.name, summary));
   }
 
-  private async deleteSession(id: string): Promise<void> {
-    const existing = this.sessions.list().find((s) => s.id === id);
-    // The 🗑 buttons are DISABLED while the session works (silent guard).
-    if (this.isWorking(id)) return;
-    const messages = this.transcriptOf(id);
-    // "Rewind" needs a checkpoint to rewind TO: a session that never compacted is
-    // offered the other two answers and says why this one is unavailable.
-    const answer = await this.askSessionCleanup(existing?.name ?? id, isRewindable(messages));
-    if (answer === undefined) return;
-    // The dialog is HUMAN time — the user reads, decides, maybe walks away — and the session
-    // can start working during it (a background turn finishes, a timer fires, another panel
-    // sends). The guard at the top ran BEFORE that wait: it is asked AGAIN here, because all
-    // three answers destroy a transcript, and doing it under a live run is exactly how a
-    // deleted session came back (the run kept writing and `saveMessages` recreated the row)
-    // and how a rewrite swallowed the turn that had just started.
-    if (this.isWorking(id)) {
-      void this.inPanelAlert({
-        kind: "error",
-        title: "Session is working",
-        message: `"${existing?.name ?? id}" started working while the dialog was open. Stop it first, then try again.`,
-      });
-      return;
-    }
-    // `messages` is the snapshot read BEFORE the dialog: re-read it, so an answer means
-    // "everything up to now" rather than "everything up to when the question was asked".
-    // What the answer MEANS for that transcript is the module's call (see `session-cleanup`).
-    const plan = cleanupPlan(answer, this.transcriptOf(id));
-    if (plan.action === "rewrite") {
-      this.rewriteTranscript(id, plan.messages);
-      return;
-    }
-    if (plan.action === "none") return;
-    // DELETE, in the ONE order that cannot resurrect the row — the same order `closeTab`
-    // uses: detach the live stream and CLOSE the runtime (its history flushes and
-    // unsubscribes; nothing is left able to write) BEFORE the row goes, then drop the queue
-    // so a parked message cannot fire into a session that no longer exists.
-    this.streamTee.detach(id);
-    this.registry.close(id);
-    this.pendingQueue.drop(id);
-    if (this.activeId === id) {
-      this.activeId = undefined;
-      if (this.registry.listOpenIds().length > 0) {
-        this.activeId = this.registry.listOpenIds()[this.registry.listOpenIds().length - 1];
-      }
-    }
-    this.sessions.remove(id);
-    void this.dbVacuum.suggest();
-    this.resubscribe();
-    await this.postSwitchView();
-    // The manage-sessions form (if open) must drop the deleted row too.
-    this.pushSessionsManager();
-  }
-
   /**
    * The 🗑 question, with THREE answers instead of two: delete the session, rewind
    * it to its first compaction summary, or empty its transcript.
@@ -1848,61 +1829,6 @@ export class ChatViewProvider implements WebviewViewProvider {
       return cleanupAnswerFromPick(r);
     }
     return cleanupAnswer(await this.requestPanelModal(cleanupPanelRequest(name, rewindable)));
-  }
-
-  /**
-   * The session's messages as the UI has them: the LIVE array when the session is
-   * open, the stored one otherwise (the manager form can act on a closed session).
-   */
-  private transcriptOf(id: string): ChatMessage[] {
-    const rt = this.registry.get(id);
-    if (rt) return rt.agent.getMessages();
-    try {
-      return this.sessions.load(id).messages;
-    } catch (e) {
-      debugLog("cannot read the transcript", id, e);
-      return [];
-    }
-  }
-
-  /**
-   * Replace a session's transcript with `kept`, keeping the SESSION (name,
-   * settings, tab, position in the list): the shared body of "rewind" and "empty".
-   *
-   * Same bookkeeping as a ✂ cut down to zero messages — persist with `replace`,
-   * re-estimate the context metric from what is left, drop the cache counters
-   * (they described a prefix that no longer exists) — and it works for a CLOSED
-   * session too: only the store is touched then.
-   */
-  private rewriteTranscript(id: string, kept: ChatMessage[]): void {
-    const rt = this.registry.get(id);
-    if (rt) {
-      rt.history.rebuild(kept);
-    } else {
-      // Closed session: nobody holds its token, so read the one on the row. The gap between this
-      // read and the write is a single statement away — smaller than any conflict it could hide —
-      // and a rebuild is the destructive write, so leaving it unguarded is worse.
-      this.sessions.saveMessages(id, kept, { replace: true, revision: this.sessions.summary(id)?.revision });
-    }
-    // Measured on what the MODEL will see: the window opens at the newest
-    // checkpoint, which after a rewind IS the summary that was kept.
-    const tokens = contextTokensOf(kept);
-    this.sessions.saveSettings(id, { contextTokens: tokens });
-    if (rt) {
-      rt.history.replace(kept);
-      rt.contextTokens = tokens;
-      rt.cachedTokens = 0;
-      rt.cachedWriteTokens = 0;
-    }
-    void this.dbVacuum.suggest();
-    // Only the ACTIVE session is on screen; the others are re-rendered when the
-    // user opens them (their transcript is read off disk).
-    if (rt && this.activeId === id) {
-      void this.configPush.now();
-      this.refreshTranscript(rt, true);
-    }
-    // The manage form (if open) shows message counts and dates: refresh its rows.
-    this.pushSessionsManager();
   }
 
   /**

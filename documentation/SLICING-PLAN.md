@@ -234,7 +234,7 @@ undo is now gated on `msg.action === "send"`, and the redundant `turn.flush()`/`
       a "Pending attachments" block describing `attachments.ts` from three sections away) gone.
       No behaviour moved: 5059 tests, 235 files, green
 
-## Phase 5 — tranche C: `chat-view.ts` (3.429 → 2.243 lines)
+## Phase 5 — tranche C: `chat-view.ts` (3.429 → 2.169 lines)
 
 One commit per slice, module + tests + Stryker conf + `mutate:<name>` + baseline at 0; the pace is
 now BLOCKS (a whole 150-250 line block per commit, one Stryker run, the `chat-panel` anchor checked
@@ -295,10 +295,18 @@ with a `diff` against `git show HEAD:` and measured again only when the text cha
       request's budget, both already extracted) went with them: no behaviour change, no new module,
       no mutants, 2.360 → 2.243 lines
 - [ ] remaining blocks, by size: `constructor` + field wiring (253), `buildConfig` + `buildHtml`
-      (~250), branch/truncate/rewrite (~190), `deleteSession` + `rewriteTranscript` + `transcriptOf`
-      (~135), `enginePort` (~96). These are all provider-bound: they need a documented derogation to
-      the 8-dep ceiling (they read the provider's registry, sessions, view and active tab), so each
-      one says WHY it crosses it
+      (~250), branch/truncate/rewrite (~190), `enginePort` (~96). These are all provider-bound:
+      they need a documented derogation to the 8-dep ceiling (they read the provider's registry,
+      sessions, view and active tab), so each one says WHY it crosses it
+- [x] session removal: `session-removal` — the three destructive answers carried out
+      (`transcriptOf`, `rewriteTranscript`, `deleteSessionFlow`), in the ONE order that cannot
+      resurrect the row (detach the stream → close the runtime → drop the queue → remove the row)
+      and with the "is it working" guard asked TWICE, before and after the dialog, because the
+      dialog is human time and a run can start behind it. Seven deps, one module, and the painting
+      stays in the panel: the flow RETURNS what it did (`RemovalOutcome`: `none` | `rewritten` |
+      `removed` + `nextActive`, the last open id or nothing) and `finishRemoval` repaints exactly
+      that much — the split the 8-dep guard forces, and the reason no collaborator was invented just
+      to post a message. 69 mutants = 100%, 2.243 → 2.169 lines
 - [x] session row edits: `session-cleanup` — the three-answer question (`cleanupMessage`,
       `cleanupPickItems`, `cleanupPanelRequest`), the two answer mappings, the plan
       (`cleanupPlan` + `isRewindable`, which owns the “no checkpoint → no rewind” refusal) and the
