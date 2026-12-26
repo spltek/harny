@@ -120,32 +120,12 @@ import { label } from "../../i18n";
 
 // Every node the panel drives, looked up once and named (see elements.ts).
 const els = collectElements(document);
+/** The one host bridge every collaborator posts through. */
+const post = (message: unknown): void => vscode.postMessage(message);
 // The request-envelope widgets (context/output sliders, the three sampling steppers, the footer
 // metrics): they live in model-controls.ts, which owns their CAPS and their messages.
-const modelControls = createModelControls({
-  post: (message) => vscode.postMessage(message),
-  setTip,
-  clearTip,
-});
-const {
-  ctxRange,
-  ctxValue,
-  outRange,
-  outValue,
-  sampRange,
-  sampValue,
-  sampAuto,
-  samplerTemp,
-  samplerTopp,
-  presenceRange,
-  presenceValue,
-  presenceAuto,
-  freqRange,
-  freqValue,
-  freqAuto,
-} = modelControls.els;
-// The gear's own note: the lock table below puts a tooltip on the button, and the policy card
-// (`compaction-policy.ts`) only writes the text between Compact and the gear.
+const modelControls = createModelControls({ post, setTip, clearTip });
+const mEls = modelControls.els;
 
 const init = readInit(document);
 
@@ -168,16 +148,8 @@ const transcriptActions = createTranscriptActions({
 });
 const { update: updateTranscriptActions, collapseAll: collapseAllSections, revealForMatch } = transcriptActions;
 
-// ── The live turn ──
-// The streaming surfaces and the state that decides which of them a chunk belongs to live in
-// `live-turn.ts`; the tool bubbles still in flight — and the replay of a run's projection — in
-// `pending-tools.ts`. The panel keeps only the WIRING: when a call opens, ends, is replayed.
-
-// ── Pending attachments: files picked via the "+" button, dropped or pasted and queued
-// for the next send. Per session (they belong to that session's draft) and PERSISTED across a
-// webview reload — see composition.ts for the size budget. The queue, the chips and the
-// three gestures live in attachments.ts. ──
-// Every bubble the transcript grows is built here; the panel only decides WHERE and WHEN.
+// Every bubble the transcript grows is built here; the panel only decides WHERE and WHEN — the
+// queue of the pending MESSAGES is `pending-section.ts`'s own section below.
 const bubbles = createBubbles({
   messages: els.messagesEl,
   renderMarkdown,
@@ -194,7 +166,7 @@ const promptBox = createPromptBox({ input: els.inputEl, slash: { update: () => s
 const { resize: resizeInput, insert: insertIntoPrompt, focus: focusPrompt } = promptBox;
 
 const attach = createAttachments({
-  post: (message) => vscode.postMessage(message),
+  post,
   setTip,
   openImage: bubbles.openImageLightbox,
   insertPrompt: insertIntoPrompt,
@@ -223,12 +195,7 @@ const compositions = createCompositions({
 // ── The page's own furniture ──
 // The switch veil, the interactive-help switch and the id counter of the queued messages belong to
 // the PAGE, not to a session (see page-gestures.ts). Built BEFORE the lists that raise the veil.
-const gestures = createPageGestures({
-  veil: els.switchVeil,
-  helpToggle: els.helpToggle,
-  setHelpEnabled,
-  post: (message) => vscode.postMessage(message),
-});
+const gestures = createPageGestures({ veil: els.switchVeil, helpToggle: els.helpToggle, setHelpEnabled, post });
 
 // ── Sessions list ──
 // The rows, their two shapes (open a session / pick the folder it lives in) and the search that
@@ -243,7 +210,7 @@ const sessionsChrome = createSessionsChrome({
   list: els.sessionsEl,
   searchRow: els.sessionSearchRow,
   head: els.sessionHead,
-  post: (message) => vscode.postMessage(message),
+  post,
   workingIds: () => clock.workingIds(),
   // Read lazily: the strip is built a few lines below, and only a working session's × is locked.
   applyTabLocks: () => tabs.applyLocks(),
@@ -251,12 +218,7 @@ const sessionsChrome = createSessionsChrome({
 const { setExpanded: setSessionsExpanded, applyWorkingRows } = sessionsChrome;
 const sessionList = createSessionList(
   { list: els.sessionsEl, search: els.sessionSearchInput },
-  {
-    post: (message) => vscode.postMessage(message),
-    clock,
-    veil: gestures.showVeil,
-    collapse: () => setSessionsExpanded(false),
-  },
+  { post, clock, veil: gestures.showVeil, collapse: () => setSessionsExpanded(false) },
 );
 const { render: renderSessions, applySearch: applySessionSearch } = sessionList;
 
@@ -264,14 +226,7 @@ const { render: renderSessions, applySearch: applySessionSearch } = sessionList;
 // The strip and what it does to itself — the tabs, the wheel that scrolls it sideways, the drag
 // that reorders them, the lock a working session holds over its own × — live in `tabs.ts`. The
 // panel keeps the state the tabs read (see the deps) and decides WHEN to draw.
-const tabs = createTabs(
-  { strip: els.tabsEl },
-  {
-    post: (message) => vscode.postMessage(message),
-    clock,
-    veil: gestures.showVeil,
-  },
-);
+const tabs = createTabs({ strip: els.tabsEl }, { post, clock, veil: gestures.showVeil });
 const { render: renderTabs } = tabs;
 
 // ── Chat rendering engine ──
@@ -297,7 +252,7 @@ const homeShell = createHomeShell({
   messages: els.messagesEl,
   init,
   workspace: () => clock.workspace(),
-  post: (msg) => vscode.postMessage(msg as Parameters<typeof vscode.postMessage>[0]),
+  post,
   afterPaint: updateTranscriptActions,
   expandSessions: () => setSessionsExpanded(true),
 });
@@ -338,7 +293,7 @@ const focus = createFocus({
 /** The sub-agent bubbles: chip, nested live log, report — see `subagent-bubbles.ts`. */
 const subAgents = createSubAgentBubbles({
   container: els.messagesEl,
-  post: (message) => vscode.postMessage(message),
+  post,
   setBodyFold,
   phaseLockPulse,
   throttledMd: createThrottledMd,
@@ -377,7 +332,7 @@ const pending = createPendingSection({
   head: els.pendingHead,
   headText: els.pendingHeadText,
   area: els.pendingArea,
-  post: (message) => vscode.postMessage(message),
+  post,
   // The SAME renderer a user bubble uses for its attachments, so the previews inside
   // a pending message are identical to the ones it will show once delivered.
   renderAttachments: (host, item) => {
@@ -420,7 +375,7 @@ const send = createSend({
   turn,
   run: { active: () => runChrome.isActive(), start: () => runChrome.setStreaming(true) },
   wire: {
-    post: (message) => vscode.postMessage(message),
+    post,
     nextPendingId: () => gestures.nextPendingId(),
     mode: () => steer.mode(),
     renderHint: () => steer.render(),
@@ -473,10 +428,7 @@ installContextMenu(document, { clipboard, isMac: isMacPlatform });
 
 // The bubble pill (copy key + branch/cut key), lifted out whole: it asked `view.ts` for nothing but
 // the clipboard and the host post.
-const bubbleActions = createBubbleActions({
-  clipboard,
-  post: (message) => vscode.postMessage(message),
-});
+const bubbleActions = createBubbleActions({ clipboard, post });
 
 // The transcript's renderers (see transcript-render.ts). Built here — after the pieces they paint
 // with, before the handlers that rebuild the transcript — and asked, never reached into.
@@ -511,11 +463,7 @@ const pageWiring = createPageWiring({
     messages: els.messagesEl,
     pendingArea: els.pendingArea,
   },
-  host: {
-    state: () => vscode.getState() as object | undefined,
-    save: (state) => vscode.setState(state),
-    post: (message) => vscode.postMessage(message),
-  },
+  host: { state: () => vscode.getState() as object | undefined, save: (state) => vscode.setState(state), post },
   stack: { body: document.body },
   transcript: { collapseAll: collapseAllSections, updateActions: updateTranscriptActions },
   focus,
@@ -529,30 +477,27 @@ pageWiring.install(window);
 // the bubble is created (send/compactStart), so they pulse in sync. No LED
 // indicator anymore — the tone is the color/label of the bubble + this blink.
 // The two in-panel dialogs the host asks for: `modal` in, `modalResponse` out (modals.ts).
-const alertDialog = createAlertModal({ post: (m) => vscode.postMessage(m) });
-const nameDialog = createNameModal({ post: (m) => vscode.postMessage(m), sessions: () => clock.sessions() });
+const alertDialog = createAlertModal({ post });
+const nameDialog = createNameModal({ post, sessions: () => clock.sessions() });
 
 // DB compaction (VACUUM): the modal, the report and the "All sessions" knobs live in db-vacuum.ts.
-const dbVacuum = createDbVacuum({ post: (m) => vscode.postMessage(m) });
+const dbVacuum = createDbVacuum({ post });
 // The all-sessions window (gear next to New session): rows, search and the VACUUM report (see
 // sessions-manager.ts).
 const sessionsManager = createSessionsManager({
-  post: (m) => vscode.postMessage(m),
+  post,
   renderVacuum: (stats, threshold, minFreeMB) => dbVacuum.renderManage(stats, threshold, minFreeMB),
 });
 
 // ── Providers & Models editor (gear button) ──
-const providersController = createProvidersController({
-  post: (message) => vscode.postMessage(message),
-  isBusy: sessionBusy,
-});
+const providersController = createProvidersController({ post, isBusy: sessionBusy });
 
 // ── Guardrails card: per-session parallel cap + Loop Guard sensitivity ──
 // The card lives in `./guardrails` now: the cap slider and its box, the sensitivity radios, the
 // ``Include response`` flag and the per-level fields. This module keeps the card's grid slot and
 // its rows in the lock table below.
 const guardrails = createGuardrails({
-  post: (message) => vscode.postMessage(message),
+  post,
   setTip,
   label,
   activeId: () => clock.activeId(),
@@ -561,16 +506,12 @@ const guardrails = createGuardrails({
 // ── Slash menu: skill autocomplete (only when the prompt STARTS with "/") ──
 // The menu owns the filtered rows, the highlighted one and the skill list the host last sent; the
 // panel owns the two things it writes the query into and over (see slash-menu.ts).
-const slash = createSlashMenu({
-  menu: els.slashMenu,
-  input: els.inputEl,
-  resize: resizeInput,
-});
+const slash = createSlashMenu({ menu: els.slashMenu, input: els.inputEl, resize: resizeInput });
 /** The config panel: what a `config` push paints below the transcript — the guardrails card,
  *  the skill chips, this session's tool scope, the MCP card / popover / editor and the thinking
  *  radios, with the scope in the ONE place the switches read it (see config-panel.ts). */
 const configPanel = createConfigPanel({
-  post: (message) => vscode.postMessage(message as never),
+  post,
   runActive: () => runChrome.isActive(),
   sessionBusy: () => sessionBusy(),
   guardrails,
@@ -638,10 +579,9 @@ const promptEvents = createPromptEvents({
 promptEvents.install(window, document);
 
 // ── What is inert while a run works ──
-// The rules live in ./locks (the lock table, the two axes, the padlock), the reading of "is this
-// session running" and the single pass every path to a run goes through in ./lock-wiring. It is
-// built BEFORE the policy whose locks it re-patches, and reads the run's chrome lazily: BOTH
-// halves of "busy" — the run in flight and the host's working list — are edges it must see.
+// The rules live in ./locks, the reading of "is this session running" and the pass every path to a
+// run goes through in ./lock-wiring: built BEFORE the policy whose locks it re-patches, and reading
+// the run's chrome lazily — BOTH halves of "busy" are edges it must see.
 const lockWiring = createLockWiring({
   controls: {
     model: els.modelBtn,
@@ -650,23 +590,23 @@ const lockWiring = createLockWiring({
     parallel: els.parallelBtn,
     compact: els.compactBtn,
     compactSettings: els.compactSettingsBtn,
+    // The sliders and the numbers beside them: a typed value is the same decision as a dragged one.
     envelope: [
-      ctxRange,
-      ctxValue,
-      outRange,
-      outValue,
-      sampRange,
-      // …and the number beside it: a typed value is the same decision as a dragged one.
-      sampValue,
-      sampAuto,
-      samplerTemp,
-      samplerTopp,
-      presenceRange,
-      presenceValue,
-      presenceAuto,
-      freqRange,
-      freqValue,
-      freqAuto,
+      mEls.ctxRange,
+      mEls.ctxValue,
+      mEls.outRange,
+      mEls.outValue,
+      mEls.sampRange,
+      mEls.sampValue,
+      mEls.sampAuto,
+      mEls.samplerTemp,
+      mEls.samplerTopp,
+      mEls.presenceRange,
+      mEls.presenceValue,
+      mEls.presenceAuto,
+      mEls.freqRange,
+      mEls.freqValue,
+      mEls.freqAuto,
       guardrails.parRange,
       guardrails.parValue,
       ...guardrails.lgRadios,
@@ -711,7 +651,7 @@ const policy = createPolicy({
     modeItems: els.modeItems,
     parallelBtn: els.parallelBtn,
   },
-  post: (message) => vscode.postMessage(message),
+  post,
   setTip,
   focusPrompt,
   streaming: () => runChrome.isActive(),
@@ -739,11 +679,7 @@ const runChrome = createRunChrome({
 });
 
 // ── Model dropdown (all providers, declared or detected from the host) ──
-const modelController = createModelController({
-  button: els.modelBtn,
-  post: (message) => vscode.postMessage(message),
-  focusPrompt,
-});
+const modelController = createModelController({ button: els.modelBtn, post, focusPrompt });
 
 els.compactBtn.addEventListener("click", () => vscode.postMessage({ type: "compact" }));
 
@@ -752,7 +688,7 @@ els.compactBtn.addEventListener("click", () => vscode.postMessage({ type: "compa
 // that label is the TRIGGER (the automatic compaction), never the landing point: that one is just
 // how much survives the cut.
 const compactionCard = createCompactionPolicy({
-  post: (m) => vscode.postMessage(m),
+  post,
   setLabel: (text) => {
     els.compactThresholdLabel.textContent = text;
   },
@@ -815,11 +751,7 @@ const sessionRoutes = createSessionRoutes({
 // three tables it spreads in (see host-routes.ts).
 const hostRoutes = createHostRoutes({
   clock,
-  tables: {
-    stream: streamMessages.handlers,
-    config: configRoutes.handlers,
-    sessions: sessionRoutes.handlers,
-  },
+  tables: { stream: streamMessages.handlers, config: configRoutes.handlers, sessions: sessionRoutes.handlers },
   find,
   attach,
   show,
@@ -849,10 +781,7 @@ installRangeFills();
 // the veil before the `ready` — lives in boot.ts, with the reason for each line.
 boot({
   page: { body: document.body, toggle: els.ctlToggle, installTips },
-  host: {
-    state: () => vscode.getState() as { controlsCollapsed?: boolean } | undefined,
-    post: (message) => vscode.postMessage(message),
-  },
+  host: { state: () => vscode.getState() as { controlsCollapsed?: boolean } | undefined, post },
   compositions,
   focus,
   session: {
