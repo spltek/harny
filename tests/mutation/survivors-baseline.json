@@ -1301,6 +1301,11 @@
       "measured": "2026-12-26",
       "mutants": 27,
       "survivors": []
+    },
+    "turn-end": {
+      "measured": "2026-12-26",
+      "mutants": 12,
+      "survivors": []
     }
   }
 }

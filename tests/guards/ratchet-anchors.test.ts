@@ -34,16 +34,9 @@ const ANCHORS: Record<string, string[]> = {
     // session-show.ts (`refresh`), whose own config mutates the file and pins it at 100%.
     "const wasAtEnd = follow.resumeFromHidden();",
     "follow.recoverPosition(wasAtEnd, follow.syncLedger);",
-    // the state is DERIVED, and every message that ends the turn releases the session it was
-    // working on: the two sentences that keep the Follow from outliving its own run
-    "function endTurn(): void {",
-    // …and the CLOSE takes the end BEFORE it stops the clock: the pin is the statement the whole
-    // half-track repair is, so a range that slides off it must fail here, not ratchet nothing
-    "follow.recoverPosition(follow.following());",
-    "function releaseActive(): void {",
-    // the release is the CLOCK's now (session-clock.ts, tested at 100%): the panel still says WHO
-    // ended, and the range must keep covering the sentence that says it
-    "clock.release();",
+    // (a turn ENDING — `endTurn` and `releaseActive`: the unconditional release, the two halves it
+    // drops and the last-paint repair that must come BEFORE them — moved WHOLE to turn-end.ts,
+    // whose own config mutates the file and pins it at 100%: no range, no anchor)
     // (the `status` handler that used to sit in this range — the busy list the host sends, the
     // release when it says this session stopped, the patch and the flag — moved WHOLE to
     // host-routes.ts, whose own config mutates the file and pins it at 100%: no range, no anchor)
