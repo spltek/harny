@@ -36,6 +36,7 @@ const ROUTER_MODULES = readdirSync(new URL("./message-handlers/", HERE))
  */
 const WEBVIEW_MODULES = [
   "./webview/view.ts",
+  "./webview/send.ts",
   "./webview/bubble-actions.ts",
   "./webview/transcript-render.ts",
   "./webview/config-panel.ts",

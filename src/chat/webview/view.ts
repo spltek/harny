@@ -35,6 +35,9 @@ import { createCompositions, draftKey } from "./composition";
 import { createPolicy } from "./policy";
 import { createSlashMenu } from "./slash-menu";
 import { createSteer, isMacPlatform } from "./steer";
+// What the two send gestures do with the message as it stands — the refusal, the queue and the
+// optimistic bubble (see send.ts).
+import { createSend } from "./send";
 import { createLockTable, type LockSnapshot } from "./locks";
 // The two shells the panel shows when there is nothing to stream, and the greeting above them:
 // the hero, its three sentences and the brand line (see home-shell.ts).
@@ -498,74 +501,41 @@ const steer = createSteer({
   hasSelection: () => clipboard.hasTextSelection(),
 });
 
-function send(): void {
-  const activeId = clock.activeId();
-  if (!activeId) return;
-  // A dead workspace folder: the run must not even START. The host refuses it anyway, but the
-  // optimistic "Working…" this function paints would then hang for ever — nothing would ever
-  // arrive to clear it (reported from the field: play with an image, "Working…" until reload).
-  // One gesture is left: re-point the session, which is the only way forward.
-  if (clock.sessions().find((s) => s.id === activeId)?.folderMissing) {
-    vscode.postMessage({ type: "openSessionFolder", id: activeId });
-    return;
-  }
-  // No context wall here: a session bigger than its context can read is compacted BEFORE the
-  // request (the host decides per turn, in `compactBeforeRun`), so the gesture is a normal send
-  // — the paint, the compaction and the run. Only if the compaction frees nothing does the host
-  // take the paint back with a typed refusal. The footer still carries the fact as a card.
-  const text = inputEl.value.trim();
-  const attachments = attach.files();
-  // A file whose payload could not survive a reload must NOT be sent as an empty
-  // attachment: the model would receive a name and nothing else, and the mistake would
-  // look like a successful send. Ask for it again instead.
-  const stuck = attachments.find((f) => f.needsReattach);
-  if (stuck) {
-    // A LOCAL refusal, not a host round-trip: the run never starts, and the note goes
-    // away on the next refresh because it is not part of the conversation.
-    bubbles.addMessage("assistant", `❌ Re-attach "${stuck.name}": it was too large to keep across a reload.`);
-    return;
-  }
-  if (!text && attachments.length === 0) return;
-  const effectiveMode: "queue" | "steer" = steer.mode();
-  inputEl.value = "";
-  inputEl.style.height = "auto"; // back to a single line for the next message
-  attach.clear();
-  compositions.clear(activeId);
-  if (runChrome.isActive()) {
-    // The session works: the message is pending. The HOST owns the bubble (it
-    // re-pushes the list on reload), so do NOT append a user bubble here.
-    vscode.postMessage({
-      type: "send",
-      mode: effectiveMode,
-      id: gestures.nextPendingId(),
-      text,
-      ...(attachments.length > 0 ? { attachments } : {}),
-    });
-    steer.render();
-    return;
-  }
-  turn.begin();
-  // Show the user's message immediately (don't wait for the turn to finish).
-  // Attachments render as chips; the bubble text is just the typed prompt.
-  // `turn.markOptimistic` remembers it: if the HOST refuses the send, this bubble must be taken
-  // back — a message shown as sent that never was is worse than no message at all.
-  const userEl = bubbles.addMessage("user", text, attachments);
-  turn.markOptimistic(userEl);
-  // The action pill on the LIVE bubble too: the ✂ cut key (disabled while working, like every
-  // other) and, beside it, a copy key that stays live; the index is the position the host is
-  // about to append it at.
-  bubbleActions.attach(userEl, turn.takeHistoryIndex(), text, "cut");
-  turn.showWorking();
-  vscode.postMessage({ type: "send", text, ...(attachments.length > 0 ? { attachments } : {}) });
-  runChrome.setStreaming(true); // the run starts where the reader is looking: the Follow grants itself
-}
+// ── The send ──
+// The gesture the play button and Enter share: the refusal of a dead folder or a chip that must be
+// re-attached, the pending message a working session queues, the optimistic bubble a stopped one
+// paints and the run it starts (see send.ts).
+const send = createSend({
+  clock,
+  prompt: {
+    text: () => inputEl.value,
+    clear: () => {
+      inputEl.value = "";
+      inputEl.style.height = "auto"; // back to a single line for the next message
+    },
+  },
+  files: attach,
+  drafts: compositions,
+  paint: {
+    addMessage: (role, content, attachments) => bubbles.addMessage(role, content, attachments),
+    attachActions: (el, index, text, kind) => bubbleActions.attach(el, index, text, kind),
+  },
+  turn,
+  run: { active: () => runChrome.isActive(), start: () => runChrome.setStreaming(true) },
+  wire: {
+    post: (message) => vscode.postMessage(message),
+    nextPendingId: () => gestures.nextPendingId(),
+    mode: () => steer.mode(),
+    renderHint: () => steer.render(),
+  },
+});
 
 // ── Custom hover tooltip removed: native title attributes are used instead ──
 
 // The play key uses the SAME mode as Enter (toggle state, Ctrl/Cmd override).
 sendBtn.addEventListener("click", (e) => {
   steer.holdIfModifier(e);
-  send();
+  send.press();
 });
 attachBtn.addEventListener("click", () => {
   // A new attempt supersedes the old verdict: the notice reports the last GESTURE, and this is one.
@@ -667,7 +637,7 @@ inputEl.addEventListener("keydown", (e) => {
     e.preventDefault();
     // The OS's own modifier is a momentary override to Steer; otherwise the toggle decides.
     steer.holdIfModifier(e);
-    send();
+    send.press();
   }
   if (e.key === "Escape") {
     // An open modal/overlay owns Esc (the LIFO dispatcher closes the top-most
