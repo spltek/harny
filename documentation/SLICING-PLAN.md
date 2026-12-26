@@ -234,7 +234,7 @@ undo is now gated on `msg.action === "send"`, and the redundant `turn.flush()`/`
       a "Pending attachments" block describing `attachments.ts` from three sections away) gone.
       No behaviour moved: 5059 tests, 235 files, green
 
-## Phase 5 — tranche C: `chat-view.ts` (3.429 → 2.516 lines)
+## Phase 5 — tranche C: `chat-view.ts` (3.429 → 2.437 lines)
 
 One commit per slice, module + tests + Stryker conf + `mutate:<name>` + baseline at 0; the pace is
 now BLOCKS (a whole 150-250 line block per commit, one Stryker run, the `chat-panel` anchor checked
@@ -268,10 +268,15 @@ with a `diff` against `git show HEAD:` and measured again only when the text cha
       `?? []` of the refusal was invisible too, because `[].map(a => a.name).join(", ")` and
       `["Stryker was here"].map(a => a.name).join(", ")` are both the empty string. 65 mutants =
       100%
+- [x] mcp scope: `mcp-scope` — the server and session boundary: the seed a new session starts
+      from, `seededScope` (the file's two lists as the names the registry registers); the rows a
+      config edit invalidates, `staleScopes`; and the servers + statuses pair the panel reads with
+      every tool flagged, `mcpView`. There, `off` and `analyzeFlag` are this session's answers and
+      `readOnly` is what Analyze will do, server declaration included; 0 deps, 52 mutants = 100%
 - [ ] remaining blocks, by size: `constructor` + field wiring (253), `enginePort` (~180),
       `updateSessionName` + branch/truncate/rewrite (~200),
       `effectiveConfig` + config helpers (~110), `compactNow` + compaction wrappers (~120),
-      `refresh` + `buildHtml` + `postSwitchView` (~180), `onMessage` wiring + `refreshConfig` + `reconcileToolScopes` (~150)
+      `refresh` + `buildHtml` + `postSwitchView` (~180), `onMessage` wiring + `refreshConfig` (~140)
 - [x] session row edits: `session-cleanup` — the three-answer question (`cleanupMessage`,
       `cleanupPickItems`, `cleanupPanelRequest`), the two answer mappings, the plan
       (`cleanupPlan` + `isRewindable`, which owns the “no checkpoint → no rewind” refusal) and the

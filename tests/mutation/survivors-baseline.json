@@ -1441,6 +1441,11 @@
       "measured": "2026-12-26",
       "mutants": 65,
       "survivors": []
+    },
+    "mcp-scope": {
+      "measured": "2026-12-26",
+      "mutants": 52,
+      "survivors": []
     }
   }
 }

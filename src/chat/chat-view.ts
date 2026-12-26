@@ -1,12 +1,6 @@
 import type { ExtensionContext, WebviewView, WebviewViewProvider, WebviewViewResolveContext } from "vscode";
-import {
-  declaresReadOnlyInAnalyze,
-  mcpPrefix,
-  reconcileToolScope,
-  sanitizeToolNamePart,
-  type ToolScope,
-} from "../core/tools/tool-scope";
-import type { McpServerStatus } from "../core/mcp/types";
+import { type ToolScope } from "../core/tools/tool-scope";
+import { mcpView, seededScope, staleScopes, type McpView } from "./mcp-scope";
 import { Uri, workspace } from "vscode";
 import * as fs from "fs";
 import type { ConfigProvider, HarnyConfig, ProviderCatalog } from "../core/config/types";
@@ -815,43 +809,19 @@ export class ChatViewProvider implements WebviewViewProvider {
    */
   private ensureToolScope(rt: { sessionId: string; toolScope?: ToolScope }): void {
     if (rt.toolScope) return;
-    rt.toolScope = { mcp: [], off: this.seededToolOffList(), analyze: this.seededAnalyzeList() };
+    rt.toolScope = seededScope(this.mcpServers());
     this.sessions.saveSettings(rt.sessionId, { toolScope: rt.toolScope });
   }
 
-  /** The `excludeTools` of every configured server, as the `mcp__server__tool` names a scope holds. */
-  private seededToolOffList(): string[] {
-    const servers = this.providers.readMcpServers?.() ?? {};
-    const off: string[] = [];
-    for (const [server, cfg] of Object.entries(servers)) {
-      for (const tool of cfg.excludeTools ?? []) {
-        const name = typeof tool === "string" ? tool.trim() : "";
-        // Through `mcpPrefix`, so a server named `files-extra` seeds the name the registry
-        // registers (`mcp__files_extra__…`) instead of one nothing will ever match.
-        if (name) off.push(mcpPrefix(server) + sanitizeToolNamePart(name));
-      }
-    }
-    return off;
+  /** The configured MCP servers, as every reader of the scope sees them. */
+  private mcpServers(): Record<string, McpServerConfig> {
+    return this.providers.readMcpServers?.() ?? {};
   }
 
-  /**
-   * The `analyzeTools` of every configured server, as the scope names the Analyze gate reads.
-   *
-   * Same deal as `excludeTools`: the FILE is the seed of a new session, not a law over every
-   * conversation. The per-tool Analyze declaration is the session's now (ToolScope.analyze), which
-   * is where the Analyze switch in the tools panel writes it — so a user who edits `analyzeTools` by hand
-   * gets it honoured by the sessions created after that, and by nothing else.
-   */
-  private seededAnalyzeList(): string[] {
-    const servers = this.providers.readMcpServers?.() ?? {};
-    const analyze: string[] = [];
-    for (const [server, cfg] of Object.entries(servers)) {
-      for (const tool of cfg.analyzeTools ?? []) {
-        const name = typeof tool === "string" ? tool.trim() : "";
-        if (name) analyze.push(mcpPrefix(server) + sanitizeToolNamePart(name));
-      }
-    }
-    return analyze;
+  /** The MCP section the panel and the editor read: the servers, scoped to the active session. */
+  private mcpPayload(): McpView {
+    const statuses = this.options.mcp?.getStatuses() ?? [];
+    return mcpView(this.mcpServers(), statuses, this.activeRuntime()?.toolScope);
   }
 
   /**
@@ -1492,52 +1462,13 @@ export class ChatViewProvider implements WebviewViewProvider {
    * dependency.
    */
   reconcileToolScopes(): number {
-    const servers = Object.keys(this.providers.readMcpServers?.() ?? {});
-    let changed = 0;
-    for (const summary of this.sessions.list()) {
-      const next = reconcileToolScope(summary.toolScope, { servers });
-      if (!next) continue;
-      this.sessions.saveSettings(summary.id, { toolScope: next });
-      const rt = this.registry.get(summary.id);
-      if (rt) rt.toolScope = next; // an OPEN session must not keep the stale value in memory
-      changed += 1;
+    const stale = staleScopes(this.sessions.list(), Object.keys(this.mcpServers()));
+    for (const { id, toolScope } of stale) {
+      this.sessions.saveSettings(id, { toolScope });
+      const rt = this.registry.get(id);
+      if (rt) rt.toolScope = toolScope; // an OPEN session must not keep the stale value in memory
     }
-    return changed;
-  }
-
-  /**
-   * The MCP statuses as the panel needs them: each tool flagged with what THIS session decided.
-   *
-   * Two kinds of flag, answering different questions. `off` and `analyzeFlag` are the SESSION's own
-   * (what the two switches edit); `readOnly` is what Analyze will actually do, which also includes
-   * the server's INSTALL-level declaration. The panel draws the difference: a tool that runs in
-   * Analyze because the server says so must not look like a per-tool rule did it.
-   *
-   * The naming rule (sanitized `mcp__server__tool`) stays HERE, on the side that owns it. The panel
-   * used to rebuild those prefixes to compare them, which is how a server named `files-extra` ended
-   * up unswitchable: two spellings of the same truth, one of them wrong.
-   */
-  private mcpStatusesForView(): McpServerStatus[] {
-    const statuses = this.options.mcp?.getStatuses() ?? [];
-    const scope = this.activeRuntime()?.toolScope;
-    if (!scope) return statuses;
-    return statuses.map((status) => ({
-      ...status,
-      ...(status.tools
-        ? {
-            tools: status.tools.map((tool) => {
-              const name = mcpPrefix(status.name) + sanitizeToolNamePart(tool.name);
-              const declared = declaresReadOnlyInAnalyze(name, scope);
-              return {
-                ...tool,
-                ...(scope.off.includes(name) ? { off: true } : {}),
-                ...(declared ? { analyzeFlag: true } : {}),
-                ...(declared || tool.readOnly ? { readOnly: true } : {}),
-              };
-            }),
-          }
-        : {}),
-    }));
+    return stale.length;
   }
 
   private onMessage(msg: any): Promise<void> {
@@ -2264,18 +2195,8 @@ export class ChatViewProvider implements WebviewViewProvider {
    * `toolCount` is what the MODEL sees; `tools[]` is everything the server
    * advertises, each flagged with the ones `excludeTools` hides.
    */
-  private mcpEditorData(): {
-    servers: Record<string, McpServerConfig>;
-    statuses: {
-      name: string;
-      ok: boolean;
-      enabled: boolean;
-      error?: string;
-      toolCount: number;
-      tools?: { name: string; description?: string; excluded?: boolean }[];
-    }[];
-  } {
-    return { servers: this.providers.readMcpServers?.() ?? {}, statuses: this.mcpStatusesForView() };
+  private mcpEditorData(): McpView {
+    return this.mcpPayload();
   }
 
   /** The concurrent sub-agent cap actually used for the active session: the
@@ -2372,7 +2293,7 @@ export class ChatViewProvider implements WebviewViewProvider {
         },
       }),
       skills: this.skillCatalog(),
-      mcp: { servers: this.providers.readMcpServers?.() ?? {}, statuses: this.mcpStatusesForView() },
+      mcp: this.mcpPayload(),
       contextWindow: limits.contextWindow,
       // Same window + reserve the auto-compaction threshold uses, so the bar and
       // the trigger are one number by construction.
