@@ -84,6 +84,7 @@ import { createClipboard } from "./clipboard";
 import { createFollow } from "./follow";
 import { installContextMenu } from "./context-menu";
 import { createSessionsChrome } from "./sessions-chrome";
+import { createPromptBox } from "./prompt-box";
 // The page's own furniture — the switch veil, the interactive-help switch and the id counter of the
 // messages waiting to be sent — in one module (see page-gestures.ts).
 import { createPageGestures } from "./page-gestures";
@@ -222,6 +223,13 @@ const bubbles = createBubbles({
   afterAppend: updateTranscriptActions,
   mode: () => policy.mode(),
 });
+
+// ── The prompt box itself ──
+// Its height (up to the cap, then it scrolls), the text a swallowed gesture hands back at the
+// caret and focus: the box's own behaviour lives in ./prompt-box. `slash` is read lazily — the
+// menu is built further down, and an insert only ever runs after the page is wired.
+const promptBox = createPromptBox({ input: inputEl, slash: { update: () => slash.update() } });
+const { resize: resizeInput, insert: insertIntoPrompt, focus: focusPrompt } = promptBox;
 
 const attach = createAttachments({
   post: (message) => vscode.postMessage(message),
@@ -410,15 +418,6 @@ function renderMessages(msgs: ChatMsg[]): boolean {
   return visible;
 }
 
-// ── Actions ──
-const MAX_INPUT_HEIGHT = 240; // must match #user-input max-height in view-html.ts
-function resizeInput(): void {
-  inputEl.style.height = "auto";
-  const next = Math.min(inputEl.scrollHeight, MAX_INPUT_HEIGHT);
-  inputEl.style.height = next + "px";
-  inputEl.style.overflowY = next >= MAX_INPUT_HEIGHT ? "auto" : "hidden";
-}
-
 // ── Attachments: chips below the textarea, sent with the next message ──
 // The queue/steer footer lives in its own module (pending-section.ts): the section
 // with its counts, the per-bubble fold and the two commands. It is built once at
@@ -494,22 +493,6 @@ attachBtn.addEventListener("click", () => {
 // The hint's listeners: the modifier keydown/keyup, blur, and the stuck-modifier recovery
 // (capture keydown, mouse moves, focus, tab visibility) — all of them in ./steer.
 steer.install(window, document);
-
-/** Put text into the prompt at the caret, as if it had been typed there.
- *
- * The callers are the gestures that had to SWALLOW text to find out whether it named a file — a
- * path-like paste, a plain-text drop — and had to give it back when it did not. `setRangeText`
- * keeps the textarea's undo stack; the two `input` listeners are run by hand because no event is
- * dispatched, and resize + slash menu is all an `input` event would do anyway. */
-function insertIntoPrompt(text: string): void {
-  if (text === "") return;
-  const start = inputEl.selectionStart ?? inputEl.value.length;
-  const end = inputEl.selectionEnd ?? start;
-  inputEl.setRangeText(text, start, end, "end");
-  resizeInput();
-  slash.update();
-  inputEl.focus();
-}
 
 // ── Find in the transcript (⌘F / Ctrl+F) ──
 // A webview has NO native find: the browser's ⌘F belongs to the host window and never reaches
@@ -648,11 +631,6 @@ const configPanel = createConfigPanel({
   slash,
   prompt: { input: inputEl, focus: focusPrompt },
 });
-
-/** Return keyboard focus to the prompt after the agent finishes working. */
-function focusPrompt(): void {
-  inputEl.focus();
-}
 
 // A TURN IS OVER, the sentence that releases the session, and the way back to the live edge: all
 // three are the same two collaborators, the Follow and the session clock (see turn-end.ts). The
