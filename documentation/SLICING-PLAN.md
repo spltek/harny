@@ -234,7 +234,7 @@ undo is now gated on `msg.action === "send"`, and the redundant `turn.flush()`/`
       a "Pending attachments" block describing `attachments.ts` from three sections away) gone.
       No behaviour moved: 5059 tests, 235 files, green
 
-## Phase 5 — tranche C: `chat-view.ts` (3.429 → 1.826 lines)
+## Phase 5 — tranche C: `chat-view.ts` (3.429 → 1.804 lines)
 
 One commit per slice, module + tests + Stryker conf + `mutate:<name>` + baseline at 0; the pace is
 now BLOCKS (a whole 150-250 line block per commit, one Stryker run, the `chat-panel` anchor checked
@@ -334,9 +334,13 @@ with a `diff` against `git show HEAD:` and measured again only when the text cha
       deliberately NOT the config push's: a sibling push must not invalidate a tab switch). The
       list is optional: a plain click keeps the page's, and the rows going out drop the pending
       date patches they already carry. 38 mutants = 100%, 1.856 → 1.826 lines
+- [x] the page HTML: `view-page` (declared FACADE — it owns no state). Whole page described in
+      one place, next to the reason each piece is there: `firstPaint` skips the host fetches and
+      raises the veil, and names what is opening when the list carries the row. 36 mutants =
+      100%, 1.826 → 1.804 lines
 - [ ] remaining blocks, by size: `constructor` + field wiring (~295), `enginePort` closure bag (~86),
-      `promptSwitchToBuild` (~37), `createNew` (~31), `usableBudgetFor` (~33), `buildHtml` (~62),
-      `closeTab` (~29), `openSessionId` (~34). The first two are provider-bound: the constructor is a
+      `promptSwitchToBuild` (~37), `createNew` (~31), `usableBudgetFor` (~33), `closeTab` (~29),
+      `openSessionId` (~34). The first two are provider-bound: the constructor is a
       WIRING BAG (every collaborator of the panel, passed in one object) and `enginePort` is the
       panel's closures over `rt` — extracting either would be the 30-field `Deps` the contract calls
       "not a slice", so they stay with a documented derogation (see the target note at the top).

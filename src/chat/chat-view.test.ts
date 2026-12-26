@@ -951,7 +951,7 @@ describe("ChatViewProvider", () => {
   });
 
   it("a refresh that was SUPERSEDED while building does not install its stale page", async () => {
-    // `buildHtml()` is async (config, skills, MCP status — hundreds of ms), so two refreshes can
+    // The PAGE build is async (config, skills, MCP status — hundreds of ms), so two refreshes can
     // overlap, and the one that finishes LAST is not necessarily the newer truth. Installing it
     // would put state from before the change that triggered the other one on screen, and the
     // user's next click would act on it.
@@ -960,11 +960,14 @@ describe("ChatViewProvider", () => {
     const gates: Array<() => void> = [];
     let n = 0;
     const spy = vi
-      .spyOn(provider as unknown as { buildHtml: () => Promise<string> }, "buildHtml")
-      .mockImplementation(() => {
-        const k = ++n;
-        return new Promise<string>((resolve) => gates.push(() => resolve(`<html>build ${k}</html>`)));
-      });
+      .spyOn(provider as unknown as { buildConfig: () => Promise<unknown> }, "buildConfig")
+      .mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            const k = ++n;
+            gates.push(() => resolve({ models: [`build ${k}`] }));
+          }),
+      );
     try {
       const older = provider.refresh();
       const newer = provider.refresh();
@@ -972,11 +975,12 @@ describe("ChatViewProvider", () => {
 
       gates[1](); // the newer build finishes first…
       await newer;
-      expect(view.webview.html).toBe("<html>build 2</html>");
+      expect(view.webview.html).toContain("build 2");
 
       gates[0](); // …so the older one, finishing late, must not undo it.
       await older;
-      expect(view.webview.html).toBe("<html>build 2</html>");
+      expect(view.webview.html).toContain("build 2");
+      expect(view.webview.html).not.toContain("build 1");
     } finally {
       spy.mockRestore();
     }

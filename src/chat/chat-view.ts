@@ -22,7 +22,6 @@ import type { ContextOverFacts } from "./context-over-notes";
 import { untrustedBuildNote } from "./workspace-trust";
 import type { PendingOpenAction, PendingOpens } from "./pending-open";
 import { debugLog, infoLog } from "../logger";
-import { renderViewHtml } from "./view-html";
 import { usableContext } from "../core/config/context-window";
 import type { ConfigPayload } from "./config-payload";
 import { configPayload, type ConfigBuildDeps } from "./config-build";
@@ -41,6 +40,7 @@ import { CompactionRuns } from "./compaction-run";
 import { compactAfterRun, compactBeforeRun, type AutoCompactDeps } from "./auto-compact";
 import { PanelRefresh } from "./panel-refresh";
 import { SwitchView, type SwitchViewDeps } from "./switch-view";
+import { viewHtml, type ViewPageDeps, type ViewPageMeta } from "./view-page";
 import { askUniqueName, renameMessage, type NamingDeps } from "./session-naming";
 import { folderSessions, managerPayload, sessionRows, type SessionRow } from "./session-list";
 import { changeSessionFolderFlow, openSessionFolderFlow, type SessionOpenDeps } from "./session-open";
@@ -413,7 +413,7 @@ export class ChatViewProvider implements WebviewViewProvider {
       hasView: () => !!this.view,
       modals: this.modals,
       guard: this.modalGuard,
-      buildHtml: (opts) => this.buildHtml(opts),
+      buildHtml: (opts) => viewHtml(this.viewPageDeps(), opts),
       install: (html) => {
         const view = this.view;
         if (view) view.webview.html = html;
@@ -1751,76 +1751,54 @@ export class ChatViewProvider implements WebviewViewProvider {
     return mode === "dark" || mode === "light" ? mode : "auto";
   }
 
-  /**
-   * The page HTML.
-   *
-   * @param opts.firstPaint The FIRST page after a reload: it skips the host-model fetches (see
-   * `buildConfig`) and raises the veil, so the panel and its transcript are on screen at once
-   * instead of an empty area for the seconds the network takes. What is still missing — the live
-   * model lists, a session the reload is about to open — arrives through the `ready` handshake,
-   * which posts `switchView` and takes the veil down. A second `webview.html` is NOT an option:
-   * it REPLACES the document, and the veil would go away with it.
-   */
-  private async buildHtml(opts: { firstPaint?: boolean } = {}): Promise<string> {
-    const active = this.activeRuntime();
-    const messages = active ? active.agent.getMessages() : [];
-    const live = active?.engine.projection();
-    const config = await this.buildConfig({ fetchHosts: !opts.firstPaint });
-    // Cache-bust the webview bundle: VS Code caches webview resources strongly,
-    // so a plain asWebviewUri may keep serving an OLD media/view.js after a
-    // rebuild even across reloads. The mtime in the query forces a re-fetch.
-    const viewPath = Uri.joinPath(this.context!.extensionUri, "media", "view.js");
-    const viewUri = this.view!.webview.asWebviewUri(viewPath);
-    const version = assetVersion(viewPath.fsPath);
-    // Brand mark: also loaded through asWebviewUri (media/ is already in
-    // localResourceRoots) and cache-busted the same way, so replacing the file
-    // shows up on the next webview render — no rebuild, no inlined copy in the
-    // source to keep in sync. It is `harny.svg`, the TIGHT canvas (24 x 17.6):
-    // the panel draws the mark at its own proportion, so every box it lands in
-    // gets the ink exactly, with no air above or below to align by hand.
-    // (The activity bar uses the square frame, `harny-app.svg`: same drawing.)
-    const logoPath = Uri.joinPath(this.context!.extensionUri, "media", "icons", "harny.svg");
-    const logoUri = this.view!.webview.asWebviewUri(logoPath);
-    const logoVersion = assetVersion(logoPath.fsPath);
-    // Publisher credit for the empty hero, read from the manifest rather than
-    // hardcoded. It links ONLY when `homepage` is set explicitly: `repository`
-    // is deliberately NOT a fallback, because the repo may be private and the
-    // link would hand every user a 404. Without `homepage` the credit is plain
-    // text. Set package.json `homepage` to a public URL to turn the link on.
-    const pkg = (this.context?.extension as { packageJSON?: { homepage?: string } } | undefined)?.packageJSON;
-    const homepage = pkg?.homepage?.trim();
-    const brand = { name: "SPLTek", url: homepage ? homepage : undefined };
-    return renderViewHtml({
-      cspSource: this.view!.webview.cspSource,
-      scriptUri: viewUri.with({ query: "v=" + version }).toString(),
-      editorFontSizePx: this.editorFontSizePx(),
-      theme: this.themeMode(),
-      state: {
-        sessions: this.sessionsForView(),
+  /** What the page asks the host (see `view-page`, which assembles it and explains each part). */
+  private viewPageDeps(): ViewPageDeps {
+    return {
+      active: () => this.activeRuntime(),
+      config: (firstPaint) => this.buildConfig({ fetchHosts: !firstPaint }),
+      meta: () => this.pageMeta(),
+      look: () => ({ editorFontSizePx: this.editorFontSizePx(), theme: this.themeMode() }),
+      sessions: () => this.sessionsForView(),
+      tabs: () => ({
         openIds: this.registry.listOpenIds(),
         activeId: this.activeId,
-        messages,
-        config,
-        version: (this.context?.extension as { packageJSON?: { version?: string } } | undefined)?.packageJSON?.version,
-        logoUri: logoUri.with({ query: "v=" + logoVersion }).toString(),
-        brand,
         workingIds: this.workingIds(),
-        streaming: !!active && active.engine.working,
-        compacting: !!active && this.isCompacting(active.sessionId),
-        pending: active ? this.pendingQueue.items(active.sessionId) : [],
-        liveThinking: live?.thinking ?? "",
-        liveAnswer: live?.answer ?? "",
-        ...(live ? { liveTurn: live } : {}),
-        ...(opts.firstPaint
-          ? {
-              veil: true,
-              // Name what is opening, when the host already knows: a reload that is about to
-              // open a session (a row clicked on the home list) has no active runtime yet, so
-              // this is undefined there and the veil says "Opening session…".
-              ...(active ? { veilName: this.sessionsForView().find((s) => s.id === active.sessionId)?.name } : {}),
-            }
-          : {}),
-      },
-    });
+      }),
+      compacting: (sessionId) => this.isCompacting(sessionId),
+      pending: (sessionId) => this.pendingQueue.items(sessionId),
+    };
+  }
+
+  /** The page's own assets and identity: cache-busted URIs, CSP source, version, credit.
+   *
+   * Cache-bust the webview bundle: VS Code caches webview resources strongly, so a plain
+   * asWebviewUri may keep serving an OLD media/view.js after a rebuild even across reloads. The
+   * mtime in the query forces a re-fetch.
+   *
+   * Brand mark: also loaded through asWebviewUri (media/ is already in localResourceRoots) and
+   * cache-busted the same way, so replacing the file shows up on the next webview render — no
+   * rebuild, no inlined copy in the source to keep in sync. It is `harny.svg`, the TIGHT canvas
+   * (24 x 17.6): the panel draws the mark at its own proportion, so every box it lands in gets the
+   * ink exactly, with no air above or below to align by hand. (The activity bar uses the square
+   * frame, `harny-app.svg`: same drawing.)
+   *
+   * Publisher credit for the empty hero, read from the manifest rather than hardcoded. It links
+   * ONLY when `homepage` is set explicitly: `repository` is deliberately NOT a fallback, because
+   * the repo may be private and the link would hand every user a 404. Without `homepage` the
+   * credit is plain text. Set package.json `homepage` to a public URL to turn the link on. */
+  private pageMeta(): ViewPageMeta {
+    const viewPath = Uri.joinPath(this.context!.extensionUri, "media", "view.js");
+    const viewUri = this.view!.webview.asWebviewUri(viewPath);
+    const logoPath = Uri.joinPath(this.context!.extensionUri, "media", "icons", "harny.svg");
+    const logoUri = this.view!.webview.asWebviewUri(logoPath);
+    const pkg = (this.context?.extension as { packageJSON?: { homepage?: string } } | undefined)?.packageJSON;
+    const homepage = pkg?.homepage?.trim();
+    return {
+      cspSource: this.view!.webview.cspSource,
+      scriptUri: viewUri.with({ query: "v=" + assetVersion(viewPath.fsPath) }).toString(),
+      logoUri: logoUri.with({ query: "v=" + assetVersion(logoPath.fsPath) }).toString(),
+      version: (this.context?.extension as { packageJSON?: { version?: string } } | undefined)?.packageJSON?.version,
+      brand: { name: "SPLTek", url: homepage ? homepage : undefined },
+    };
   }
 }
