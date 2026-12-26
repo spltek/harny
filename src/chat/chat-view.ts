@@ -14,12 +14,10 @@ import { requiresApiKey } from "../core/config/requires-api-key";
 import type { ModelListProvider } from "../core/llm/model-list";
 import { HostModels } from "./host-models";
 import type { SessionManager } from "../core/sessions/session-manager";
-import type { SessionSettingsPatch, SessionSummary } from "../core/sessions/types";
-import { SESSION_SETTING_KEYS } from "../core/sessions/types";
+import type { SessionSummary } from "../core/sessions/types";
 import type { SessionConflictError } from "../core/sessions/session-conflict";
 import type { SessionRegistry, SessionRuntime } from "./session-registry";
 import { PendingInputQueue, type PendingInput } from "./pending-input-queue";
-import { checkpointStart, conversationFaults, turnEnd, turnStart } from "../core/history/conversation-validity";
 import { StreamTee } from "./stream-tee";
 import { Telemetry } from "./telemetry";
 import type { PreparedPrompt, SendIntent, SessionAbortPort, SessionSendPort } from "./session-engine";
@@ -49,6 +47,7 @@ import {
   nameTakenAlert,
   type CleanupAnswer,
 } from "./session-cleanup";
+import { branchEnd, branchSettings, contextTokensOf, cutConfirm, cutPlan } from "./transcript-edit";
 import { PanelModalQueue } from "./panel-modal-queue";
 import { Compactor, CompactionSettings, estimateContextTokens } from "../core/sessions/compactor";
 import { CompactionTally } from "../core/sessions/compaction-tally";
@@ -912,18 +911,9 @@ export class ChatViewProvider implements WebviewViewProvider {
       await this.warnNameTaken(name);
       return;
     }
-    // Copy the WHOLE turn the clicked reply belongs to (input → final answer,
-    // everything in between): a reply can carry text AND tool calls and the turn
-    // may continue with more tool rounds, so anything less would copy half a turn
-    // — and could leave the copy with an unanswered call, i.e. a session that
-    // cannot send anything at all.
-    let end = turnEnd(loaded.messages, index);
-    // Unless that turn is ITSELF damaged (a history broken before this rule
-    // existed): the damage must not be copied over, so the copy stops at the last
-    // valid boundary before it.
-    if (conversationFaults(loaded.messages.slice(0, end)).length > 0) {
-      end = turnStart(loaded.messages, index);
-    }
+    // Copy the WHOLE turn the clicked reply belongs to, unless that turn is itself
+    // damaged: where the copy stops is the module's call (see `branchEnd`).
+    const end = branchEnd(loaded.messages, index);
     await this.createBranch(rt.sessionId, name, loaded.messages.slice(0, end));
   }
 
@@ -946,21 +936,9 @@ export class ChatViewProvider implements WebviewViewProvider {
     const messages = rt.agent.getMessages();
     if (index >= messages.length) return; // stale bubble, treat as gone
     // Keeping [0, turnStart) drops that message and the whole tail, so a tool-call
-    // is never left without its tool results. Snapping to the turn's INPUT keeps
-    // the rule even when the clicked index is not the input itself: a cut always
-    // lands between groups (input → final answer, everything in between).
-    const kept = messages.slice(0, turnStart(messages, index));
-    const removed = messages.length - kept.length;
-    const ok = await this.inPanelAlert({
-      kind: "confirm",
-      title: "Cut the conversation here?",
-      message:
-        `This permanently removes ${removed} message${removed === 1 ? "" : "s"} from this session ` +
-        `(this message and everything after it). The removed part is NOT kept — branch this session ` +
-        `first if you want to preserve it.`,
-      confirmText: "Cut",
-      danger: true,
-    });
+    // is never left without its tool results (see `cutPlan`).
+    const { kept, removed } = cutPlan(messages, index);
+    const ok = await this.inPanelAlert(cutConfirm(removed));
     if (!ok) return;
     rt.history.rebuild(kept);
     // Per-interaction accounting: providers report only the TOTAL input per
@@ -990,17 +968,10 @@ export class ChatViewProvider implements WebviewViewProvider {
     const existing = this.sessions.list().find((s) => s.id === sourceId);
     const created = this.sessions.create(name);
     if (messages.length > 0) this.sessions.saveMessages(created.id, messages);
-    // Copy EVERY per-session setting over to the branch in one atomic write: a branch is "the same
-    // conversation, from here", so its model chain, samplers, compaction policy, Loop Guard values,
-    // mode, MCP scope and folder are all part of it. Never a hand-written subset: that is how a
-    // branch came back at 80% / prune / default sampler from a session that was none of those.
-    // A field the source never set stays ABSENT (not written as a CLEAR).
+    // Copy EVERY per-session setting over to the branch in one atomic write (see
+    // `branchSettings`: never a hand-written subset).
     if (existing) {
-      const settings: SessionSettingsPatch = {};
-      for (const key of SESSION_SETTING_KEYS) {
-        const value: unknown = existing[key];
-        if (value !== undefined) (settings as Record<string, unknown>)[key] = value;
-      }
+      const settings = branchSettings(existing as unknown as Record<string, unknown>);
       if (Object.keys(settings).length > 0) this.sessions.saveSettings(created.id, settings);
     }
     // Open it. `sessions.create()` writes a ROW, not a runtime: without this the branch was
@@ -2235,7 +2206,7 @@ export class ChatViewProvider implements WebviewViewProvider {
     }
     // Measured on what the MODEL will see: the window opens at the newest
     // checkpoint, which after a rewind IS the summary that was kept.
-    const tokens = estimateContextTokens(kept.slice(checkpointStart(kept)).filter((m) => !m.uiOnly));
+    const tokens = contextTokensOf(kept);
     this.sessions.saveSettings(id, { contextTokens: tokens });
     if (rt) {
       rt.history.replace(kept);

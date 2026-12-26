@@ -1421,6 +1421,11 @@
       "measured": "2026-12-26",
       "mutants": 125,
       "survivors": []
+    },
+    "transcript-edit": {
+      "measured": "2026-12-26",
+      "mutants": 31,
+      "survivors": []
     }
   }
 }
