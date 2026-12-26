@@ -242,6 +242,17 @@ const ANCHORS: Record<string, string[]> = {
     '? "This step needs Build — Analyze can only read. Switch to Build and send the request again."',
     "el.appendChild(text);",
   ],
+  // THE REFUSED ACTION, lifted out of view.ts into the stream table: the paint the panel undoes is
+  // the mark of the prompt it SENT, and only a refused send takes it back. The range moved with
+  // the handler, not with the file — and it must keep covering the two sentences that say it.
+  "src/chat/webview/stream-messages.ts": [
+    'const taken = msg.action === "send" ? turn.takeOptimistic() : null;',
+    "const live = taken !== null;",
+    "if (taken) {",
+    "turn.reset(); // …and the reset puts the Working bar out with the rest of the run",
+    'const whyEl = bubbles.addMessage("assistant", "❌ " + (msg.reason || "The action was refused."));',
+    "if (live) ui.endTurn();",
+  ],
 };
 
 type Hunk = { file: string; start: number; end: number; config: string };

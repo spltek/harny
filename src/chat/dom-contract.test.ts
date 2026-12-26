@@ -62,6 +62,7 @@ const MODULES = [
   "run-chrome.ts",
   "bubbles.ts",
   "live-turn.ts",
+  "stream-messages.ts",
 ];
 const HTML = src("./view-html.ts");
 /**

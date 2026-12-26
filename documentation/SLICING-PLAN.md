@@ -167,6 +167,31 @@ Order (one commit each):
       `view.ts` and then re-running the same slide on the already-shifted working copy is how a
       range walks off its own text: the visibility window landed 3 lines short and dropped
       `follow.recoverPosition(wasAtEnd, follow.syncLedger);`, which the anchor guard caught
+- [x] `host-router.ts` — the ONE host listener as its own owner: the null-body guard, the two tables
+      (`bypass`, asked BEFORE the session filter, and `routes`, after it) and a lookup that only
+      accepts a `typeof type === "string"` OWN key (`"toString"` is not a route, and an array must
+      not coerce into one). 3 deps (`activeId`, `bypass`, `routes`), API `createHostRouter(deps)`;
+      the session id is read at DISPATCH time, not at wiring time. 56 lines; Stryker 29/29 (100%),
+      config in the same commit
+- [x] `stream-messages.ts` — the table of what the RUN ON SCREEN says: the deltas (`textDelta`,
+      `thinkingDelta`, each dropping an empty chunk), the call lifecycle (`toolCall`,
+      `subagentStart`, `subagentEvent`, `toolResult`), the notices (`compactStart`, `compactDone`,
+      `previewReady`, `runPolicy`, `loopIntervention`, `harnessNudge`), the user's own words
+      (`userMessage`, `steerApplied`) and the footer (`pending`), plus the four ways a turn ends
+      (`done`, `interrupted`, `denied`, `error`). It owns NOTHING: 8 collaborators that already own
+      the state (`turn`, `pendingTools`, `transcript.thinking`, `bubbles`, `follow.syncLedger`,
+      `pending`, `policy.applyRunPolicy`, `ui { endTurn, focusPrompt, goLive }`), API
+      `createStreamMessages(deps) → { handlers }`; the two ends only the panel knows are the
+      injected `ui`, not a module's. `view.ts` 1921 → 1721 lines and its listener is two calls
+      (`createHostRouter`) instead of a 532-line `switch`. `pending-section.ts` exports
+      `PendingSection`/`PendingViewItem` for the table. Stryker 147 mutants, 146 killed (99.32%):
+      ONE known hole is equivalent — the closing `</strong>` of the error bubble; an unclosed
+      element is closed by the HTML parser, so the DOM is identical either way
+- [x] re-derive the `view.ts` ranges after the host-message cut: `webview.conf.json` `636-657`
+      (visibility), `935-958` (`endTurn`), `1073-1109` (the refresh body), `1224-1237` (the active
+      switch); `attach-gesture.conf.json` `stream-messages.ts:200-213` (the refused action, moved
+      with its handler) plus a `src/chat/webview/stream-messages.ts` anchor entry in
+      `ratchet-anchors.test.ts`
 
 Every slice that touches `view.ts` MOVES the line ranges of the configs that anchor into it
 (`webview`, `attach-gesture`): re-derive them from the pre-slice commit (first/last non-blank line

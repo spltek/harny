@@ -15,23 +15,20 @@
     "src/chat/webview/follow.ts:234-357",
     "src/chat/webview/follow.ts:373-402",
     "src/chat/webview/tool-output.ts:95-127",
-    "src/chat/webview/view.ts:934-957",
+    "src/chat/webview/view.ts:935-958",
     "src/chat/webview/policy.ts:100-113",
-    "src/chat/webview/view.ts:1421-1435",
+    "src/chat/webview/view.ts:1224-1237",
     "src/chat/webview/locks.ts:109-112",
     "src/chat/webview/locks.ts:191-228",
     "src/chat/webview/follow.ts:421-431",
     "src/chat/webview/bubble-actions.ts:1-98",
     "src/chat/webview/transcript-render.ts:1-315",
     "src/chat/webview/clipboard.ts:234-257",
-    "src/chat/webview/view.ts:635-656",
-    "src/chat/webview/view.ts:1264-1301"
+    "src/chat/webview/view.ts:636-657",
+    "src/chat/webview/view.ts:1073-1109"
   ],
   "coverageAnalysis": "perTest",
-  "reporters": [
-    "clear-text",
-    "json"
-  ],
+  "reporters": ["clear-text", "json"],
   "jsonReporter": {
     "fileName": ".cache/mutation/mutation.json"
   },

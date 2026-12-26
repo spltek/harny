@@ -1279,6 +1279,23 @@
       "measured": "2026-12-26",
       "mutants": 119,
       "survivors": []
+    },
+    "stream-messages": {
+      "measured": "2026-12-26",
+      "mutants": 147,
+      "survivors": [
+        {
+          "file": "src/chat/webview/stream-messages.ts",
+          "mutator": "StringLiteral",
+          "replacement": "\"\"",
+          "count": 1
+        }
+      ]
+    },
+    "host-router": {
+      "measured": "2026-12-26",
+      "mutants": 29,
+      "survivors": []
     }
   }
 }

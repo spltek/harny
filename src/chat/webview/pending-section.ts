@@ -48,7 +48,7 @@ interface PendingSectionDeps {
   renderAttachments?: (host: HTMLElement, item: PendingViewItem) => void;
 }
 
-interface PendingSection {
+export interface PendingSection {
   /** Render the items the host just pushed. */
   render(items: PendingViewItem[]): void;
 }

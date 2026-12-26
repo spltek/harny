@@ -2,7 +2,7 @@ import { vscode } from "./bootstrap";
 import type { ChatMsg, ConfigState, InitState, SessionInfo } from "./state";
 import { compactionPolicyFromConfig } from "./compaction-state";
 import { createModelController } from "./model-controller";
-import { createAlertModal, createNameModal } from "./modals";
+import { createAlertModal, createNameModal, type AlertRequest } from "./modals";
 import { createDbVacuum, type DbVacuumResult } from "./db-vacuum";
 import { createSessionsManager, fmtDate } from "./sessions-manager";
 import { createProvidersController } from "./providers-controller";
@@ -48,14 +48,15 @@ import { createViewMemory } from "./view-memory";
 import { createRunChrome, phaseLockPulse } from "./run-chrome";
 // The live turn: the streaming surfaces and the state that decides which of them a chunk lands in.
 import { createLiveTurn } from "./live-turn";
-// The CHROME every bubble shares (escaping, JSON args, tool name/target, fold wiring, spinner):
-// shared with the sub-agent bubbles so the two headers cannot drift apart.
 // Sub-agent (Delegate) bubbles: their chip, nested live log and report live in their own module.
-import { createSubAgentBubbles, type SubAgentStreamEvent } from "./subagent-bubbles";
+import { createSubAgentBubbles } from "./subagent-bubbles";
 import { createBubbleActions } from "./bubble-actions";
 import { createTranscriptRender, THINKING_LABEL } from "./transcript-render";
-// Escaping for the host text this file still writes into markup by hand (see bubble-chrome.ts).
-import { escapeHtml } from "./bubble-chrome";
+// The ONE host listener, its null-body guard and its `sessionId` filter (see host-router.ts), and
+// the table of what the RUN ON SCREEN says — the stream, the calls in flight, the ways it ends
+// (see stream-messages.ts).
+import { createHostRouter } from "./host-router";
+import { createStreamMessages } from "./stream-messages";
 // The bubbles themselves (user, assistant, tool, the harness's nudge), the per-turn metrics
 // badge, the attachment previews inside a user bubble and the image lightbox (see bubbles.ts).
 import { createBubbles } from "./bubbles";
@@ -1019,241 +1020,49 @@ const compactionCard = createCompactionPolicy({
 });
 
 // ── Host messages ──
-window.addEventListener("message", (e) => {
-  // `e.data` is the HOST's payload and it is `any` by DOM typing: the ONE thing the panel may
-  // assume is that there is a body — a null `data` used to reach `msg.type` and throw INSIDE the
-  // listener, which VS Code reports as a webview error while the panel looks like it stopped
-  // answering, for a message that carried nothing to answer.
-  const msg = e.data;
-  if (!msg) return;
+// ── Host messages ──
+// The ONE listener for what the host says, its null-body guard and the `sessionId` filter are the
+// router's (see host-router.ts); what the RUN ON SCREEN says — the stream, the calls in flight and
+// the four ways a turn ends — is the stream's own table (see stream-messages.ts); what follows is
+// the rest of the host's messages, each answered by the collaborator that owns the reacting state.
+const streamMessages = createStreamMessages({
+  turn,
+  pendingTools,
+  transcript,
+  bubbles,
+  follow,
+  pending,
+  policy,
+  ui: { endTurn, focusPrompt, goLive: followAndFocus },
+});
+
+createHostRouter({
+  activeId: () => clock.activeId(),
   // A hand-back is SESSION-SCOPED without being about the visible tab: the words go to the box of
-  // the session they were typed in, so the guard below must not drop them.
-  if (msg.type === "steerReturned") {
-    compositions.returnSteer(msg);
-    return;
-  }
-  // STREAMED messages say WHICH session they belong to. A delta of the session you
-  // just switched TO can arrive before its `switchView` (the switch awaits a config
-  // build), and it must never be drawn into the tab you are leaving. Dropping it
-  // loses nothing: the switchView replays that session's whole live turn.
-  if (typeof msg.sessionId === "string" && msg.sessionId !== clock.activeId()) return;
-  switch (msg.type) {
-    case "toolScope": {
+  // the session they were typed in, so the guard above must not drop them.
+  bypass: { steerReturned: (msg) => compositions.returnSteer(msg) },
+  routes: {
+    ...streamMessages.handlers,
+    toolScope: (msg) => {
       // The HOST is the truth (it persisted the value). The scope normally rides on every `config`
       // push (see applyToolScope); this route exists for a host that sends it on its own.
-      configPanel.applyToolScope((msg as { scope?: unknown }).scope);
-      break;
-    }
-    case "openFind": {
+      configPanel.applyToolScope(msg.scope);
+    },
+    openFind: () => {
       // The host's keybinding (⌘F/Ctrl+F while this view has the focus) lands here: VS Code keeps
       // the chord for itself otherwise, opening its own find and taking the focus away from us.
       find.open();
-      break;
-    }
-    case "attachRefused": {
+    },
+    attachRefused: (msg) => {
       // The host took a path from a drag/paste and could NOT attach it: the panel gives the
       // reader's text back or says why (see `refused` in attachments.ts).
       attach.refused(msg);
-      break;
-    }
-    case "attachments": {
+    },
+    attachments: (msg) => {
       // Host response to "pickFiles": APPEND the picked files, de-duplicated by path.
       attach.picked(msg);
-      break;
-    }
-    case "textDelta": {
-      // Ignore empty chunks (some providers emit a trailing/leading empty
-      // content delta).
-      if (!msg.content) break;
-      // The segment's own bookkeeping — when a bubble exists, when the reasoning settles, what the
-      // coalescer paints — is in `live-turn.ts` (`text`).
-      turn.text(msg.content);
-      break;
-    }
-    case "thinkingDelta": {
-      // Empty thinking chunks must not create an empty thinking block.
-      if (!msg.content) break;
-      // Which block this chunk belongs to (the buffer, the settled block it may resume, the
-      // "Thought during this answer" line) is in `live-turn.ts` (`thinkingDelta`).
-      turn.thinkingDelta(msg.content);
-      break;
-    }
-    case "turnMeta":
-      // A turn just ended: append its REAL metrics badge at the end of the
-      // transcript (no re-render). Nothing is closed here on purpose: the badge
-      // belongs AFTER this turn's answer, and closing the segment would leave
-      // the answer bubble empty for `finish` (a stray "(empty response)").
-      // The next delta closes the segment itself, through `atLiveEdge`.
-      bubbles.appendTurnBadge(msg.meta);
-      break;
-    case "toolCall": {
-      pendingTools.open(msg);
-      break;
-    }
-    case "subagentStart": {
-      pendingTools.started(msg.toolCallId);
-      break;
-    }
-    case "subagentEvent": {
-      // Nested live streaming from inside the running sub-agent.
-      pendingTools.event(msg.toolCallId, msg.event as SubAgentStreamEvent);
-      break;
-    }
-    case "toolResult": {
-      pendingTools.result(msg);
-      break;
-    }
-    case "interrupted": {
-      // User cancelled the run: keep any partial output, stop the working
-      // state and append a red bubble. State resets when `done` arrives.
-      turn.flush();
-      turn.abort();
-      const stopEl = bubbles.addMessage("assistant", "❌ ⏹ Processing interrupted.");
-      stopEl.classList.add("error");
-      // The turn closes on the STOP line, not before it: `endTurn` takes the end, and a line written
-      // after the clock has stopped grows a box nobody is allowed to follow any more.
-      endTurn();
-      focusPrompt();
-      break;
-    }
-    case "compactStart": {
-      // Animated in-chat bubble while the LLM-backed compaction is running.
-      turn.ensureCompaction();
-      break;
-    }
-    case "compactDone": {
-      const compaction = turn.endCompaction();
-      if (compaction) {
-        if (msg.ok) {
-          // Should not normally happen (a real compaction wiped this bubble with the
-          // rebuild), but if it does, keep it truthful.
-          transcript.thinking("🧹 Conversation compacted.", "The summary now opens the context window.", compaction);
-        } else {
-          // Nothing was moved: the provisional bubble must not claim it was.
-          compaction.remove();
-        }
-      }
-      // A real compaction leaves its card at the HEAD of the window (see addCompactedHint).
-      if (msg.ok) bubbles.addCompactedHint();
-      break;
-    }
-    case "previewReady": {
-      // Analyze prepared changes that are not applied: prominent CTA. It is a NOTE, not a
-      // segment: the answer keeps streaming in the same bubble across it (`atLiveEdge`).
-      // `reason: "blocked"` is the same note for the case where nothing could be prepared
-      // because the mode refused the work.
-      bubbles.addSwitchToBuildBanner(msg.reason === "blocked" ? "blocked" : "preview");
-      break;
-    }
-    case "runPolicy": {
-      // The policies the RUN is enforcing changed (a turn boundary took the switch, or the run
-      // just started): repaint the pill from them — this is what keeps it from claiming a mode
-      // the current turn does not enforce, and what clears the pending mark when the click lands.
-      policy.applyRunPolicy({ streaming: true, runMode: msg.mode, runParallel: msg.parallel });
-      break;
-    }
-    case "loopIntervention": {
-      // The loop guard broke a degenerate loop and the run CONTINUES: settle the
-      // interrupted segment and show an amber notice (not a red error).
-      turn.flush();
-      turn.clearAnswer();
-      const el = bubbles.addMessage("assistant", `🔁 **Loop guard** [${msg.loopType}] — ${msg.message}`);
-      el.classList.add("loop");
-      break;
-    }
-    case "harnessNudge": {
-      // A corrective HARNESS prompt: show the light-blue "Nudge" bubble LIVE
-      // (not only on the end-of-run refresh, which an error stop skips).
-      turn.flush();
-      turn.clearAnswer();
-      bubbles.addHarnessMessage(String(msg.content || ""));
-      break;
-    }
-    case "pending": {
-      const items = (msg.items as PendingViewItem[]) || [];
-      pending.render(items);
-      // A CHANGE in the footer — one added, one cancelled, one converted — is the user
-      // acting on the run in progress: go back to the live edge and into the prompt. The
-      // FIRST render only primes the baseline: on reload the host re-pushes the list, and
-      // following the footer there would fight the restored reading position.
-      const ids = items.map((i) => `${i.id}:${i.mode}`).join("|");
-      if (turn.pendingChanged(ids)) followAndFocus();
-      break;
-    }
-    case "userMessage": {
-      // A QUEUED message just started running. The view never appended its bubble
-      // when it was typed (it waited in the pending footer) and the host owns
-      // that list, so the host tells the view to show it now. No cut key here:
-      // the end-of-run refresh rebuilds the transcript and attaches it.
-      bubbles.addMessage("user", String(msg.content || ""), msg.attachments, msg.images);
-      break;
-    }
-    case "steerApplied": {
-      // The soft-steer message reached a turn boundary: show it as a real user
-      // bubble now (the end-of-run refresh rebuilds the transcript anyway).
-      // The attachments ride along: without them the files reached the model but
-      // the bubble showed the text only.
-      const el = bubbles.addMessage("user", String(msg.content || ""), msg.attachments, msg.images);
-      el.classList.add("steer-msg");
-      break;
-    }
-    case "done":
-      turn.flush();
-      turn.finish();
-      endTurn();
-      focusPrompt();
-      break;
-    case "denied": {
-      // The host said NO to something the panel had already painted optimistically (the user
-      // bubble and its "Working…" bar). Undo the paint, then say why in the TRANSCRIPT — the
-      // surface the user is looking at — instead of a dialog on top of it.
-      //
-      // The undo belongs to THAT paint and happens only when there is one — and only for a refused
-      // SEND. A refusal of something else (a mode the host will not store) arrives while a run may
-      // be LIVE — the mode is free to click in a run without Parallel — and the marker still holds
-      // the prompt that run was started with: taking THAT back would delete a message the model is
-      // answering right now, and tearing the streaming state down would kill a working bar that is
-      // honestly working.
-      const taken = msg.action === "send" ? turn.takeOptimistic() : null;
-      const live = taken !== null;
-      if (taken) {
-        turn.reset(); // …and the reset puts the Working bar out with the rest of the run
-        taken.remove();
-        follow.syncLedger(); // the bubble left ABOVE and the reason lands below — not a hand
-        // The run never started: no "(empty response)" fallback if a `done` follows.
-        turn.terminal();
-      }
-      const whyEl = bubbles.addMessage("assistant", "❌ " + (msg.reason || "The action was refused."));
-      whyEl.classList.add("error");
-      // The turn closes on the REASON, not before it (see `endTurn`): a line written after the clock
-      // has stopped is a line nobody is allowed to follow.
-      if (live) endTurn();
-      focusPrompt();
-      break;
-    }
-    case "error": {
-      turn.flush();
-      turn.hideWorking();
-      const answerEl = turn.answer();
-      if (answerEl) {
-        answerEl.classList.add("error");
-        answerEl.innerHTML = "<strong>" + escapeHtml(msg.error) + "</strong>";
-      } else {
-        // Always surface an error: dropping it when no bubble was open made
-        // the run look like it silently stopped.
-        const errEl = bubbles.addMessage("assistant", "❌ " + (msg.error || "error"));
-        errEl.classList.add("error");
-      }
-      // The turn closes on the ERROR, not before it (see `endTurn`).
-      endTurn();
-      turn.reset();
-      // An error already produced a visible terminal bubble: suppress the
-      // "(empty response)" fallback when `done` follows (it always does).
-      turn.terminal();
-      focusPrompt();
-      break;
-    }
-    case "refresh": {
+    },
+    refresh: (msg) => {
       // Capture the reading position BEFORE the wipe: without it the rebuild lands at
       // the same pixel offset in a DIFFERENT transcript (see captureAnchor).
       const anchor = follow.captureAnchor();
@@ -1298,13 +1107,12 @@ window.addEventListener("message", (e) => {
       // Off the clock is not a reason to refuse: this position belonged to the reader.
       follow.recoverPosition(wasAtEnd, () => follow.restoreAnchor(anchor));
       focusPrompt();
-      break;
-    }
-    case "renameSession": {
+    },
+    renameSession: (msg) => {
       // In-place label update (manual rename). NO rebuild, so the streaming UI
       // (working bubble, partial output) is preserved.
       const rid = msg.id as string;
-      if (typeof rid !== "string") break;
+      if (typeof rid !== "string") return;
       const name = (msg.name as string) || "Session";
       for (const el of document.querySelectorAll(`.srow[data-id="${rid}"] .name`)) el.textContent = name;
       const tabLabel = document.querySelector(`.tab[data-id="${rid}"] span:first-child`);
@@ -1317,9 +1125,8 @@ window.addEventListener("message", (e) => {
           el.textContent = "created " + fmtDate(msg.createdAt) + " · updated " + fmtDate(msg.updatedAt);
         }
       }
-      break;
-    }
-    case "sessionMeta": {
+    },
+    sessionMeta: (msg) => {
       // The host's history write moved a session's `updatedAt`: patch the dates of
       // that row IN PLACE, exactly like a rename does. No rebuild, so the working
       // rows and their buttons do not flash, and the order is left alone (re-sorting
@@ -1345,40 +1152,37 @@ window.addEventListener("message", (e) => {
           setTip(el, "sessions.dates", args);
         }
       }
-      break;
-    }
-    case "sessions": {
+    },
+    sessions: (msg) => {
       // A fresh list because the section was just opened (see setSessionsExpanded):
       // the ranks are the HOST's (`SessionManager.list()` sorts most recent first,
       // `sessionsForView()` keeps this folder ahead of sessions open elsewhere), so the
       // view only has to draw it. Nothing else is touched — this is not a switchView.
       clock.adoptList(Array.isArray(msg.sessions) ? (msg.sessions as SessionInfo[]) : []);
       renderSessions(clock.sessions());
-      break;
-    }
-    case "modal": {
+    },
+    modal: (msg) => {
       if (msg.kind === "alert") {
-        alertDialog.open(msg);
+        alertDialog.open(msg as AlertRequest);
       } else if (msg.kind === "name") {
         nameDialog.open({ mode: msg.mode, id: msg.id, current: msg.current, modalId: msg.modalId });
       } else if (msg.kind === "dbVacuum") {
         dbVacuum.open(msg);
       }
-      break;
-    }
-    case "dbVacuumRunning":
+    },
+    dbVacuumRunning: () => {
       dbVacuum.running();
-      break;
-    case "dbVacuumSkipped":
+    },
+    dbVacuumSkipped: () => {
       dbVacuum.skipped();
-      break;
-    case "dbVacuumSettings":
+    },
+    dbVacuumSettings: (msg) => {
       dbVacuum.applySettings(msg.threshold, msg.minFreeMB);
-      break;
-    case "dbVacuumResult":
+    },
+    dbVacuumResult: (msg) => {
       dbVacuum.showResult(msg.result as DbVacuumResult | undefined);
-      break;
-    case "sessionsManager":
+    },
+    sessionsManager: (msg) => {
       // Re-render the rows. The modal only OPENS when the host says so (gear
       // click); silent refreshes after open/close/delete never pop the form.
       sessionsManager.renderData({
@@ -1387,32 +1191,31 @@ window.addEventListener("message", (e) => {
         vacuum: msg.vacuum,
       });
       if (msg.show) sessionsManager.show();
-      break;
-    case "sessionsManagerClose":
+    },
+    sessionsManagerClose: () => {
       // The open was LAUNCHED (the host says this only once the gesture really went through — a
       // cancelled picker never gets here), so the list has done its job and steps aside. It must
       // never POP the form: the home list opens sessions with the same host path and has no form
       // to close, so silence when it is not up is the whole contract.
       if (sessionsManager.isOpen()) sessionsManager.close();
-      break;
-    case "compactionPreview":
+    },
+    compactionPreview: (msg) => {
       // The host's OWN plan for the values currently in the form (same functions the
       // compaction runs): the strip is a fact, not an estimate made up here.
       compactionCard.renderPreview(msg as CompactionPreview);
-      break;
-    case "sessionsSearchResult": {
+    },
+    sessionsSearchResult: (msg) => {
       // Full-text matches from the host (SQLite FTS5). The `scope` says which field asked: the
       // MAIN list answers for itself (a STALE reply is dropped there, against the field's text),
       // the all-sessions window for its own.
       const matches = (msg.matches as { sessionId: string; snippet: string }[] | undefined) ?? [];
       if (msg.scope === "main") {
         applySessionSearch(String(msg.query ?? ""), matches);
-        break;
+        return;
       }
       sessionsManager.applySearch(String(msg.query ?? ""), matches);
-      break;
-    }
-    case "status":
+    },
+    status: (msg) => {
       if (Array.isArray(msg.workingIds)) clock.adoptBusy(msg.workingIds as string[]);
       // …and when the host says THIS session is not streaming while sending no list at all, the list
       // we are holding is the previous one: a set that outlives the turn keeps `sessionBusy()` true
@@ -1426,14 +1229,14 @@ window.addEventListener("message", (e) => {
       // it already re-patches the locks (see applyLocks), so a second call here was a no-op — the
       // mutation run said so ("call removed: survived"). One state, one pass, in flow order.
       runChrome.setStreaming(!!msg.active);
-      break;
-    case "switching":
+    },
+    switching: (msg) => {
       // The host is loading/activating a session right now. The name is resolved from
       // the list we ALREADY have (the tab's own title): asking the host for it would
       // add a `SELECT *` to the very click we are trying to make feel fast.
       gestures.showVeil(typeof msg.id === "string" ? clock.sessions().find((s) => s.id === msg.id)?.name : undefined);
-      break;
-    case "switchView": {
+    },
+    switchView: (msg) => {
       // Incremental tab switch WITHOUT reloading the page: the streaming state
       // (working bubble, buffers) survives, so returning to a session that is
       // still working relocks and keeps streaming.
@@ -1443,7 +1246,7 @@ window.addEventListener("message", (e) => {
       // older one last would show the tab you already left — with the config of the
       // current one.
       if (typeof msg.switchSeq === "number") {
-        if (!clock.acceptSwitch(msg.switchSeq, undefined)) break;
+        if (!clock.acceptSwitch(msg.switchSeq, undefined)) return;
       }
       clock.acceptSwitch(undefined, msg.configSeq);
       // The state is here: whatever was being opened is on screen now.
@@ -1476,22 +1279,19 @@ window.addEventListener("message", (e) => {
       // Opening/switching a session always lands the caret in the prompt, so
       // the user can type immediately.
       focusPrompt();
-      break;
-    }
+    },
     // The skills list and the four MCP answers: the panel that draws them reads them (see
     // config-panel.ts) — the router only knows they belong together.
-    case "skills":
-    case "mcpServers":
-    case "mcpSaved":
-    case "mcpToolSelectionSaved":
-    case "mcpTested":
-      configPanel.handle(msg);
-      break;
-    case "config":
+    skills: (msg) => configPanel.handle(msg),
+    mcpServers: (msg) => configPanel.handle(msg),
+    mcpSaved: (msg) => configPanel.handle(msg),
+    mcpToolSelectionSaved: (msg) => configPanel.handle(msg),
+    mcpTested: (msg) => configPanel.handle(msg),
+    config: (msg) => {
       // Ignore a STALE config push: an older async response can resolve after a
       // newer one and would otherwise revert the mode/controls it carries.
       if (typeof msg.configSeq === "number") {
-        if (!clock.acceptConfig(msg.configSeq)) break;
+        if (!clock.acceptConfig(msg.configSeq)) return;
       }
       modelController.render(msg.config || {});
       configPanel.renderThinkingSelect(msg.config || {});
@@ -1527,29 +1327,29 @@ window.addEventListener("message", (e) => {
       renderFrequency(msg.config && msg.config.frequencyPenalty);
       compactionCard.applyPolicy(compactionPolicyFromConfig(msg.config));
       renderMetrics(msg.config || {});
-      break;
-    case "providersEditor":
+    },
+    providersEditor: (msg) => {
       providersController.open(msg.data || {});
-      break;
-    case "providersTested":
+    },
+    providersTested: (msg) => {
       providersController.tested(msg);
-      break;
-    case "providersSaved":
+    },
+    providersSaved: (msg) => {
       providersController.saved(!!msg.ok);
-      break;
-    case "providersExported":
+    },
+    providersExported: (msg) => {
       providersController.showIo(
         msg.ok ? "Exported to " + (msg.path || "file") : "Export failed" + (msg.error ? ": " + msg.error : ""),
         !!msg.ok,
       );
-      break;
-    case "providersImported":
+    },
+    providersImported: (msg) => {
       providersController.showIo(
         msg.ok ? "Imported from " + (msg.path || "file") : "Import failed" + (msg.error ? ": " + msg.error : ""),
         !!msg.ok,
       );
-      break;
-  }
+    },
+  },
 });
 
 // ── What is inert while a run works ──
