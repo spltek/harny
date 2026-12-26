@@ -234,7 +234,7 @@ undo is now gated on `msg.action === "send"`, and the redundant `turn.flush()`/`
       a "Pending attachments" block describing `attachments.ts` from three sections away) gone.
       No behaviour moved: 5059 tests, 235 files, green
 
-## Phase 5 — tranche C: `chat-view.ts` (3.429 → 2.360 lines)
+## Phase 5 — tranche C: `chat-view.ts` (3.429 → 2.243 lines)
 
 One commit per slice, module + tests + Stryker conf + `mutate:<name>` + baseline at 0; the pace is
 now BLOCKS (a whole 150-250 line block per commit, one Stryker run, the `chat-panel` anchor checked
@@ -287,12 +287,18 @@ with a `diff` against `git show HEAD:` and measured again only when the text cha
       hole. The manage form is the opposite gesture: ALL folders — `managerPayload`, VACUUM footer
       included, and `show` only ever travels as the caller asked, so a silent refresh cannot pop the
       form over a session just opened. 0 deps, 30 mutants = 100%, 2.380 → 2.360 lines
+- [x] budget facts: the eight one-line forwarders (`budgetWindow`, `budgetReserve`, `ceilingsFor`,
+      `configuredOutputTokens`, `resolvedLoopGuard`, `compactionSettings`, `targetPercentFor`,
+      `targetFloorFor`) are gone, and their DOCS moved to the methods they describe
+      (`SessionConfigService`, `CompactionService`) — a doc belongs above the code that makes it
+      true, not two files away from it. Two orphan doc blocks (the output clamp and the next
+      request's budget, both already extracted) went with them: no behaviour change, no new module,
+      no mutants, 2.360 → 2.243 lines
 - [ ] remaining blocks, by size: `constructor` + field wiring (253), `buildConfig` + `buildHtml`
-      (~250), the budget/loop-guard thunks (~206, almost all delegations to `sessionConfigService` /
-      `compactionService`), branch/truncate/rewrite (~190), `deleteSession` + `rewriteTranscript` +
-      `transcriptOf` (~135), `enginePort` (~96). These are all provider-bound: they need a documented
-      derogation to the 8-dep ceiling (they read the provider's registry, sessions, view and active
-      tab), so each one says WHY it crosses it
+      (~250), branch/truncate/rewrite (~190), `deleteSession` + `rewriteTranscript` + `transcriptOf`
+      (~135), `enginePort` (~96). These are all provider-bound: they need a documented derogation to
+      the 8-dep ceiling (they read the provider's registry, sessions, view and active tab), so each
+      one says WHY it crosses it
 - [x] session row edits: `session-cleanup` — the three-answer question (`cleanupMessage`,
       `cleanupPickItems`, `cleanupPanelRequest`), the two answer mappings, the plan
       (`cleanupPlan` + `isRewindable`, which owns the “no checkpoint → no rewind” refusal) and the

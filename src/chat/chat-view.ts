@@ -360,8 +360,8 @@ export class ChatViewProvider implements WebviewViewProvider {
       isCompacting: (sessionId) => this.isCompacting(sessionId),
       alert: (opts) => this.inPanelAlert(opts),
       compactNow: (rt) => this.compactNow(rt),
-      targetFloorFor: (rt) => this.targetFloorFor(rt),
-      compactionSettings: (rt) => this.compactionSettings(rt),
+      targetFloorFor: (rt) => this.compactionService.targetFloorFor(rt),
+      compactionSettings: (rt) => this.compactionService.compactionSettings(rt),
       postCompactionPreview: (msg) => this.compactionPreview.show(msg),
       setInteractiveHelp: (enabled) => {
         this.interactiveHelp = enabled;
@@ -390,10 +390,10 @@ export class ChatViewProvider implements WebviewViewProvider {
     // The settings modal's preview: a plan against the live history, no provider call.
     this.compactionPreview = new CompactionPreview({
       active: () => this.activeRuntime(),
-      floor: (rt) => this.targetFloorFor(rt),
-      window: (rt) => this.budgetWindow(rt),
-      reserve: (rt) => this.budgetReserve(rt),
-      output: (rt) => this.configuredOutputTokens(rt),
+      floor: (rt) => this.compactionService.targetFloorFor(rt),
+      window: (rt) => this.sessionConfigService.budgetWindow(rt),
+      reserve: (rt) => this.sessionConfigService.budgetReserve(rt),
+      output: (rt) => this.sessionConfigService.configuredOutputTokens(rt),
       post: (message) => this.view?.webview.postMessage(message),
     });
     this.modalGuard = new ModalStallGuard({
@@ -1543,79 +1543,6 @@ export class ChatViewProvider implements WebviewViewProvider {
   }
 
   /**
-   * Effective compaction settings for a runtime: the shared defaults overlaid
-   * with the session's own threshold % (first run = DEFAULT_COMPACTION 80).
-   */
-  private compactionSettings(rt: SessionRuntime): CompactionSettings {
-    return this.compactionService.compactionSettings(rt);
-  }
-
-  /** The landing % this session actually uses (see {@link compactionSettings}). */
-  private targetPercentFor(rt: SessionRuntime): number {
-    return this.compactionService.targetPercentFor(rt);
-  }
-
-  /**
-   * The DERIVED floor for an EXPLICIT landing point: the fill the checkpoint and the last
-   * complete turn already occupy. Below it an explicit number means less than the structure
-   * allows anyway, so there is no constant to defend — the floor moves with the session.
-   */
-  private targetFloorFor(rt: SessionRuntime): number {
-    return this.compactionService.targetFloorFor(rt);
-  }
-
-  /**
-   * The output budget the session ASKS for: the per-session override, else the
-   * provider entry's declared max output, else the config default. This is the
-   * number the context math must reserve — exactly the value
-   * {@link computeOverrides} sends when nothing has to be clamped.
-   */
-  private configuredOutputTokens(rt?: SessionRuntime): number {
-    return this.sessionConfigService.configuredOutputTokens(rt);
-  }
-
-  /**
-   * The window that governs the CONTEXT MATH for this session. The bar's base,
-   * the compaction threshold and the output clamp all read it from HERE, so they
-   * cannot disagree — a bar saying "100%" while the trigger still waits for 80%
-   * is exactly the class of bug this avoids.
-   */
-  private budgetWindow(rt?: SessionRuntime): number {
-    return this.sessionConfigService.budgetWindow(rt);
-  }
-
-  /**
-   * The CEILING of each token slider for a model: its OWN detected limit, else the global
-   * fallback. ONE source, because the TRACK the panel draws and the CLAMP the host applies must be
-   * the same number. They were not: `buildConfig` scaled the slider to the model's 4.2M while the
-   * setters clamped with the 2M/512k fallback, so every value picked above the fallback came back
-   * as the fallback — the top of the track was unreachable, and a session whose output budget had
-   * just been adopted at 4.2M snapped to 524 288 the first time the slider was touched.
-   *
-   * The two sides are INDEPENDENT, and an unknown OUTPUT ceiling is the WINDOW's own: a reply
-   * cannot be longer than the context that has to hold it, so the output track stops where the
-   * window stops. `MAX_OUTPUT_TOKENS` is therefore only the top when even the window is unknown —
-   * the same 5 000 000, which is why nothing needs a special case. A model that DECLARES its
-   * output keeps that number even in the theoretical case where it exceeds the window: a declared
-   * limit is a fact, and the request clamp bounds it anyway.
-   */
-  private ceilingsFor(provider?: string, model?: string): { ctx: number; out: number } {
-    return this.sessionConfigService.ceilingsFor(provider, model);
-  }
-
-  /**
-   * The reserve used by the CONTEXT MATH (soglia + barra) and by the REQUEST
-   * clamp: the configured output budget, capped at half the window so a
-   * contradictory configuration (max_tokens ≥ window) cannot leave a negative
-   * budget — and so the request can never claim more than the bar reserved for
-   * it (`outputBudgetFor`). One number, so threshold, bar and request cannot
-   * drift apart.
-   */
-  private budgetReserve(rt?: SessionRuntime): number {
-    return this.sessionConfigService.budgetReserve(rt);
-  }
-
-  /**
    * The context guard's FACTS for the session on screen: what it HOLDS (the provider's count,
    * or the estimate until the first one lands) against what its context can READ — the same
    * `usableContext(window, reserve)` the bar and the auto-compaction threshold use, so the
@@ -1625,38 +1552,10 @@ export class ChatViewProvider implements WebviewViewProvider {
   private contextOverFacts(rt: SessionRuntime | undefined = this.activeRuntime()): ContextOverFacts | undefined {
     const used = rt?.contextTokens;
     if (!rt || typeof used !== "number") return undefined;
-    const window = this.budgetWindow(rt);
-    const reserve = this.budgetReserve(rt);
+    const window = this.sessionConfigService.budgetWindow(rt);
+    const reserve = this.sessionConfigService.budgetReserve(rt);
     return { used, window, reserve, usable: usableContext(window, reserve) };
   }
-
-  /**
-   * The output budget the NEXT request may actually use: the configured one,
-   * capped by the room left after the input (`input + max_tokens ≤ window`) AND by
-   * the reserve the bar already reserved for it. Never raised above the configured
-   * value, and never below the floor — a session with no room left is a compaction
-   * problem, not an output problem.
-   */
-  /**
-   * Apply the per-turn output clamp to the runtime config, so the request that
-   * is about to be sent can never ask for more than the window has left.
-   * Without this, a fixed `max_tokens` makes the provider reject the WHOLE
-   * request once the input grows (666.820 in + 384.000 out = 1.050.820 on a
-   * 1.048.576 window → 400 invalid_request_error, the run dies). The clamp is
-   * silent and never touches the UI: the output slider keeps showing the value
-   * the user chose.
-   *
-   * Two deliberate properties:
-   *  · it is written on EVERY call (not only when it bites), so a session whose
-   *    budget fits again — after a compaction, after a model switch — is not
-   *    left stuck with a previously lowered value;
-   *  · without a model there is NOTHING to clamp: the config chain (provider
-   *    entry, file, settings) owns `maxTokens` and an override would shadow it
-   *    (a provider declaring 123 would silently become the default).
-   * The runtime override layer is shared by the open sessions, so concurrent
-   * runs write each other's value: the clamp can only ever LOWER `max_tokens`,
-   * which cannot turn a valid request into a rejected one.
-   */
 
   /**
    * Apply this session's Loop Guard options to the agent: the sensitivity
@@ -1665,16 +1564,7 @@ export class ChatViewProvider implements WebviewViewProvider {
    * starts from the current settings.
    */
   private applyLoopGuard(rt: SessionRuntime): void {
-    rt.agent.setLoopGuardOptions(this.resolvedLoopGuard(rt));
-  }
-
-  /**
-   * THIS session's Loop Guard options: the sensitivity preset (+ the opt-in answer
-   * guard) overlaid with any EPHEMERAL field overrides. ONE place defines them, so the
-   * agent and the sub-agents cannot end up guarded differently.
-   */
-  private resolvedLoopGuard(rt: SessionRuntime): LoopGuardOptions {
-    return this.sessionConfigService.resolvedLoopGuard(rt);
+    rt.agent.setLoopGuardOptions(this.sessionConfigService.resolvedLoopGuard(rt));
   }
 
   /** The resolved guard of a session, for a caller that runs its own agents on the
@@ -1683,13 +1573,6 @@ export class ChatViewProvider implements WebviewViewProvider {
     return this.sessionConfigService.loopGuardOptionsFor(sessionId);
   }
 
-  /**
-   * Persist settings, then refresh the view's config. `persist` may write
-   * several fields at once (single saveSettings call). When `recomputeOverrides`
-   * is true (the default) the per-model overrides are re-applied so the active
-   * runtime config reflects the new settings; context-window changes skip it
-   * because they do not affect the model overrides.
-   */
   /**
    * Set a session's chat mode (Analyze/Build): applies it to the agent AND
    * persists it PER SESSION. Single source of truth for BOTH the mode toggle
@@ -2174,9 +2057,9 @@ export class ChatViewProvider implements WebviewViewProvider {
       model: sessionModel,
       maxTokens: cfg.maxTokens,
       facts: {
-        ceilingsFor: (provider, model) => this.ceilingsFor(provider, model),
-        budgetWindow: (runtime) => this.budgetWindow(runtime),
-        budgetReserve: (runtime) => this.budgetReserve(runtime),
+        ceilingsFor: (provider, model) => this.sessionConfigService.ceilingsFor(provider, model),
+        budgetWindow: (runtime) => this.sessionConfigService.budgetWindow(runtime),
+        budgetReserve: (runtime) => this.sessionConfigService.budgetReserve(runtime),
       },
     });
 
@@ -2212,7 +2095,7 @@ export class ChatViewProvider implements WebviewViewProvider {
         facts: {
           trusted: this.workspaceTrusted(),
           parallelCap: this.effectiveParallelCap(),
-          targetPercent: (runtime) => this.targetPercentFor(runtime),
+          targetPercent: (runtime) => this.compactionService.targetPercentFor(runtime),
         },
       }),
       skills: this.skillCatalog(),

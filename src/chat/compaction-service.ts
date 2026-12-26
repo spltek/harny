@@ -121,6 +121,10 @@ export class CompactionService {
     this.emit({ type: "contextAdopted", rt });
   }
 
+  /**
+   * Effective compaction settings for a runtime: the shared defaults overlaid
+   * with the session's own threshold % (first run = DEFAULT_COMPACTION 80).
+   */
   compactionSettings(rt: SessionRuntime): CompactionSettings {
     const base = this.deps.compaction ?? DEFAULT_COMPACTION;
     const thresholdPercent =
@@ -135,11 +139,17 @@ export class CompactionService {
     return { ...base, thresholdPercent, targetPercent };
   }
 
+  /** The landing % this session actually uses (see {@link compactionSettings}). */
   targetPercentFor(rt: SessionRuntime): number {
     const settings = this.compactionSettings(rt);
     return settings.targetPercent ?? autoTargetPercent(settings.thresholdPercent);
   }
 
+  /**
+   * The DERIVED floor for an EXPLICIT landing point: the fill the checkpoint and the last
+   * complete turn already occupy. Below it an explicit number means less than the structure
+   * allows anyway, so there is no constant to defend — the floor moves with the session.
+   */
   targetFloorFor(rt: SessionRuntime): number {
     const usable = usableContext(this.deps.sessionConfig.budgetWindow(rt), this.deps.sessionConfig.budgetReserve(rt));
     const all = rt.history.all();

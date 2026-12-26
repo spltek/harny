@@ -39,10 +39,31 @@ export class SessionConfigService {
     return this.forSession(rt.sessionId).get();
   }
 
+  /**
+   * The CEILING of each token slider for a model: its OWN detected limit, else the global
+   * fallback. ONE source, because the TRACK the panel draws and the CLAMP the host applies must be
+   * the same number. They were not: `buildConfig` scaled the slider to the model's 4.2M while the
+   * setters clamped with the 2M/512k fallback, so every value picked above the fallback came back
+   * as the fallback — the top of the track was unreachable, and a session whose output budget had
+   * just been adopted at 4.2M snapped to 524 288 the first time the slider was touched.
+   *
+   * The two sides are INDEPENDENT, and an unknown OUTPUT ceiling is the WINDOW's own: a reply
+   * cannot be longer than the context that has to hold it, so the output track stops where the
+   * window stops. `MAX_OUTPUT_TOKENS` is therefore only the top when even the window is unknown —
+   * the same 5 000 000, which is why nothing needs a special case. A model that DECLARES its
+   * output keeps that number even in the theoretical case where it exceeds the window: a declared
+   * limit is a fact, and the request clamp bounds it anyway.
+   */
   ceilingsFor(providerName: string | undefined, model: string | undefined): ModelCeilings {
     return this.deps.modelLimits.ceilingsFor(providerName, model);
   }
 
+  /**
+   * The window that governs the CONTEXT MATH for this session. The bar's base,
+   * the compaction threshold and the output clamp all read it from HERE, so they
+   * cannot disagree — a bar saying "100%" while the trigger still waits for 80%
+   * is exactly the class of bug this avoids.
+   */
   budgetWindow(rt?: SessionRuntime): number {
     return clampContextWindow(
       rt?.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
@@ -50,6 +71,12 @@ export class SessionConfigService {
     );
   }
 
+  /**
+   * The output budget the session ASKS for: the per-session override, else the
+   * provider entry's declared max output, else the config default. This is the
+   * number the context math must reserve — exactly the value
+   * {@link computeOverrides} sends when nothing has to be clamped.
+   */
   configuredOutputTokens(rt?: SessionRuntime): number {
     if (typeof rt?.outputTokens === "number") return clampAdoptedOutputTokens(rt.outputTokens);
     const entry = rt?.modelProvider ? this.deps.providers.getProvider(rt.modelProvider) : undefined;
@@ -61,6 +88,14 @@ export class SessionConfigService {
     return typeof configured === "number" && configured > 0 ? Math.round(configured) : DEFAULT_OUTPUT_TOKENS;
   }
 
+  /**
+   * The reserve used by the CONTEXT MATH (soglia + barra) and by the REQUEST
+   * clamp: the configured output budget, capped at half the window so a
+   * contradictory configuration (max_tokens ≥ window) cannot leave a negative
+   * budget — and so the request can never claim more than the bar reserved for
+   * it (`outputBudgetFor`). One number, so threshold, bar and request cannot
+   * drift apart.
+   */
   budgetReserve(rt?: SessionRuntime): number {
     return Math.max(
       MIN_OUTPUT_TOKENS,
@@ -80,6 +115,11 @@ export class SessionConfigService {
     return rt ? usableContext(this.budgetWindow(rt), this.budgetReserve(rt)) : 0;
   }
 
+  /**
+   * THIS session's Loop Guard options: the sensitivity preset (+ the opt-in answer
+   * guard) overlaid with any EPHEMERAL field overrides. ONE place defines them, so the
+   * agent and the sub-agents cannot end up guarded differently.
+   */
   resolvedLoopGuard(rt: SessionRuntime): LoopGuardOptions {
     return {
       ...resolveLoopGuardOptions(rt.loopGuard, rt.loopGuardResponse),
