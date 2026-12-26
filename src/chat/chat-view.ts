@@ -18,7 +18,7 @@ import type { AttachmentService } from "./attachment-service";
 import { WorkspaceActions } from "./workspace-actions";
 import { ModalStallGuard } from "./modal-stall-guard";
 import { workspaceGoneRunNote } from "./workspace-gone-notes";
-import { contextOverSendNote, overContext, type ContextOverFacts } from "./context-over-notes";
+import type { ContextOverFacts } from "./context-over-notes";
 import { untrustedBuildNote } from "./workspace-trust";
 import type { PendingOpenAction, PendingOpens } from "./pending-open";
 import { debugLog, infoLog } from "../logger";
@@ -38,6 +38,7 @@ import {
   type CleanupAnswer,
 } from "./session-cleanup";
 import { CompactionRuns } from "./compaction-run";
+import { compactAfterRun, compactBeforeRun, type AutoCompactDeps } from "./auto-compact";
 import { askUniqueName, renameMessage, type NamingDeps } from "./session-naming";
 import { folderSessions, managerPayload, sessionRows, type SessionRow } from "./session-list";
 import { deleteSessionFlow, type RemovalOutcome, type SessionRemovalDeps } from "./session-removal";
@@ -1574,39 +1575,8 @@ export class ChatViewProvider implements WebviewViewProvider {
       hasModel: () => !!rt.model,
       rejectMissingModel: (intent) => this.rejectMissingModel(rt, intent),
       preparePrompt: (intent) => this.preparePrompt(rt, intent),
-      compactBeforeRun: async () => {
-        // Before EVERY turn: the fill against the thresholds decides, the same routine as the
-        // manual Compact button. A session ALREADY past what its context can read is not
-        // refused here — it is the case this check exists for, and the compaction is the way
-        // out. Best-effort: if the summarizer errors (network), the request must still run.
-        if (this.compactionService.needsAutoCompact(rt) && !this.isCompacting(rt.sessionId)) {
-          try {
-            await this.compactNow(rt);
-          } catch (e: any) {
-            infoLog("auto-compaction failed; continuing with the request:", e?.message || String(e));
-          }
-        }
-        // …and if the window STILL cannot hold the request (nothing was left to summarize, the
-        // span is bigger than the model reads, no compactor configured) the turn cannot go out:
-        // the provider would refuse it. The refusal is typed, so the panel takes its paint back.
-        const facts = this.contextOverFacts(rt);
-        if (!facts || !overContext(facts)) return true;
-        this.view?.webview.postMessage({
-          type: "denied",
-          action: "send",
-          reason: contextOverSendNote(facts),
-        });
-        return false;
-      },
-      compactAfterRun: async () => {
-        // Post-response: evaluate the CURRENT fill right after every final answer.
-        if (!this.compactionService.needsAutoCompact(rt) || this.isCompacting(rt.sessionId)) return;
-        try {
-          await this.compactNow(rt);
-        } catch (e: any) {
-          infoLog("post-response auto-compaction failed:", e?.message || String(e));
-        }
-      },
+      compactBeforeRun: () => compactBeforeRun(this.autoCompactDeps(), rt),
+      compactAfterRun: () => compactAfterRun(this.autoCompactDeps(), rt),
       isDraining: () => this.pendingQueue.isDraining(rt.sessionId),
       enqueue: (intent) => this.pendingQueue.enqueue(rt, intent),
       drain: (dispatch) => this.pendingQueue.drain(rt, dispatch),
@@ -1648,6 +1618,20 @@ export class ChatViewProvider implements WebviewViewProvider {
       clearQueue: () => this.pendingQueue.clear(rt),
       onInterrupted: () => this.view?.webview.postMessage({ type: "interrupted", sessionId: rt.sessionId }),
       cancelCompaction: () => this.compactionRuns.cancel(rt.sessionId),
+    };
+  }
+
+  /** What the automatic compaction gates around a turn ask the panel (see `auto-compact`). */
+  private autoCompactDeps(): AutoCompactDeps {
+    return {
+      needed: (rt) => this.compactionService.needsAutoCompact(rt),
+      running: (sessionId) => this.isCompacting(sessionId),
+      compact: (rt) => this.compactNow(rt),
+      facts: (rt) => this.contextOverFacts(rt),
+      deny: (note) => {
+        this.view?.webview.postMessage({ type: "denied", action: "send", reason: note });
+      },
+      log: (message, error) => infoLog(message, error),
     };
   }
 

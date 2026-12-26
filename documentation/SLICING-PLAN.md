@@ -234,7 +234,7 @@ undo is now gated on `msg.action === "send"`, and the redundant `turn.flush()`/`
       a "Pending attachments" block describing `attachments.ts` from three sections away) gone.
       No behaviour moved: 5059 tests, 235 files, green
 
-## Phase 5 — tranche C: `chat-view.ts` (3.429 → 1.996 lines)
+## Phase 5 — tranche C: `chat-view.ts` (3.429 → 1.980 lines)
 
 One commit per slice, module + tests + Stryker conf + `mutate:<name>` + baseline at 0; the pace is
 now BLOCKS (a whole 150-250 line block per commit, one Stryker run, the `chat-panel` anchor checked
@@ -301,6 +301,14 @@ with a `diff` against `git show HEAD:` and measured again only when the text cha
       and READ AGAIN after it (a summary outlives a tab switch), and the working status is cleared
       only when nothing is streaming (it belongs to the RUN). Seven deps; the abort map moved with
       the run that fills it. 55 mutants = 100%, 2.038 → 1.996 lines
+- [x] the gates around a turn: `auto-compact` — the two automatic compactions and the ONE refusal
+      that follows from them. Before a turn the fill is asked first and only then whether a summary
+      is already running; the summarizer is best-effort (its failure is logged and the request
+      still goes out), and what refuses the turn is a window that STILL cannot hold it, named with
+      the same `usableContext` numbers the bar and the threshold use. After the final answer there
+      is no turn left to refuse, so only the log is left. Six deps, every one of them a question;
+      the panel keeps the answers (`autoCompactDeps`) and the refusal paint. 37 mutants = 100%,
+      1.996 → 1.980 lines
 - [ ] remaining blocks, by size: `constructor` + field wiring (~295), `buildHtml` (~40),
       `enginePort` closure bag (~86). These are provider-bound: the constructor is a WIRING BAG
       (every collaborator of the panel, passed in one object) and `enginePort` is the panel's

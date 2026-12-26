@@ -1476,6 +1476,11 @@
       "measured": "2026-12-26",
       "mutants": 55,
       "survivors": []
+    },
+    "auto-compact": {
+      "measured": "2026-12-26",
+      "mutants": 37,
+      "survivors": []
     }
   }
 }
