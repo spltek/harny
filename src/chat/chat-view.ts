@@ -48,6 +48,14 @@ import {
   type CleanupAnswer,
 } from "./session-cleanup";
 import { branchEnd, branchSettings, contextTokensOf, cutConfirm, cutPlan } from "./transcript-edit";
+import {
+  skillCatalogReply,
+  skillCommand,
+  skillInjection,
+  unknownSkillReply,
+  withAttachmentText,
+  withInjection,
+} from "./prompt-prep";
 import { PanelModalQueue } from "./panel-modal-queue";
 import { Compactor, CompactionSettings, estimateContextTokens } from "../core/sessions/compactor";
 import { CompactionTally } from "../core/sessions/compaction-tally";
@@ -1990,7 +1998,7 @@ export class ChatViewProvider implements WebviewViewProvider {
       // the message, which `sessions.db` keeps. Writing a second copy under the home only duplicated
       // what the transcript already holds, and made "delete the session" depend on a folder.
       const ctx = await this.attachments.buildContext(attached);
-      text = ctx.text ? `${ctx.text}\n\n${rawText}` : rawText;
+      text = withAttachmentText(ctx.text, rawText);
       images = ctx.images.length > 0 ? ctx.images : undefined;
       // Keep the files as metadata for the bubble, and show ONLY the typed
       // prompt (possibly empty) — never the inlined file contents.
@@ -2004,34 +2012,24 @@ export class ChatViewProvider implements WebviewViewProvider {
     // agent withholds the pixels and leaves a note naming the model and the file (see
     // core/agent/image-eligibility.ts), so the text still arrives and the reason is in the
     // transcript the model reads. Switching model later needs nothing re-sent.
-    // MANUAL SKILL ACTIVATION (bypasses the model's own activation decision):
-    //   /skill <name> [task] → inject that skill's instructions into the request
-    //   /skills              → list the installed skills
-    const skillCmd = /^\/(skill|skills)\b([\s\S]*)$/i.exec(rawText.trim());
-    if (skillCmd) {
+    // MANUAL SKILL ACTIVATION (bypasses the model's own activation decision). The grammar, the
+    // replies and the injection are the module's (see `prompt-prep`); what is left here is the
+    // local command: it answers in the transcript and sends nothing.
+    const cmd = skillCommand(rawText);
+    if (cmd.kind !== "none") {
       const registry = this.options.skills;
       const installed = registry?.list() ?? [];
-      const isList = skillCmd[1].toLowerCase() === "skills" || !skillCmd[2].trim();
-      const name = isList ? "" : skillCmd[2].trim().split(/\s+/)[0];
-      const skill = isList ? undefined : registry?.get(name);
-      if (isList || !skill) {
-        const content = isList
-          ? `🧩 **Skills**\n${
-              installed.length
-                ? installed.map((s) => `- \`${s.name}\`: ${s.description}`).join("\n")
-                : "No skills installed. Install one with `npx skills add <repo> --skill <name> -a universal`."
-            }`
-          : `❌ Unknown skill \`${name}\`. Installed: ${installed.map((s) => s.name).join(", ") || "(none)"}.`;
+      const skill = cmd.kind === "apply" ? registry?.get(cmd.name) : undefined;
+      if (cmd.kind !== "apply" || !skill) {
+        const content = cmd.kind === "list" ? skillCatalogReply(installed) : unknownSkillReply(cmd.name, installed);
         rt.history.add({ role: "user", content: rawText.trim(), timestamp: Date.now() });
         rt.history.add({ role: "assistant", content, timestamp: Date.now() });
         this.sessions.saveMessages(rt.sessionId, rt.agent.getMessages());
         this.refreshTranscript(rt, true);
         return;
       }
-      const task = skillCmd[2].trim().slice(name.length).trim() || "Apply this skill to the current task.";
-      const injected = `Use the following skill instructions.\n\n<skill name="${skill.name}" dir="${skill.dir}">\n${skill.body}\n</skill>\n\n${task}`;
       // Keep any inlined attachment context, but make the skill the leading task.
-      text = text && text !== rawText ? `${injected}\n\n${text}` : injected;
+      text = withInjection(skillInjection(skill, cmd.task), text, rawText);
       displayText = rawText.trim();
     }
     return { text, images, attachments: attachmentMeta, displayText, attachmentParts };
