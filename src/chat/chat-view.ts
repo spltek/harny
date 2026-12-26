@@ -22,7 +22,6 @@ import { StreamTee } from "./stream-tee";
 import { Telemetry } from "./telemetry";
 import type { PreparedPrompt, SendIntent, SessionAbortPort, SessionSendPort } from "./session-engine";
 import type { AttachmentService } from "./attachment-service";
-import type { AttachmentPart } from "./attachment-types";
 import { WorkspaceActions } from "./workspace-actions";
 import { ModalStallGuard } from "./modal-stall-guard";
 import { workspaceGoneRunNote } from "./workspace-gone-notes";
@@ -49,14 +48,7 @@ import {
   type CleanupAnswer,
 } from "./session-cleanup";
 import { branchEnd, branchSettings, contextTokensOf, cutConfirm, cutPlan } from "./transcript-edit";
-import {
-  skillCatalogReply,
-  skillCommand,
-  skillInjection,
-  unknownSkillReply,
-  withAttachmentText,
-  withInjection,
-} from "./prompt-prep";
+import { preparePrompt, rejectMissingModel, type SendPromptDeps } from "./send-prompt";
 import { PanelModalQueue } from "./panel-modal-queue";
 import { Compactor, CompactionSettings, estimateContextTokens } from "../core/sessions/compactor";
 import { CompactionTally } from "../core/sessions/compaction-tally";
@@ -1966,74 +1958,26 @@ export class ChatViewProvider implements WebviewViewProvider {
     };
   }
 
-  /**
-   * Tell the user — IN the history, so a rebuild still shows it — that the session
-   * has no model yet. Keeping BOTH the message and the error matters: otherwise the
-   * follow-up "now do it" reaches the agent with an EMPTY history.
-   */
-  private rejectMissingModel(rt: SessionRuntime, intent: SendIntent): void {
-    const rawText = typeof intent.text === "string" ? intent.text : "";
-    const attached = intent.attachments ?? [];
-    const userContent = rawText.trim() ? rawText : `📎 ${attached.map((a) => a.name).join(", ")}`;
-    rt.history.add({ role: "user", content: userContent, timestamp: Date.now() });
-    const errorMsg = "Select a model for this session first (dropdown in the header).";
-    rt.history.add({ role: "assistant", content: `❌ ${errorMsg}`, timestamp: Date.now() });
-    this.view?.webview.postMessage({ type: "error", error: errorMsg, sessionId: rt.sessionId });
-  }
-
-  /**
-   * Turn what the user typed into what the MODEL receives: attachments inlined,
-   * `/skill` applied, modalities checked. `undefined` = already handled (an error
-   * was posted, or a local command ran and nothing must be sent).
-   */
-  private async preparePrompt(rt: SessionRuntime, intent: SendIntent): Promise<PreparedPrompt | undefined> {
-    const rawText = typeof intent.text === "string" ? intent.text : "";
-    let attached = intent.attachments ?? [];
-    let text = rawText;
-    let images: string[] | undefined;
-    let displayText: string | undefined;
-    let attachmentMeta: { name: string; path: string; size: number; isImage: boolean }[] | undefined;
-    let attachmentParts: AttachmentPart[] | undefined;
-    if (attached.length > 0) {
-      // A clipboard paste stays IN MEMORY, and that is enough: its bytes travel as a data URI inside
-      // the message, which `sessions.db` keeps. Writing a second copy under the home only duplicated
-      // what the transcript already holds, and made "delete the session" depend on a folder.
-      const ctx = await this.attachments.buildContext(attached);
-      text = withAttachmentText(ctx.text, rawText);
-      images = ctx.images.length > 0 ? ctx.images : undefined;
-      // Keep the files as metadata for the bubble, and show ONLY the typed
-      // prompt (possibly empty) — never the inlined file contents.
-      attachmentMeta = attached.map((a) => ({ name: a.name, path: a.path, size: a.size, isImage: a.isImage }));
-      attachmentParts = ctx.parts;
-      displayText = rawText;
-    }
-    // NO refusal for a text-only model. Refusing here threw away the prompt the user typed and
-    // made a property of the CURRENT MODEL look like a property of the message — while the image
-    // itself was already attached and stored. The decision travels with the REQUEST instead: the
-    // agent withholds the pixels and leaves a note naming the model and the file (see
-    // core/agent/image-eligibility.ts), so the text still arrives and the reason is in the
-    // transcript the model reads. Switching model later needs nothing re-sent.
-    // MANUAL SKILL ACTIVATION (bypasses the model's own activation decision). The grammar, the
-    // replies and the injection are the module's (see `prompt-prep`); what is left here is the
-    // local command: it answers in the transcript and sends nothing.
-    const cmd = skillCommand(rawText);
-    if (cmd.kind !== "none") {
-      const registry = this.options.skills;
-      const installed = registry?.list() ?? [];
-      const skill = cmd.kind === "apply" ? registry?.get(cmd.name) : undefined;
-      if (cmd.kind !== "apply" || !skill) {
-        const content = cmd.kind === "list" ? skillCatalogReply(installed) : unknownSkillReply(cmd.name, installed);
-        rt.history.add({ role: "user", content: rawText.trim(), timestamp: Date.now() });
-        rt.history.add({ role: "assistant", content, timestamp: Date.now() });
+  /** The skill registry and the attachment store, as the send path reads them. */
+  private sendPromptDeps(): SendPromptDeps {
+    return {
+      attachments: this.attachments,
+      skills: this.options.skills,
+      post: (message) => this.view?.webview.postMessage(message),
+      // A local command ANSWERED the turn: persist the two bubbles and re-render them.
+      onLocalCommand: (rt) => {
         this.sessions.saveMessages(rt.sessionId, rt.agent.getMessages());
         this.refreshTranscript(rt, true);
-        return;
-      }
-      // Keep any inlined attachment context, but make the skill the leading task.
-      text = withInjection(skillInjection(skill, cmd.task), text, rawText);
-      displayText = rawText.trim();
-    }
-    return { text, images, attachments: attachmentMeta, displayText, attachmentParts };
+      },
+    };
+  }
+
+  private rejectMissingModel(rt: SessionRuntime, intent: SendIntent): void {
+    rejectMissingModel(rt, intent, this.sendPromptDeps());
+  }
+
+  private async preparePrompt(rt: SessionRuntime, intent: SendIntent): Promise<PreparedPrompt | undefined> {
+    return preparePrompt(rt, intent, this.sendPromptDeps());
   }
 
   private postStatus(rt: SessionRuntime, active: boolean): void {

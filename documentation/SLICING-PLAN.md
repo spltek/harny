@@ -234,7 +234,7 @@ undo is now gated on `msg.action === "send"`, and the redundant `turn.flush()`/`
       a "Pending attachments" block describing `attachments.ts` from three sections away) gone.
       No behaviour moved: 5059 tests, 235 files, green
 
-## Phase 5 — tranche C: `chat-view.ts` (3.429 → 2.572 lines)
+## Phase 5 — tranche C: `chat-view.ts` (3.429 → 2.516 lines)
 
 One commit per slice, module + tests + Stryker conf + `mutate:<name>` + baseline at 0; the pace is
 now BLOCKS (a whole 150-250 line block per commit, one Stryker run, the `chat-panel` anchor checked
@@ -259,11 +259,19 @@ with a `diff` against `git show HEAD:` and measured again only when the text cha
 - [x] config payload: `config-payload` — the SHAPE of the `config` message (the 80-line inline return
       type of `buildConfig`, now a contract the view bundle and the host share) and its two verdicts,
       `modelVerdicts` (missing model, nothing to pick from); 0 deps, 35 mutants = 100%
-- [ ] remaining blocks, by size: `constructor` + field wiring (253), `enginePort` + `preparePrompt`
-      + `rejectMissingModel` (~180), `updateSessionName` + branch/truncate/rewrite (~200),
+- [x] send prompt: `send-prompt` — what the MODEL receives from one send (`preparePrompt`):
+      inlined attachments, image data URIs, the bubble's chips, and the `/skill` local command that
+      answers in the transcript instead (`answerLocally`), plus the no-model refusal
+      (`rejectMissingModel`); the skill registry is read through a 2-method `SkillCatalogPort`. The
+      dispatch branches on the command kind instead of a ternary guarded by the same condition as
+      the `if` that follows it: that redundancy made the ternary's `true` mutant invisible. And the
+      `?? []` of the refusal was invisible too, because `[].map(a => a.name).join(", ")` and
+      `["Stryker was here"].map(a => a.name).join(", ")` are both the empty string. 65 mutants =
+      100%
+- [ ] remaining blocks, by size: `constructor` + field wiring (253), `enginePort` (~180),
+      `updateSessionName` + branch/truncate/rewrite (~200),
       `effectiveConfig` + config helpers (~110), `compactNow` + compaction wrappers (~120),
-      `refresh` + `buildHtml` + `postSwitchView` (~180), `onMessage` wiring + `refreshConfig`
-      + `reconcileToolScopes` (~150)
+      `refresh` + `buildHtml` + `postSwitchView` (~180), `onMessage` wiring + `refreshConfig` + `reconcileToolScopes` (~150)
 - [x] session row edits: `session-cleanup` — the three-answer question (`cleanupMessage`,
       `cleanupPickItems`, `cleanupPanelRequest`), the two answer mappings, the plan
       (`cleanupPlan` + `isRewindable`, which owns the “no checkpoint → no rewind” refusal) and the
