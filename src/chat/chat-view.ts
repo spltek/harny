@@ -44,6 +44,7 @@ import {
 import { CompactionRuns } from "./compaction-run";
 import { compactAfterRun, compactBeforeRun, type AutoCompactDeps } from "./auto-compact";
 import { postTranscriptRefresh, type PanelTranscriptDeps } from "./panel-transcript";
+import { ActiveSession } from "./active-session";
 import { routeViewMessage } from "./message-router";
 import { PanelRefresh } from "./panel-refresh";
 import { SwitchView, type SwitchViewDeps } from "./switch-view";
@@ -120,7 +121,8 @@ export class ChatViewProvider implements WebviewViewProvider {
    */
   private interactiveHelp = false;
   private context: ExtensionContext | undefined;
-  private activeId: string | undefined;
+  /** WHICH session is on screen, and the only ways it may move (see `active-session`). */
+  private readonly active = new ActiveSession();
   /** Posting the whole view state of a tab switch (see `switch-view`). */
   private readonly switchView: SwitchView;
   /** What each HOST's model list was, keyed by endpoint (see {@link HostModelsDeps}). */
@@ -193,7 +195,7 @@ export class ChatViewProvider implements WebviewViewProvider {
 
   private compactionNoticeDeps(): CompactionNoticeDeps {
     return {
-      active: (rt) => this.activeId === rt.sessionId,
+      active: (rt) => this.active.is(rt.sessionId),
       post: (message) => this.view?.webview.postMessage(message),
       soon: () => this.configPush.soon(),
       now: () => void this.configPush.now(),
@@ -313,7 +315,7 @@ export class ChatViewProvider implements WebviewViewProvider {
     // One compaction run at a time per session: the meter, the Stop button's handle, the repaint.
     this.compactionRuns = new CompactionRuns({
       perform: (rt, signal) => this.compactionService.performCompaction(rt, signal),
-      isActive: (rt) => this.activeId === rt.sessionId,
+      isActive: (rt) => this.active.is(rt.sessionId),
       post: (message) => this.view?.webview.postMessage(message),
       refreshTranscript: (rt) => this.refreshTranscript(rt),
       configPush: () => this.configPush.soon(),
@@ -740,7 +742,7 @@ export class ChatViewProvider implements WebviewViewProvider {
       const rt = this.registry.get(id);
       // Only the ACTIVE session is on screen; the others are re-rendered when the user opens
       // them (their transcript is read off disk).
-      if (rt && this.activeId === id) {
+      if (rt && this.active.is(id)) {
         void this.configPush.now();
         this.refreshTranscript(rt, true);
       }
@@ -748,7 +750,8 @@ export class ChatViewProvider implements WebviewViewProvider {
       this.pushSessionsManager();
       return;
     }
-    if (this.activeId === id) this.activeId = outcome.nextActive;
+    // A deletion elsewhere is a change to the list, not to the tab (see `handOver`).
+    this.active.handOver(id, outcome.nextActive);
     this.resubscribe();
     await this.switchView.post();
     // The manage-sessions form (if open) must drop the deleted row too.
@@ -837,7 +840,7 @@ export class ChatViewProvider implements WebviewViewProvider {
 
   /** Is a session open, so a question about it has somewhere to land? */
   hasActiveSession(): boolean {
-    return Boolean(this.activeId);
+    return this.active.id !== undefined;
   }
 
   /**
@@ -848,8 +851,9 @@ export class ChatViewProvider implements WebviewViewProvider {
    * is nothing to ask.
    */
   async warnLostFolder(): Promise<void> {
-    if (!this.activeId) return;
-    await changeSessionFolderFlow(this.sessionOpenDeps(), this.activeId);
+    const id = this.active.id;
+    if (!id) return;
+    await changeSessionFolderFlow(this.sessionOpenDeps(), id);
   }
 
   /** Is the panel on screen? A notice belongs where the user is LOOKING: the panel says it
@@ -901,7 +905,7 @@ export class ChatViewProvider implements WebviewViewProvider {
    * `activeId` still says.
    */
   private isShowing(id: string): boolean {
-    return this.activeId === id && this.registry.get(id) !== undefined;
+    return this.active.is(id) && this.registry.get(id) !== undefined;
   }
 
   /**
@@ -922,7 +926,7 @@ export class ChatViewProvider implements WebviewViewProvider {
     // times. The NAME is resolved by the view from the list it already has, so this
     // costs no extra query on the click path.
     this.view?.webview.postMessage({ type: "switching", id });
-    this.activeId = id;
+    this.active.show(id);
     const active = this.activeRuntime();
     if (active) this.ensureToolScope(active);
     this.resubscribe();
@@ -949,12 +953,8 @@ export class ChatViewProvider implements WebviewViewProvider {
     this.streamTee.detach(id);
     this.registry.close(id);
     this.pendingQueue.drop(id);
-    if (this.activeId === id) {
-      this.activeId = undefined;
-      if (this.registry.listOpenIds().length > 0) {
-        this.activeId = this.registry.listOpenIds()[this.registry.listOpenIds().length - 1];
-      }
-    }
+    // The tab falls to the newest still open, or to nothing (a background tab moves nothing).
+    this.active.drop(id, this.registry.listOpenIds());
     this.resubscribe();
     await this.switchView.post();
     // A closed tab re-enables the row's Open in the manage form (if open).
@@ -1001,7 +1001,7 @@ export class ChatViewProvider implements WebviewViewProvider {
       configSeq: () => this.configPush.nextSeq(),
       list: () => ({ rows: this.sessionsForView(), dropped: () => this.sessionMeta.drop() }),
       panel: () => ({
-        activeId: this.activeId,
+        activeId: this.active.id,
         openIds: this.registry.listOpenIds(),
         workingIds: this.workingIds(),
       }),
@@ -1169,7 +1169,8 @@ export class ChatViewProvider implements WebviewViewProvider {
   }
 
   private activeRuntime(): SessionRuntime | undefined {
-    return this.activeId ? this.registry.get(this.activeId) : undefined;
+    const id = this.active.id;
+    return id ? this.registry.get(id) : undefined;
   }
 
   /**
@@ -1300,7 +1301,7 @@ export class ChatViewProvider implements WebviewViewProvider {
       // stopped on a prepared change", whose only possible next step is the reader's switch.
       parkedAfterRun: () => rt.agent.stoppedOnPreviews,
       returnSteersAsDrafts: () => this.returnSteersAsDrafts(rt),
-      isActive: () => this.activeId === rt.sessionId,
+      isActive: () => this.active.is(rt.sessionId),
       showQueuedUser: (prompt) => {
         this.view?.webview.postMessage({
           type: "userMessage",
@@ -1326,7 +1327,7 @@ export class ChatViewProvider implements WebviewViewProvider {
         // Only touch the view when this session is still the active tab: the user
         // may have switched away while it streamed, and their refresh/status must
         // not clobber the session they are looking at.
-        if (this.activeId !== rt.sessionId) return;
+        if (!this.active.is(rt.sessionId)) return;
         this.postStatus(rt, false);
         if (!hadError) this.refreshTranscript(rt, true);
       },
@@ -1378,14 +1379,14 @@ export class ChatViewProvider implements WebviewViewProvider {
     // list (background sessions must show as working too).
     this.view?.webview.postMessage({
       type: "status",
-      active: active && this.activeId === rt.sessionId,
+      active: active && this.active.is(rt.sessionId),
       workingIds: this.workingIds(),
     });
   }
 
   /** Push a session's pending list to the webview (only when it is active). */
   private postPending(sessionId: string, items: PendingInput[]): void {
-    if (this.activeId !== sessionId) return;
+    if (!this.active.is(sessionId)) return;
     this.view?.webview.postMessage({ type: "pending", items });
   }
 
@@ -1481,7 +1482,7 @@ export class ChatViewProvider implements WebviewViewProvider {
    * in-flight thinking/answer for EVERY open session (parallel work + replay).
    */
   private streamTee = new StreamTee({
-    isActive: (id) => id === this.activeId,
+    isActive: (id) => this.active.is(id),
     onPost: (m) => {
       this.telemetry.notePost(m);
       this.view?.webview.postMessage(m);
@@ -1498,7 +1499,7 @@ export class ChatViewProvider implements WebviewViewProvider {
       // The numbers the config shows belong to the ACTIVE session: a hidden
       // session's usage must not trigger a rebuild+post (it used to, for every
       // session, every turn).
-      if (this.activeId === sessionId) this.configPush.soon();
+      if (this.active.is(sessionId)) this.configPush.soon();
     },
     onSteerApplied: (sessionId, ids) => this.pendingQueue.onSteerApplied(sessionId, ids),
     onPreviewReady: (sessionId, reason) => void promptSwitchToBuild(this.modeSwitchDeps(), sessionId, reason),
@@ -1606,7 +1607,7 @@ export class ChatViewProvider implements WebviewViewProvider {
       sessions: () => this.sessionsForView(),
       tabs: () => ({
         openIds: this.registry.listOpenIds(),
-        activeId: this.activeId,
+        activeId: this.active.id,
         workingIds: this.workingIds(),
       }),
       compacting: (sessionId) => this.isCompacting(sessionId),
