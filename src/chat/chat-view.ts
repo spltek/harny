@@ -21,6 +21,7 @@ import { workspaceGoneRunNote } from "./workspace-gone-notes";
 import type { ContextOverFacts } from "./context-over-notes";
 import { untrustedBuildNote } from "./workspace-trust";
 import { inPanelAlert, type AlertRequest } from "./panel-alert";
+import { openTab, type TabOpenDeps } from "./tab-open";
 import { reportRecovery, reportWriteConflict, type SessionReportDeps } from "./session-reports";
 import { promptSwitchToBuild, type ModeSwitchDeps } from "./mode-switch";
 import type { PendingOpenAction, PendingOpens } from "./pending-open";
@@ -526,40 +527,23 @@ export class ChatViewProvider implements WebviewViewProvider {
     });
   }
 
-  private async openSessionId(id: string): Promise<void> {
-    const s = this.sessions.list().find((x) => x.id === id);
-    if (s?.folderMissing) return;
-    // The click landed on the session that is ALREADY open and on screen: `open` is not a verb
-    // that applies to it. Re-entering used to re-read the messages, rebuild the transcript and
-    // re-post the list — and `setActive` posted `switching` first, so the veil came up over the
-    // log the user was reading and then the log was rebuilt under it, for a click whose only
-    // effect should have been the list collapsing.
-    if (this.isShowing(id)) return;
-    const rt = this.registry.openOrCreate(id);
-    await this.setActive(id);
-    // Opening can ADD a row to the main list (a session of another folder becomes
-    // visible now that it is open), so this is one of the "the list changed" paths
-    // that re-sends it.
-    await this.switchView.post(true);
-    // Silent refresh of the manage form (if open) — no-op for the main list.
-    this.pushSessionsManager();
-    // LAST, and only when the load had to salvage a damaged session: a transcript that
-    // came back SHORT must say so once, on the session it happened to, and never again
-    // (the field is cleared here — the trim itself persists at the session's next write).
-    await this.reportRecovery(rt);
+  /** Open the session a click asked for (see `tab-open` for the refusals and the order). */
+  private openSessionId(id: string): Promise<void> {
+    return openTab(this.tabOpenDeps(), id);
   }
 
-  /**
-   * Tell the user that this window's write to a session was REFUSED because another window changed
-   * it (`session-conflict.ts`).
-   *
-   * What happened is not a crash: the transcript on disk is intact — it is the OTHER window's — and
-   * this window kept its messages in memory instead of overwriting them. But from here this window
-   * no longer saves that session (`PersistentChatHistory` blocks the write rather than retrying,
-   * since a retry would replace exactly what the refusal protected). So the message has to say the
-   * one thing that is true and actionable, and NOTHING may be closed automatically: the messages on
-   * screen are the only copy left, and `closeTab` would destroy them.
-   */
+  private tabOpenDeps(): TabOpenDeps {
+    return {
+      sessions: () => this.sessions.list(),
+      showing: (id) => this.isShowing(id),
+      open: (id) => this.registry.openOrCreate(id),
+      activate: (id) => this.setActive(id),
+      post: (sessionsChanged) => this.switchView.post(sessionsChanged),
+      manager: () => this.pushSessionsManager(),
+      report: (rt) => this.reportRecovery(rt),
+    };
+  }
+
   private reportWriteConflict(sessionId: string, error: SessionConflictError): Promise<void> {
     return reportWriteConflict(this.reportDeps(), this.sessions.summary(sessionId)?.name, error);
   }

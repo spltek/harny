@@ -234,7 +234,7 @@ undo is now gated on `msg.action === "send"`, and the redundant `turn.flush()`/`
       a "Pending attachments" block describing `attachments.ts` from three sections away) gone.
       No behaviour moved: 5059 tests, 235 files, green
 
-## Phase 5 — tranche C: `chat-view.ts` (3.429 → 1.730 lines)
+## Phase 5 — tranche C: `chat-view.ts` (3.429 → 1.714 lines)
 
 One commit per slice, module + tests + Stryker conf + `mutate:<name>` + baseline at 0; the pace is
 now BLOCKS (a whole 150-250 line block per commit, one Stryker run, the `chat-panel` anchor checked
@@ -360,9 +360,17 @@ with a `diff` against `git show HEAD:` and measured again only when the text cha
       the wrong thing is worse than a silent one. The recovery flag is CONSUMED here, so reopening
       the session is quiet; a session with nothing to salvage says nothing at all. One dep (`alert`),
       the name resolved by the caller. 29 mutants = 100%, 1.754 → 1.730 lines
-- [ ] remaining blocks, by size: `constructor` + field wiring (~275), `enginePort` closure bag (~60),
-      `createNew` (~28), `closeTab` (~29), `openSessionId` (~34), `chooseFolder` (~19),
-      `onCompactionEvent` (~28). The first
+- [x] the click on a session row: `tab-open` (declared FACADE). Mostly REFUSALS — a session whose
+      folder is gone cannot be opened, and the one already on screen is not something to open (the
+      old path rebuilt the transcript under the veil it had just raised) — then an ORDER that
+      matters: open the runtime, activate, re-send the list AS CHANGED (opening can add a row), the
+      manage form, and LAST the recovery report on the session it happened to. Seven deps, none of
+      them state: the open tabs, the active one and the page stay with the provider, which reads
+      `this.sessions.list()` into the folder check. 12 mutants = 100%, 1.730 → 1.714 lines
+- [ ] remaining blocks, by size: `constructor` + field wiring (~260), `enginePort` closure bag (~60),
+      `createNew` (~28), `closeTab` (~29), `onCompactionEvent` (~28), `dispose` (~26),
+      `refreshConfig` (~23), `renameSession` (~23), `resolveWebviewView` (~22), `chooseFolder` (~19).
+      The first
       two are provider-bound: the constructor is a
       WIRING BAG (every collaborator of the panel, passed in one object) and `enginePort` is the
       panel's closures over `rt` — extracting either would be the 30-field `Deps` the contract calls

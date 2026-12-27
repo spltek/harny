@@ -1516,6 +1516,11 @@
       "measured": "2026-12-27",
       "mutants": 29,
       "survivors": []
+    },
+    "tab-open": {
+      "measured": "2026-12-27",
+      "mutants": 12,
+      "survivors": []
     }
   }
 }
