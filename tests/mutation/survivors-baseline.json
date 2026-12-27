@@ -1526,6 +1526,11 @@
       "measured": "2026-12-27",
       "mutants": 26,
       "survivors": []
+    },
+    "new-session": {
+      "measured": "2026-12-27",
+      "mutants": 11,
+      "survivors": []
     }
   }
 }

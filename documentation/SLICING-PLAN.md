@@ -234,7 +234,7 @@ undo is now gated on `msg.action === "send"`, and the redundant `turn.flush()`/`
       a "Pending attachments" block describing `attachments.ts` from three sections away) gone.
       No behaviour moved: 5059 tests, 235 files, green
 
-## Phase 5 — tranche C: `chat-view.ts` (3.429 → 1.684 lines)
+## Phase 5 — tranche C: `chat-view.ts` (3.429 → 1.681 lines)
 
 One commit per slice, module + tests + Stryker conf + `mutate:<name>` + baseline at 0; the pace is
 now BLOCKS (a whole 150-250 line block per commit, one Stryker run, the `chat-panel` anchor checked
@@ -384,18 +384,24 @@ with a `diff` against `git show HEAD:` and measured again only when the text cha
       OPEN session's in-memory copy too, since that copy outlives the file it came from. Two writer
       deps (`ScopeWriters`), built in one line from `sessions` + `registry`. 57 mutants = 100%,
       1.702 → 1.684 lines
+- [x] the "New session" gesture: `new-session` (declared FACADE). Three refusals and one order: no
+      single workspace folder asks for one instead of refusing (and remembers that a session was
+      the point, so the naming modal is waiting on the way back); a dismissed naming modal and a
+      name already taken both create NOTHING; a new session always starts with delegation OFF.
+      The mode and the MCP scope are deliberately NOT settled here — opening the session asserts
+      both. Five deps, none of them state. 11 mutants = 100%, 1.684 → 1.681 lines
 - [ ] remaining blocks, by size: `constructor` + field wiring (~260), `enginePort` closure bag (~60),
-      `createNew` (~28), `closeTab` (~29), `dispose` (~26), `renameSession` (~23),
-      `resolveWebviewView` (~22), `chooseFolder` (~19), `setActive` (~20), `finishRemoval` (~23).
+      `closeTab` (~29), `dispose` (~26), `renameSession` (~23), `resolveWebviewView` (~22),
+      `chooseFolder` (~19), `setActive` (~20), `finishRemoval` (~23).
       The first
       two are provider-bound: the constructor is a
       WIRING BAG (every collaborator of the panel, passed in one object) and `enginePort` is the
       panel's closures over `rt` — extracting either would be the 30-field `Deps` the contract calls
       "not a slice", so they stay with a documented derogation (see the target note at the top).
       The others are behaviour and get sliced one state owner at a time.
-      MEASURED FLOOR (after 39 slices): the remaining blocks are 10-17 code lines each and their
+      MEASURED FLOOR (after 40 slices): the remaining blocks are 10-17 code lines each and their
       deps object costs 8-10 lines, so a slice now nets −5 to −12 lines, not −30. The file is at
-      1.684; the arithmetic floor with one deps object per module is ~1.450. Blocks whose dense
+      1.681; the arithmetic floor with one deps object per module is ~1.450. Blocks whose dense
       EXPLANATION moves with them (`reconcileScopes`, `compaction-notice`) pay best; blocks that are
       pure closure bags (`closeTab`, `finishRemoval`, `setActive`) barely break even
 - [x] branch / cut: `session-branch` — the three gestures that take the transcript apart

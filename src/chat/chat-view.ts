@@ -22,6 +22,7 @@ import type { ContextOverFacts } from "./context-over-notes";
 import { untrustedBuildNote } from "./workspace-trust";
 import { inPanelAlert, type AlertRequest } from "./panel-alert";
 import { openTab, type TabOpenDeps } from "./tab-open";
+import { createSession, type NewSessionDeps } from "./new-session";
 import { reportRecovery, reportWriteConflict, type SessionReportDeps } from "./session-reports";
 import { promptSwitchToBuild, type ModeSwitchDeps } from "./mode-switch";
 import type { PendingOpenAction, PendingOpens } from "./pending-open";
@@ -645,23 +646,19 @@ export class ChatViewProvider implements WebviewViewProvider {
     return effectiveMode(mode, this.workspaceTrusted());
   }
 
+  /** The "New session" gesture (see `new-session` for the refusals and the order). */
   async createNew(): Promise<void> {
-    // No single folder: the FIRST thing a session needs is a workspace, so this asks for
-    // one instead of refusing — and REMEMBERS that a new session was the point, so the
-    // naming modal is waiting when the window comes back, instead of a home screen that
-    // forgot the click.
-    if (!this.workspaceReady()) {
-      await this.chooseFolder({ kind: "create" });
-      return;
-    }
-    const outcome = await askUniqueName(this.namingDeps(), "create");
-    if (outcome.kind !== "accepted") return;
-    const rt = this.registry.create(outcome.name);
-    // A NEW session always starts with Parallel OFF (orchestration is opt-in).
-    rt.agent.setDelegation(false);
-    // …and with every MCP server OFF, WRITTEN explicitly (see ensureToolScope, called on every
-    // open: a session without a scope is a session from before the feature, and it gets one there).
-    await this.setActive(rt.sessionId, true);
+    await createSession(this.newSessionDeps());
+  }
+
+  private newSessionDeps(): NewSessionDeps {
+    return {
+      workspaceReady: () => this.workspaceReady(),
+      chooseFolder: () => this.chooseFolder({ kind: "create" }),
+      naming: this.namingDeps(),
+      create: (name) => this.registry.create(name),
+      activate: (id) => this.setActive(id, true),
+    };
   }
 
   /**
