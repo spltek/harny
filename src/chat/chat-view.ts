@@ -45,6 +45,7 @@ import { CompactionRuns } from "./compaction-run";
 import { compactAfterRun, compactBeforeRun, type AutoCompactDeps } from "./auto-compact";
 import { postTranscriptRefresh, type PanelTranscriptDeps } from "./panel-transcript";
 import { ActiveSession } from "./active-session";
+import { paintRemoval, type RemovalPaintDeps } from "./removal-paint";
 import { routeViewMessage } from "./message-router";
 import { PanelRefresh } from "./panel-refresh";
 import { SwitchView, type SwitchViewDeps } from "./switch-view";
@@ -734,28 +735,23 @@ export class ChatViewProvider implements WebviewViewProvider {
     };
   }
 
-  /** Paint what the 🗑 gesture did: config, transcript, tab, manager form — no more than that. */
+  /** Paint what the 🗑 gesture did: config, transcript, tab, manager form (see `removal-paint`). */
   private async finishRemoval(id: string, outcome: RemovalOutcome): Promise<void> {
-    if (outcome.action === "none") return;
-    void this.dbVacuum.suggest();
-    if (outcome.action === "rewritten") {
-      const rt = this.registry.get(id);
-      // Only the ACTIVE session is on screen; the others are re-rendered when the user opens
-      // them (their transcript is read off disk).
-      if (rt && this.active.is(id)) {
-        void this.configPush.now();
-        this.refreshTranscript(rt, true);
-      }
-      // The manage form (if open) shows message counts and dates: refresh its rows.
-      this.pushSessionsManager();
-      return;
-    }
-    // A deletion elsewhere is a change to the list, not to the tab (see `handOver`).
-    this.active.handOver(id, outcome.nextActive);
-    this.resubscribe();
-    await this.switchView.post();
-    // The manage-sessions form (if open) must drop the deleted row too.
-    this.pushSessionsManager();
+    await paintRemoval(this.removalPaintDeps(), id, outcome);
+  }
+
+  /** What `paintRemoval` needs from the panel. */
+  private removalPaintDeps(): RemovalPaintDeps {
+    return {
+      active: this.active,
+      vacuum: () => void this.dbVacuum.suggest(),
+      pushConfig: () => void this.configPush.now(),
+      refreshTranscript: (rt) => this.refreshTranscript(rt, true),
+      registry: this.registry,
+      resubscribe: () => this.resubscribe(),
+      rebuildTabs: () => this.switchView.post(),
+      pushManager: () => this.pushSessionsManager(),
+    };
   }
 
   /**

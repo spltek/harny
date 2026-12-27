@@ -1541,6 +1541,11 @@
       "measured": "2026-12-27",
       "mutants": 15,
       "survivors": []
+    },
+    "removal-paint": {
+      "measured": "2026-12-27",
+      "mutants": 21,
+      "survivors": []
     }
   }
 }
