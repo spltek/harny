@@ -1,0 +1,390 @@
+{
+  "$comment": [
+    "The ONE place a Stryker matrix is declared. tests/mutation/<name>.conf.json is an OUTPUT of",
+    "build/scripts/mutation-configs.mjs (run it, never hand-edit them): the 10 keys every config shares live",
+    "once in `base`, and an entry carries only `mutate` and `thresholds`.",
+    "Every entry is launched by `npm run mutate:all` unless `standalone` says why it cannot be;",
+    "`npm run mutate -- <name>` measures one. tests/guards/mutation-manifest.test.ts keeps it honest."
+  ],
+  "base": {
+    "$schema": "../../node_modules/@stryker-mutator/core/schema/stryker-schema.json",
+    "tsconfigFile": "tests/mutation/no-tsconfig-rewrite.json",
+    "testRunner": "vitest",
+    "vitest": {
+      "configFile": "tests/vitest.config.mts"
+    },
+    "tempDirName": ".cache/stryker-tmp",
+    "coverageAnalysis": "perTest",
+    "reporters": ["clear-text", "json"],
+    "jsonReporter": {
+      "fileName": ".cache/mutation/mutation.json"
+    },
+    "concurrency": 4,
+    "timeoutMS": 60000
+  },
+  "standalone": {
+    "default": "the umbrella: it mutates the agent loop's five modules as one window and is not a slice"
+  },
+  "configs": {
+    "active-session": {
+      "mutate": ["src/chat/active-session.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "attach-gesture": {
+      "mutate": [
+        "src/chat/webview/attach-files.ts:138-151",
+        "src/chat/webview/page-gestures.ts:86-99",
+        "src/chat/webview/attachments.ts:164-171",
+        "src/chat/webview/attach-files.ts:181-201",
+        "src/chat/webview/attachments.ts:173-210",
+        "src/chat/webview/attachments.ts:218-228",
+        "src/chat/webview/attach-files.ts:203-212",
+        "src/chat/webview/attach-files.ts:220-225",
+        "src/chat/webview/attachments.ts:74-79",
+        "src/chat/webview/attachments.ts:336-343",
+        "src/chat/webview/attachments.ts:345-370",
+        "src/chat/webview/model-controls.ts:400-411",
+        "src/chat/webview/stream-messages.ts:200-213",
+        "src/chat/message-handlers/run-control-messages.ts:70-76",
+        "src/chat/message-handlers/workspace-messages.ts:40-50",
+        "src/chat/message-handlers/workspace-messages.ts:84-106"
+      ],
+      "thresholds": { "high": 100, "low": 95, "break": 90 }
+    },
+    "auto-compact": { "mutate": ["src/chat/auto-compact.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "boot": { "mutate": ["src/chat/webview/boot.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "bubble-actions": {
+      "mutate": ["src/chat/webview/bubble-actions.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "bytes": {
+      "mutate": ["src/core/tools/hex-view.ts", "src/core/tools/printable-runs.ts"],
+      "thresholds": { "high": 100, "low": 99.5, "break": 99 }
+    },
+    "choose-folder": { "mutate": ["src/chat/choose-folder.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "compaction-notice": {
+      "mutate": ["src/chat/compaction-notice.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "compaction-policy": {
+      "mutate": ["src/chat/webview/compaction-policy.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "compaction-preview": {
+      "mutate": ["src/chat/compaction-preview.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "compaction-run": {
+      "mutate": ["src/chat/compaction-run.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "compactor": {
+      "mutate": ["src/core/sessions/compactor.ts"],
+      "thresholds": { "high": 97.13, "low": 97, "break": 97 }
+    },
+    "config-build": {
+      "mutate": ["src/chat/config-build.ts"],
+      "thresholds": { "high": 100, "low": 88.89, "break": 88.89 }
+    },
+    "config-limits": { "mutate": ["src/chat/config-limits.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "config-panel": {
+      "mutate": ["src/chat/webview/config-panel.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "config-payload": {
+      "mutate": ["src/chat/config-payload.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "config-push": { "mutate": ["src/chat/config-push.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "config-routes": {
+      "mutate": ["src/chat/webview/config-routes.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "context-menu": {
+      "mutate": ["src/chat/webview/context-menu.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "context-over-notes": {
+      "mutate": ["src/chat/context-over-notes.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "db-vacuum": { "mutate": ["src/chat/webview/db-vacuum.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "db-vacuum-policy": { "mutate": ["src/chat/db-vacuum.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "default": {
+      "mutate": [
+        "src/core/sessions/compactor.ts",
+        "src/core/agent/loop-guard.ts",
+        "src/core/llm/context-overflow.ts",
+        "src/core/tools/tool-scope.ts",
+        "src/core/tools/mode-policy.ts"
+      ],
+      "thresholds": { "high": 94.13, "low": 94.13, "break": 94.13 }
+    },
+    "elements": { "mutate": ["src/chat/webview/elements.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "find": { "mutate": ["src/chat/webview/find.ts:112-177"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "git": {
+      "mutate": [
+        "src/core/tools/git-args.ts",
+        "src/core/tools/git-format.ts",
+        "src/core/tools/git-patch.ts",
+        "src/core/tools/git-paths.ts",
+        "src/core/tools/git-redact.ts",
+        "src/core/tools/git-tool.ts",
+        "src/core/tools/paging.ts"
+      ],
+      "thresholds": { "high": 96.8, "low": 96.6, "break": 96.6 }
+    },
+    "guardrails": {
+      "mutate": ["src/chat/webview/guardrails.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "host-models": { "mutate": ["src/chat/host-models.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "host-router": {
+      "mutate": ["src/chat/webview/host-router.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "host-routes": {
+      "mutate": ["src/chat/webview/host-routes.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "instructions": {
+      "mutate": [
+        "src/core/instructions/loader.ts",
+        "src/core/instructions/registry.ts",
+        "src/core/instructions/section.ts",
+        "src/core/instructions/roots.ts"
+      ],
+      "thresholds": { "high": 100, "low": 93.5, "break": 93 }
+    },
+    "keyboard": { "mutate": ["src/chat/webview/keyboard.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "live-turn": { "mutate": ["src/chat/webview/live-turn.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "lock-wiring": {
+      "mutate": ["src/chat/webview/lock-wiring.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "loop-guard": {
+      "mutate": ["src/core/agent/loop-guard.ts"],
+      "thresholds": { "high": 95.91, "low": 95.72, "break": 95.72 }
+    },
+    "lost-root": { "mutate": ["src/chat/lost-root.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "mcp-scope": { "mutate": ["src/chat/mcp-scope.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "message-router": {
+      "mutate": ["src/chat/message-router.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "modals": { "mutate": ["src/chat/webview/modals.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "mode-policy": {
+      "mutate": ["src/core/tools/mode-policy.ts"],
+      "thresholds": { "high": 94.74, "low": 94.74, "break": 94.74 }
+    },
+    "mode-switch": { "mutate": ["src/chat/mode-switch.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "model-catalog": { "mutate": ["src/chat/model-catalog.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "model-limit-store": {
+      "mutate": ["src/chat/model-limit-store.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "model-limits-resolver": {
+      "mutate": ["src/chat/model-limits-resolver.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "new-session": { "mutate": ["src/chat/new-session.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "notice-policy": { "mutate": ["src/chat/notice-policy.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "num-field": {
+      "mutate": ["src/chat/webview/num-field.ts"],
+      "thresholds": { "high": 99.64, "low": 99.29, "break": 99.29 }
+    },
+    "overflow": {
+      "mutate": ["src/core/llm/context-overflow.ts"],
+      "thresholds": { "high": 91.63, "low": 91.14, "break": 91.14 }
+    },
+    "page-gestures": {
+      "mutate": ["src/chat/webview/page-gestures.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "page-wiring": {
+      "mutate": ["src/chat/webview/page-wiring.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "panel-alert": { "mutate": ["src/chat/panel-alert.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "panel-modal-queue": {
+      "mutate": ["src/chat/panel-modal-queue.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "panel-refresh": { "mutate": ["src/chat/panel-refresh.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "panel-transcript": {
+      "mutate": ["src/chat/panel-transcript.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "panel-width": { "mutate": ["src/chat/panel-width.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "paste-assets": {
+      "mutate": ["src/core/history/asset-paths.ts", "src/core/tools/scratch.ts", "src/core/agent/image-eligibility.ts"],
+      "thresholds": { "high": 95.5, "low": 95.4, "break": 95.4 }
+    },
+    "pending-input-queue": {
+      "mutate": ["src/chat/pending-input-queue.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "pending-open": { "mutate": ["src/chat/pending-open.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "pending-tools": {
+      "mutate": ["src/chat/webview/pending-tools.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "prompt-box": {
+      "mutate": ["src/chat/webview/prompt-box.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "prompt-events": {
+      "mutate": ["src/chat/webview/prompt-events.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "prompt-prep": { "mutate": ["src/chat/prompt-prep.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "range-fills": {
+      "mutate": ["src/chat/webview/range-fills.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "ready-actions": { "mutate": ["src/chat/ready-actions.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "removal-paint": { "mutate": ["src/chat/removal-paint.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "send": { "mutate": ["src/chat/webview/send.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "send-prompt": { "mutate": ["src/chat/send-prompt.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "session-branch": {
+      "mutate": ["src/chat/session-branch.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "session-cleanup": {
+      "mutate": ["src/chat/session-cleanup.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "session-clock": {
+      "mutate": ["src/chat/webview/session-clock.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "session-flags": { "mutate": ["src/chat/session-flags.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "session-list": { "mutate": ["src/chat/session-list.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "session-live-state": {
+      "mutate": ["src/chat/session-live-state.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "session-meta-patches": {
+      "mutate": ["src/chat/session-meta-patches.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "session-naming": {
+      "mutate": ["src/chat/session-naming.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "session-open": { "mutate": ["src/chat/session-open.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "session-recovery": {
+      "mutate": ["src/core/sessions/session-recovery.ts"],
+      "thresholds": { "high": 98.21, "low": 96.43, "break": 96.43 }
+    },
+    "session-registry": {
+      "mutate": ["src/chat/session-registry.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "session-removal": {
+      "mutate": ["src/chat/session-removal.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "session-rename": {
+      "mutate": ["src/chat/session-rename.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "session-reports": {
+      "mutate": ["src/chat/session-reports.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "session-routes": {
+      "mutate": ["src/chat/webview/session-routes.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "session-show": {
+      "mutate": ["src/chat/webview/session-show.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "sessions-chrome": {
+      "mutate": ["src/chat/webview/sessions-chrome.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "sessions-manager": {
+      "mutate": ["src/chat/webview/sessions-manager.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "set-active": { "mutate": ["src/chat/set-active.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "stream-messages": {
+      "mutate": ["src/chat/webview/stream-messages.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "stream-tee": { "mutate": ["src/chat/stream-tee.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "switch-view": { "mutate": ["src/chat/switch-view.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "syntax": {
+      "mutate": ["src/chat/webview/highlight.ts", "src/chat/webview/lang-map.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "tab-close": { "mutate": ["src/chat/tab-close.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "tab-open": { "mutate": ["src/chat/tab-open.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "telemetry": { "mutate": ["src/chat/telemetry.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "temperature": { "mutate": ["src/chat/temperature.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "thinking-block": {
+      "mutate": ["src/chat/webview/thinking-block.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "token-metric-flush": {
+      "mutate": ["src/chat/token-metric-flush.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "tool-scope": {
+      "mutate": ["src/core/tools/tool-scope.ts"],
+      "thresholds": { "high": 97.09, "low": 96.12, "break": 96.12 }
+    },
+    "transcript-actions": {
+      "mutate": ["src/chat/webview/transcript-actions.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "transcript-edit": {
+      "mutate": ["src/chat/transcript-edit.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "transcript-render": {
+      "mutate": ["src/chat/webview/transcript-render.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "turn-end": { "mutate": ["src/chat/webview/turn-end.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "view-page": { "mutate": ["src/chat/view-page.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
+    "webview": {
+      "mutate": [
+        "src/chat/webview/run-chrome.ts:89-98",
+        "src/chat/webview/run-chrome.ts:102-112",
+        "src/chat/webview/bubbles.ts:234-251",
+        "src/chat/webview/follow.ts:107-198",
+        "src/chat/webview/follow.ts:191-223",
+        "src/chat/webview/follow.ts:234-357",
+        "src/chat/webview/follow.ts:373-402",
+        "src/chat/webview/tool-output.ts:95-127",
+        "src/chat/webview/policy.ts:100-113",
+        "src/chat/webview/locks.ts:109-112",
+        "src/chat/webview/locks.ts:191-228",
+        "src/chat/webview/follow.ts:421-431",
+        "src/chat/webview/bubble-actions.ts:1-98",
+        "src/chat/webview/transcript-render.ts:1-315",
+        "src/chat/webview/clipboard.ts:234-257"
+      ],
+      "thresholds": { "high": 100, "low": 90.01, "break": 90.01 }
+    },
+    "workspace-actions": {
+      "mutate": ["src/chat/workspace-actions.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "workspace-facts": {
+      "mutate": ["src/chat/workspace-facts.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "workspace-trust": {
+      "mutate": ["src/chat/workspace-trust.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
+    "workspace-watch": {
+      "mutate": ["src/chat/workspace-watch.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    }
+  }
+}

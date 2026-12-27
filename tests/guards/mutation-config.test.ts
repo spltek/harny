@@ -12,7 +12,7 @@ import { createRequire } from "node:module";
  * reads that file with the TypeScript compiler API (`ts.parseConfigFileTextToJson`) — and this
  * repo compiles with **TypeScript 7**, the native port, whose JavaScript API is down to two
  * exports: no `parseConfigFileTextToJson`, no `parseJsonConfigFileContent`, nothing. Every
- * `npm run mutate:*` therefore died in `TSConfigPreprocessor` with
+ * mutation run of that shape therefore died in `TSConfigPreprocessor` with
  * `TypeError: ts.parseConfigFileTextToJson is not a function`, before a single mutant ran.
  *
  * `tsconfigFile` is read by that preprocessor and by NOTHING else (no type-checking plugin here),

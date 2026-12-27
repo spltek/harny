@@ -117,10 +117,13 @@ information in plain text, for tools that read text more reliably than they read
 
 - License: MIT. Price: free; you pay only the model provider, and nothing for a local model.
 - Requirements: VS Code 1.101+ or VSCodium 1.101+; Node 22.5+ for `node:sqlite`.
-- Evidence, if you would rather check than trust: 3600+ unit tests in 150+ files (`npm test`, about
-  30 s, no network), 16 Stryker mutation matrices that measure the agent loop, the mode policy, the
+- Evidence, if you would rather check than trust: 5600+ unit tests in 300+ files (`npm test`, about
+  30 s, no network), 107 Stryker mutation matrices — declared in one manifest (`tests/mutation/configs.json`),
+  generated from it, run with `npm run mutate -- <name>` — that measure the agent loop, the mode policy, the
   tool scope, `Git`, the byte tools, the paste/drop gesture, the webview and the harness, each gated on
-  "no NEW surviving mutant" against a committed baseline, plus guard tests that pin the repo invariants
+  "no NEW surviving mutant" against a committed baseline — one seventh of them measured each night by a
+  scheduled workflow (`--shard=i/7`), and the modules no matrix measures written down in
+  `tests/mutation/unmutated.json`, a list that may only shrink — plus guard tests that pin the repo invariants
   (what ships and what does not, the CI workflows, the stylesheet tokens, the one vitest config) and a
   type-check ratchet on the test suite, whose error count may only go down.
 - No telemetry, no account, no server of ours: nothing is collected and nothing is sent. The only

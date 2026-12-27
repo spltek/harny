@@ -1,0 +1,60 @@
+name: Mutation
+
+# Stryker cannot be part of `npm run check`: every matrix takes minutes and the batch takes hours, so
+# it cannot be a per-commit gate. It must not become a gate that exists only in one person's shell
+# either — the ratchets (`thresholds.break`, `tests/mutation/survivors-baseline.json`, and
+# `mutation-gate.mjs` over the no-NEW-survivor rule) are enforced by nothing but the habit of running
+# `npm run mutate`. This workflow is that habit, on a runner.
+#
+# The batch is 106 configs and does not fit in one job, and `workflows.test.ts` refuses a second
+# matrix declaration — so ONE night runs ONE SHARD. `--shard=i/n` takes every n-th name of the sorted
+# batchable list (a rule, not a hand-kept list), and the weekday picks i: seven nights cover the batch
+# exactly once. A red run means a NEW survivor or a broken matrix; yesterday's holes are in the
+# baseline and stay quiet.
+on:
+  schedule:
+    - cron: "17 3 * * *" # nightly, 03:17 UTC; the shard follows the day of the week
+  workflow_dispatch:
+    inputs:
+      config:
+        description: "One config to measure by name (empty = tonight's shard of the batch)"
+        required: false
+        type: string
+        default: ""
+      shard:
+        description: "i/n of the batch, when not naming one config (empty = tonight's, by weekday)"
+        required: false
+        type: string
+        default: ""
+
+concurrency:
+  group: mutation
+  cancel-in-progress: false
+
+jobs:
+  mutation:
+    name: mutation
+    runs-on: ubuntu-24.04
+    # A shard is ~15 configs; the slowest single configs take 4-5 minutes plus a Stryker sandbox per
+    # config. Generous, and well under the 6-hour default a hung nightly would otherwise sit on.
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # The same build the test matrix runs: a matrix that mutates `src/` still runs the whole
+      # suite, and `bundle-fresh.test.ts` compares `media/view.js` against a fresh bundle.
+      - run: npm run build
+      - name: one config, by name
+        if: inputs.config != ''
+        run: npm run mutate -- "${{ inputs.config }}"
+      - name: tonight's shard of the batch
+        if: inputs.config == ''
+        run: |
+          shard="${{ inputs.shard }}"
+          if [ -z "$shard" ]; then shard="$(date -u +%u)/7"; fi
+          echo "shard: $shard"
+          npm run mutate --all -- --shard="$shard"

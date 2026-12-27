@@ -9,7 +9,7 @@ import { join } from "node:path";
  * cannot express, because a percentage moves for reasons that are not regressions (a different
  * mutant count, a shifted line range) and a 0,05 margin is worth one mutant.
  *
- * It is driven end-to-end, as a process, exactly as `npm run mutate:<config>` calls it: the
+ * It is driven end-to-end, as a process, exactly as `npm run mutate -- <config>` calls it: the
  * script runs on plain Node with no build step, so importing it as a module would test a
  * different thing. Every path it reads is overridable by env, which is what lets the fixtures
  * live in a temporary directory instead of the real report.

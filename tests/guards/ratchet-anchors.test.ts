@@ -290,8 +290,9 @@ describe("mutation ratchet anchors", () => {
   });
 
   it("no ratchet config is born disarmed", () => {
-    // `break: 0` MEASURES (that is `npm run mutate`, on purpose). A range config exists to
-    // fail, so a floor of 0 there is a config whose result nobody will ever read.
+    // `break: 0` MEASURES (that is `default.conf.json` — `npm run mutate -- default` — on
+    // purpose). A range config exists to fail, so a floor of 0 there is a config whose result
+    // nobody will ever read.
     for (const hunk of hunks) {
       const conf = JSON.parse(readFileSync(join(ROOT, hunk.config), "utf8")) as {
         thresholds?: { break?: number };

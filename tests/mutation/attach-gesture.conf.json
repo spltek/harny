@@ -25,7 +25,10 @@
     "src/chat/message-handlers/workspace-messages.ts:84-106"
   ],
   "coverageAnalysis": "perTest",
-  "reporters": ["clear-text", "json"],
+  "reporters": [
+    "clear-text",
+    "json"
+  ],
   "jsonReporter": {
     "fileName": ".cache/mutation/mutation.json"
   },

@@ -24,7 +24,10 @@
     "src/chat/webview/clipboard.ts:234-257"
   ],
   "coverageAnalysis": "perTest",
-  "reporters": ["clear-text", "json"],
+  "reporters": [
+    "clear-text",
+    "json"
+  ],
   "jsonReporter": {
     "fileName": ".cache/mutation/mutation.json"
   },

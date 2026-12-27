@@ -6,9 +6,14 @@
     "configFile": "tests/vitest.config.mts"
   },
   "tempDirName": ".cache/stryker-tmp",
-  "mutate": ["src/chat/webview/prompt-box.ts"],
+  "mutate": [
+    "src/chat/webview/prompt-box.ts"
+  ],
   "coverageAnalysis": "perTest",
-  "reporters": ["clear-text", "json"],
+  "reporters": [
+    "clear-text",
+    "json"
+  ],
   "jsonReporter": {
     "fileName": ".cache/mutation/mutation.json"
   },

@@ -54,7 +54,7 @@ const conf = JSON.parse(readFileSync(confPath, "utf8"));
 /** `src/a.ts:10-20` mutates a range but still belongs to `src/a.ts`. */
 const confFiles = new Set((conf.mutate ?? []).map((entry) => String(entry).replace(/:\d+-\d+$/, "")));
 
-if (!existsSync(REPORT)) die(`no report at ${REPORT} — run \`npm run mutate:${config}\` first`);
+if (!existsSync(REPORT)) die(`no report at ${REPORT} — run \`npm run mutate -- ${config}\` first`);
 const report = JSON.parse(readFileSync(REPORT, "utf8"));
 const reportFiles = Object.keys(report.files ?? {});
 
@@ -63,7 +63,7 @@ const stray = reportFiles.filter((file) => !confFiles.has(file));
 if (stray.length) {
   die(
     `the report is not from "${config}" (it also holds ${stray.join(", ")}) — ` +
-      `run \`npm run mutate:${config}\` and then this script`,
+      `run \`npm run mutate -- ${config}\` and then this script`,
   );
 }
 

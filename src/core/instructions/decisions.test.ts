@@ -17,7 +17,7 @@ vi.mock("node:path", async () => {
 });
 
 /**
- * The mutants that survived the first `npm run mutate:instructions`, one describe per file.
+ * The mutants that survived the first `npm run mutate -- instructions`, one describe per file.
  *
  * Each test here exists because a specific mutation of this module was NOT detected: a branch
  * nothing called, a key nothing compared, an order nothing observed. The rest of the survivors are

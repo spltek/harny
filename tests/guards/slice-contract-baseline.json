@@ -1,5 +1,6 @@
 {
-  "measured": "2026-02-14, at 1da1491 (end of Phase 3)",
+  "measured": "2026-12-25",
+  "at": "1da1491",
   "deps": [
     {
       "file": "src/chat/message-handlers/configuration-messages.ts",

@@ -27,6 +27,7 @@ const MAX_DEPS = 8;
 type DepsDebt = { file: string; interface: string; fields: number };
 const baseline = JSON.parse(readFileSync(BASELINE, "utf8")) as {
   measured: string;
+  at: string;
   deps: DepsDebt[];
   accessorBags: string[];
 };
@@ -124,6 +125,15 @@ describe("slice contract", () => {
       if (/\bget\s*[:(]/.test(bag.body) && /\bset\s*[:(]/.test(bag.body)) bags.push(`${rel} → ${m[1]}.state`);
     }
   }
+
+  it("the baseline says WHEN and ON WHAT it was measured, in a form something can read", () => {
+    // It used to say `"2026-02-14, at 1da1491 (end of Phase 3)"` — ten months off the commit it
+    // names — because a date typed inside a sentence is parsed by nobody, so nothing missed it.
+    // Two fields, each with a shape, and the date is the one a machine can compare.
+    expect(baseline.measured, "an ISO date, no prose").toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(baseline.measured).toBe(new Date(baseline.measured).toISOString().slice(0, 10));
+    expect(baseline.at, "the commit the numbers were taken on").toMatch(/^[0-9a-f]{7,40}$/);
+  });
 
   it("no module ADDS a `*Deps` interface above 8 fields", () => {
     const allowed = new Map(baseline.deps.map((d) => [`${d.file}#${d.interface}`, d.fields]));

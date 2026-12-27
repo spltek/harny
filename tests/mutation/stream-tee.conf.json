@@ -2,11 +2,18 @@
   "$schema": "../../node_modules/@stryker-mutator/core/schema/stryker-schema.json",
   "tsconfigFile": "tests/mutation/no-tsconfig-rewrite.json",
   "testRunner": "vitest",
-  "vitest": { "configFile": "tests/vitest.config.mts" },
+  "vitest": {
+    "configFile": "tests/vitest.config.mts"
+  },
   "tempDirName": ".cache/stryker-tmp",
-  "mutate": ["src/chat/stream-tee.ts"],
+  "mutate": [
+    "src/chat/stream-tee.ts"
+  ],
   "coverageAnalysis": "perTest",
-  "reporters": ["clear-text", "json"],
+  "reporters": [
+    "clear-text",
+    "json"
+  ],
   "jsonReporter": {
     "fileName": ".cache/mutation/mutation.json"
   },

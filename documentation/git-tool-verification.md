@@ -89,8 +89,7 @@ schema snapshot; the structural claims that matter are asserted where a rewordin
 them.
 
 ```
-npx stryker run tests/mutation/git.conf.json     # 4 minutes, writes .cache/mutation/mutation.json
-node build/scripts/mutation-gate.mjs git         # fails on a survivor the baseline does not know
+npm run mutate -- git          # 4 minutes: Stryker, then the gate over .cache/mutation/mutation.json
 ```
 
 ### Measured
@@ -161,10 +160,11 @@ listed here instead of being chased: a test for impossible input pins an acciden
 ## Doing this again
 
 1. `npx vitest run --config tests/vitest.config.mts` — the suite must be green first.
-2. `npx stryker run tests/mutation/git.conf.json` — check the timestamp of
-   `.cache/mutation/mutation.json` before reading it: a `--mutate`-scoped run does not always
-   rewrite it.
+2. `npm run mutate -- git` — it runs Stryker and then the no-new-survivor gate, and it refuses to
+   start while `tests/mutation/git.conf.json` is not what `tests/mutation/configs.json` renders.
+   Check the timestamp of `.cache/mutation/mutation.json` before reading it: a `--mutate`-scoped
+   run does not always rewrite it, and a hand-run `npx stryker` skips the gate.
 3. For every survivor: **apply it**, run the tests, then decide. A survivor that survives the
    suite is a hole; one that fails a test is instrumentation noise.
-4. `node build/scripts/mutation-gate.mjs git --update` once today's holes are understood, so the
-   next run reports only what is **new**.
+4. `npm run mutate -- git --update` once today's holes are understood, so the next run reports
+   only what is **new**.
