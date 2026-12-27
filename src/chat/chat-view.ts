@@ -20,6 +20,7 @@ import { ModalStallGuard } from "./modal-stall-guard";
 import { workspaceGoneRunNote } from "./workspace-gone-notes";
 import type { ContextOverFacts } from "./context-over-notes";
 import { untrustedBuildNote } from "./workspace-trust";
+import { promptSwitchToBuild, type ModeSwitchDeps } from "./mode-switch";
 import type { PendingOpenAction, PendingOpens } from "./pending-open";
 import { debugLog, infoLog } from "../logger";
 import { usableContext } from "../core/config/context-window";
@@ -1040,48 +1041,16 @@ export class ChatViewProvider implements WebviewViewProvider {
     return this.registry.listOpenIds().filter((id) => this.isWorking(id));
   }
 
-  /**
-   * Ask ONCE whether to switch to Build, either because Analyze prepared previews that are not
-   * applied or because the mode BLOCKED the work outright. One question, two reasons for it:
-   * the first is "apply these", the second is "this step needs Build".
-   *
-   * It is the SAME prompt in both cases — a blocked operation must not be a dead end the reader
-   * has to work out on their own — and the same single path to the switch. Declining leaves no
-   * state behind: no pending marker, no half-applied change, and the mode button still works.
-   */
-  private async promptSwitchToBuild(sessionId: string, reason: "preview" | "blocked" = "preview"): Promise<void> {
-    const before = this.registry.get(sessionId);
-    if (!before || before.mode === "agent") return; // already in Build (or gone)
-    // Restricted Mode: the CTA offers a mode the host will not run. Asking a question whose
-    // answer cannot be honoured is worse than saying no — so say WHY (the same note the pill's
-    // refused switch writes), and send the user to Workspace Trust instead of Build.
-    if (!this.workspaceTrusted()) {
-      this.view?.webview.postMessage({ type: "denied", action: "setMode", reason: untrustedBuildNote() });
-      return;
-    }
-    const ok = await this.inPanelAlert({
-      kind: "confirm",
-      title: "Switch to Build?",
-      message:
-        reason === "blocked"
-          ? "This step needs Build: Analyze can only read, so it could not run it.\n\n" +
-            "Switching now keeps this conversation — no file was changed and nothing was " +
-            "prepared as a preview, so there is nothing to lose by continuing here.\n\n" +
-            "Send the request again once you are in Build."
-          : "Changes were prepared as previews — nothing has been written to disk yet, and the " +
-            "run stopped here: in Analyze there is nothing further to reach.\n\n" +
-            "Switch to Build to apply them.\n\n" +
-            "Tip: restart the chat — start a NEW session and repeat your request. Applying the " +
-            "changes from a clean Build context is more reliable than continuing this Analyze " +
-            "transcript, where the previews can make the model think the work is already done.",
-      confirmText: "Switch to Build",
-    });
-    if (!ok) return;
-    // The session may have been closed or switched while the modal was open.
-    const rt = this.registry.get(sessionId);
-    if (!rt || rt.mode === "agent") return;
-    // Same single path as the mode toggle: sets the agent AND persists it.
-    this.setSessionMode(rt, "agent");
+  /** What the switch-to-Build question asks the panel (see `mode-switch` for the words). */
+  private modeSwitchDeps(): ModeSwitchDeps {
+    return {
+      session: (sessionId) => this.registry.get(sessionId),
+      trusted: () => this.workspaceTrusted(),
+      untrustedNote: () => untrustedBuildNote(),
+      post: (message) => void this.view?.webview.postMessage(message),
+      confirm: (opts) => this.inPanelAlert({ kind: "confirm", ...opts }),
+      apply: (rt) => this.setSessionMode(rt, "agent"),
+    };
   }
 
   /** True when a session is mid-run (streaming, sending or draining its queue):
@@ -1632,7 +1601,7 @@ export class ChatViewProvider implements WebviewViewProvider {
       if (this.activeId === sessionId) this.configPush.soon();
     },
     onSteerApplied: (sessionId, ids) => this.pendingQueue.onSteerApplied(sessionId, ids),
-    onPreviewReady: (sessionId, reason) => void this.promptSwitchToBuild(sessionId, reason),
+    onPreviewReady: (sessionId, reason) => void promptSwitchToBuild(this.modeSwitchDeps(), sessionId, reason),
   });
 
   private resubscribe(): void {

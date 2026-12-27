@@ -234,7 +234,7 @@ undo is now gated on `msg.action === "send"`, and the redundant `turn.flush()`/`
       a "Pending attachments" block describing `attachments.ts` from three sections away) gone.
       No behaviour moved: 5059 tests, 235 files, green
 
-## Phase 5 — tranche C: `chat-view.ts` (3.429 → 1.804 lines)
+## Phase 5 — tranche C: `chat-view.ts` (3.429 → 1.773 lines)
 
 One commit per slice, module + tests + Stryker conf + `mutate:<name>` + baseline at 0; the pace is
 now BLOCKS (a whole 150-250 line block per commit, one Stryker run, the `chat-panel` anchor checked
@@ -338,9 +338,18 @@ with a `diff` against `git show HEAD:` and measured again only when the text cha
       one place, next to the reason each piece is there: `firstPaint` skips the host fetches and
       raises the veil, and names what is opening when the list carries the row. 36 mutants =
       100%, 1.826 → 1.804 lines
+- [x] asking ONCE whether to switch to Build: `mode-switch` (declared FACADE — the modal and the
+      mode write are the panel's, only the WORDS are here). Two reasons, one question: `preview`
+      (Analyze left previews to apply) and `blocked` (the step needs Build at all), told apart by
+      `switchPromptMessage`. The reason is OPTIONAL rather than defaulted to a literal, so there
+      is no unreachable default hiding an equivalent mutant. The session is read TWICE — before
+      the question and after it — because a modal is human time and the tab can be closed or
+      already switched while it is up; a declined question posts nothing and leaves the mode
+      button working. Six deps, all questions; the panel keeps `modeSwitchDeps()`. 44 mutants =
+      100%, 1.804 → 1.773 lines
 - [ ] remaining blocks, by size: `constructor` + field wiring (~295), `enginePort` closure bag (~86),
-      `promptSwitchToBuild` (~37), `createNew` (~31), `usableBudgetFor` (~33), `closeTab` (~29),
-      `openSessionId` (~34). The first two are provider-bound: the constructor is a
+      `createNew` (~31), `usableBudgetFor` (~33), `closeTab` (~29), `openSessionId` (~34). The first
+      two are provider-bound: the constructor is a
       WIRING BAG (every collaborator of the panel, passed in one object) and `enginePort` is the
       panel's closures over `rt` — extracting either would be the 30-field `Deps` the contract calls
       "not a slice", so they stay with a documented derogation (see the target note at the top).

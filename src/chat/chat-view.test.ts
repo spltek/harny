@@ -17,6 +17,7 @@ import type { ChatController } from "../core/agent/chat-controller";
 import type { ChatHistory } from "../core/history/chat-history";
 import type { ChatMessage } from "../core/history/types";
 import { InMemoryChatHistory } from "../core/history/in-memory-chat-history";
+import { promptSwitchToBuild } from "./mode-switch";
 import { ChatViewProvider } from "./chat-view";
 import { SESSION_META_CEILING_MS } from "./session-meta-patches";
 import { Compactor, DEFAULT_COMPACTION, estimateContextTokens, estimateWindowTokens } from "../core/sessions/compactor";
@@ -2282,7 +2283,7 @@ describe("ChatViewProvider", () => {
         .map((c) => c[0] as any)
         .filter((m) => m.type === "modal" && m.kind === "alert");
 
-    const pending = (provider as any).promptSwitchToBuild("s1", "blocked");
+    const pending = promptSwitchToBuild((provider as any).modeSwitchDeps(), "s1", "blocked");
     await vi.waitFor(() => expect(alertModals()).toHaveLength(1));
     const [modal] = alertModals();
     expect(modal.message).toContain("This step needs Build");
@@ -2305,7 +2306,7 @@ describe("ChatViewProvider", () => {
     const rt = registry.get("s1")!;
     (rt.agent as any).setMode.mockClear();
 
-    await (provider as any).promptSwitchToBuild("s1", "blocked");
+    await promptSwitchToBuild((provider as any).modeSwitchDeps(), "s1", "blocked");
     expect(
       view.webview.postMessage.mock.calls
         .map((c) => c[0] as any)
@@ -2321,7 +2322,7 @@ describe("ChatViewProvider", () => {
     const rt = registry.get("s1")!;
     await handler({ type: "setMode", mode: "analyze" });
 
-    await (provider as any).promptSwitchToBuild("s1", "blocked");
+    await promptSwitchToBuild((provider as any).modeSwitchDeps(), "s1", "blocked");
     // Offering a mode the host will not run is worse than saying no: the answer cannot be
     // honoured, so the user is sent to the trust prompt that CAN change it.
     const posts = view.webview.postMessage.mock.calls.map((c) => c[0] as any);
