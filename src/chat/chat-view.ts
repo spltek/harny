@@ -61,6 +61,7 @@ import type { LoopGuardOptions } from "../core/agent/loop-guard";
 import { DEFAULT_MAX_PARALLEL_SUB_AGENTS } from "../core/agent/agent";
 import type { ContextOverflowEvidence } from "../core/agent/agent";
 import { CompactionService, type CompactionEvent } from "./compaction-service";
+import { notifyCompaction, type CompactionNoticeDeps } from "./compaction-notice";
 import { ConfigurationMessageHandler } from "./message-handlers/configuration-messages";
 import { SessionSettingsMessageHandler } from "./message-handlers/session-settings-messages";
 import { RunControlMessageHandler } from "./message-handlers/run-control-messages";
@@ -182,32 +183,19 @@ export class ChatViewProvider implements WebviewViewProvider {
     return this.registry.get(sessionId)?.engine.compacting === true;
   }
 
+  /** What the panel says when a session compacts (see `compaction-notice` for the rules). */
   private onCompactionEvent(event: CompactionEvent): void {
-    const active = this.activeId === event.rt.sessionId;
-    if (event.type === "runStarted") {
-      if (active) this.view?.webview.postMessage({ type: "compactStart", sessionId: event.rt.sessionId });
-      return;
-    }
-    if (event.type === "contextAdopted") {
-      if (active) this.configPush.soon();
-      return;
-    }
-    if (event.type === "overflowFinished") {
-      if (active && event.compacted) {
-        this.refreshTranscript(event.rt);
-        void this.configPush.now();
-      }
-      return;
-    }
-    if (active) {
-      if (event.compacted) this.refreshTranscript(event.rt);
-      this.view?.webview.postMessage({
-        type: "compactDone",
-        ok: event.compacted,
-        sessionId: event.rt.sessionId,
-      });
-      this.configPush.soon();
-    }
+    notifyCompaction(this.compactionNoticeDeps(), event);
+  }
+
+  private compactionNoticeDeps(): CompactionNoticeDeps {
+    return {
+      active: (rt) => this.activeId === rt.sessionId,
+      post: (message) => this.view?.webview.postMessage(message),
+      soon: () => this.configPush.soon(),
+      now: () => void this.configPush.now(),
+      transcript: (rt) => this.refreshTranscript(rt),
+    };
   }
 
   constructor(

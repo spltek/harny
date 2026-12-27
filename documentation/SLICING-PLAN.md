@@ -234,7 +234,7 @@ undo is now gated on `msg.action === "send"`, and the redundant `turn.flush()`/`
       a "Pending attachments" block describing `attachments.ts` from three sections away) gone.
       No behaviour moved: 5059 tests, 235 files, green
 
-## Phase 5 — tranche C: `chat-view.ts` (3.429 → 1.702 lines)
+## Phase 5 — tranche C: `chat-view.ts` (3.429 → 1.684 lines)
 
 One commit per slice, module + tests + Stryker conf + `mutate:<name>` + baseline at 0; the pace is
 now BLOCKS (a whole 150-250 line block per commit, one Stryker run, the `chat-panel` anchor checked
@@ -367,6 +367,15 @@ with a `diff` against `git show HEAD:` and measured again only when the text cha
       manage form, and LAST the recovery report on the session it happened to. Seven deps, none of
       them state: the open tabs, the active one and the page stay with the provider, which reads
       `this.sessions.list()` into the folder check. 12 mutants = 100%, 1.730 → 1.714 lines
+- [x] what the panel SAYS when a session compacts: `compaction-notice` (declared FACADE). One
+      guard, once: a compaction in a background tab is that tab's business (a meter posted there
+      would sit on a log nobody is reading). Then per event — `runStarted` raises the meter,
+      `contextAdopted` asks the COALESCED config push (a burst of adoptions is one push),
+      `overflowFinished` redraws and pushes NOW only when the compaction was real, `runFinished`
+      lowers the meter with the verdict, redraws if compacted, and lets the coalesced push follow.
+      The meter is lowered even on a FAILED compaction, or it would stay up for ever. Five deps,
+      still a facade: the subscription, the page and the push stay with the provider. 26 mutants =
+      100%, 1.714 → 1.702 lines
 - [x] the config-edit sweep of the stored tool scopes: `reconcileScopes` (in `mcp-scope`, next to
       the `staleScopes` it walks). Not a new module but the missing WRITE half of a read-side rule:
       the read path already filters a server the config no longer has, so behaviour is right without
@@ -374,16 +383,21 @@ with a `diff` against `git show HEAD:` and measured again only when the text cha
       only the rows that differ (a config edit would otherwise rewrite every session) and corrects an
       OPEN session's in-memory copy too, since that copy outlives the file it came from. Two writer
       deps (`ScopeWriters`), built in one line from `sessions` + `registry`. 57 mutants = 100%,
-      1.714 → 1.702 lines
+      1.702 → 1.684 lines
 - [ ] remaining blocks, by size: `constructor` + field wiring (~260), `enginePort` closure bag (~60),
-      `createNew` (~28), `closeTab` (~29), `onCompactionEvent` (~28), `dispose` (~26),
-      `refreshConfig` (~23), `renameSession` (~23), `resolveWebviewView` (~22), `chooseFolder` (~19).
+      `createNew` (~28), `closeTab` (~29), `dispose` (~26), `renameSession` (~23),
+      `resolveWebviewView` (~22), `chooseFolder` (~19), `setActive` (~20), `finishRemoval` (~23).
       The first
       two are provider-bound: the constructor is a
       WIRING BAG (every collaborator of the panel, passed in one object) and `enginePort` is the
       panel's closures over `rt` — extracting either would be the 30-field `Deps` the contract calls
       "not a slice", so they stay with a documented derogation (see the target note at the top).
-      The others are behaviour and get sliced one state owner at a time
+      The others are behaviour and get sliced one state owner at a time.
+      MEASURED FLOOR (after 39 slices): the remaining blocks are 10-17 code lines each and their
+      deps object costs 8-10 lines, so a slice now nets −5 to −12 lines, not −30. The file is at
+      1.684; the arithmetic floor with one deps object per module is ~1.450. Blocks whose dense
+      EXPLANATION moves with them (`reconcileScopes`, `compaction-notice`) pay best; blocks that are
+      pure closure bags (`closeTab`, `finishRemoval`, `setActive`) barely break even
 - [x] branch / cut: `session-branch` — the three gestures that take the transcript apart
       (`branchSessionFlow`, `branchAtFlow`, `truncateAtFlow`) with the boundaries still in
       `transcript-edit` and the ORDER here: the silent guards (working, stale index) before the

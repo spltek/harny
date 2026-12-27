@@ -1521,6 +1521,11 @@
       "measured": "2026-12-27",
       "mutants": 12,
       "survivors": []
+    },
+    "compaction-notice": {
+      "measured": "2026-12-27",
+      "mutants": 26,
+      "survivors": []
     }
   }
 }
