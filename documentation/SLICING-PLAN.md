@@ -234,7 +234,7 @@ undo is now gated on `msg.action === "send"`, and the redundant `turn.flush()`/`
       a "Pending attachments" block describing `attachments.ts` from three sections away) gone.
       No behaviour moved: 5059 tests, 235 files, green
 
-## Phase 5 — tranche C: `chat-view.ts` (3.429 → 1.681 lines)
+## Phase 5 — tranche C: `chat-view.ts` (3.429 → 1.670 lines)
 
 One commit per slice, module + tests + Stryker conf + `mutate:<name>` + baseline at 0; the pace is
 now BLOCKS (a whole 150-250 line block per commit, one Stryker run, the `chat-panel` anchor checked
@@ -404,6 +404,22 @@ with a `diff` against `git show HEAD:` and measured again only when the text cha
       1.681; the arithmetic floor with one deps object per module is ~1.450. Blocks whose dense
       EXPLANATION moves with them (`reconcileScopes`, `compaction-notice`) pay best; blocks that are
       pure closure bags (`closeTab`, `finishRemoval`, `setActive`) barely break even
+
+      MEASURED, after `new-session` (slice 40): the file is 1.670 lines — 1.014 code, 542 comment,
+      103 blank. What is left to slice is behaviour blocks of 8-17 code lines whose deps object
+      costs 8-12 lines, plus 178 lines of `*Deps()` factories that map `this` fields onto module
+      ports (irreducible: they ARE the seam the slices created). The three remaining big blocks are
+      the constructor (275 lines), the field declarations (~115) and `enginePort` (~45): all three
+      are wiring over the provider's own collaborators, so extracting them means a 30-field ports
+      object — exactly what `tests/guards/slice-contract.test.ts` forbids (any `*Deps` above 8
+      fields fails, allowlist shrinks only). So the honest floor for this contract is ~1.550-1.600,
+      not 1.450; reaching the 1.200 acceptance line needs a DECISION, not another slice:
+      (a) move the acceptance line to the measured floor, (b) grant ONE wiring module a documented
+      exemption from the 8-field rule (it would hold no decision, only `new X({ … })` — and the
+      guard would have to allowlist it, which is the ratchet going the wrong way), or (c) split
+      `ChatViewProvider` itself in two classes behind a narrow seam (the real work: the message
+      handlers and the run paths reach into both halves today). Everything else in the file is
+      sliced one state owner at a time
 - [x] branch / cut: `session-branch` — the three gestures that take the transcript apart
       (`branchSessionFlow`, `branchAtFlow`, `truncateAtFlow`) with the boundaries still in
       `transcript-edit` and the ORDER here: the silent guards (working, stale index) before the
