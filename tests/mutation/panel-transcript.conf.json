@@ -6,7 +6,7 @@
     "configFile": "tests/vitest.config.mts"
   },
   "tempDirName": ".cache/stryker-tmp",
-  "mutate": ["src/chat/chat-view.ts:1578-1601"],
+  "mutate": ["src/chat/panel-transcript.ts"],
   "coverageAnalysis": "perTest",
   "reporters": ["clear-text", "json"],
   "jsonReporter": {
@@ -16,7 +16,7 @@
   "timeoutMS": 60000,
   "thresholds": {
     "high": 100,
-    "low": 88.89,
-    "break": 88.89
+    "low": 90,
+    "break": 90
   }
 }

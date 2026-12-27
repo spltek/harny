@@ -366,11 +366,6 @@
         }
       ]
     },
-    "chat-panel": {
-      "measured": "2026-12-26",
-      "mutants": 10,
-      "survivors": []
-    },
     "num-field": {
       "measured": "2026-11-13",
       "mutants": 279,
@@ -1530,6 +1525,11 @@
     "new-session": {
       "measured": "2026-12-27",
       "mutants": 11,
+      "survivors": []
+    },
+    "panel-transcript": {
+      "measured": "2026-12-27",
+      "mutants": 9,
       "survivors": []
     }
   }

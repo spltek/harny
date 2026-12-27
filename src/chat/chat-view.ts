@@ -43,6 +43,7 @@ import {
 } from "./session-cleanup";
 import { CompactionRuns } from "./compaction-run";
 import { compactAfterRun, compactBeforeRun, type AutoCompactDeps } from "./auto-compact";
+import { postTranscriptRefresh, type PanelTranscriptDeps } from "./panel-transcript";
 import { PanelRefresh } from "./panel-refresh";
 import { SwitchView, type SwitchViewDeps } from "./switch-view";
 import { viewHtml, type ViewPageDeps, type ViewPageMeta } from "./view-page";
@@ -1567,38 +1568,17 @@ export class ChatViewProvider implements WebviewViewProvider {
 
   /**
    * Rebuild the transcript in the view, WITHOUT losing a turn that is still
-   * streaming.
-   *
-   * The committed messages come from history, but the text of the in-flight turn
-   * lives in the StreamTee (nothing has committed it yet): a refresh carrying only
-   * `messages` would wipe the answer being written, and the deltas that follow would
-   * start a NEW bubble mid-word. So every refresh goes through here and carries the
-   * live text whenever this session is running — one place to get it right.
+   * streaming (see `panel-transcript` for the payload and what rides along).
    */
   private refreshTranscript(rt: SessionRuntime, withSkills = false): void {
-    const live = rt.engine.projection();
-    this.view?.webview.postMessage({
-      type: "refresh",
-      // WHOSE transcript this is. The view already filters on it (it was the fix for the
-      // "session opened from another folder showed an empty log" bug) — but only messages
-      // that CARRY the id were filtered, and this one did not: a compaction or a run that
-      // finished for session B while the user was reading A rebuilt A's transcript with B's
-      // messages. The id makes the filter complete instead of selective.
-      sessionId: rt.sessionId,
-      messages: rt.agent.getMessages(),
-      ...(withSkills ? { skills: this.skillCatalog() } : {}),
-      // `streaming` is a fact of its own: the RUN is alive. It must NOT depend on there
-      // being live text to replay. A mid-run rebuild can land exactly on a turn boundary,
-      // where the committed text was dropped from the projection (a summary-only run has
-      // nothing left in it): pairing the two dropped the working bar AND the anchor the
-      // answer bubble needs, so the rest of the run painted nowhere.
-      streaming: rt.agent.streaming,
-      // The policies the RUN is enforcing, alongside the streaming fact they qualify: a panel
-      // rebuilt mid-run (a reopened tab, a switch back) paints the pill from these instead of
-      // assuming the choice on screen is what the run is doing.
-      ...(rt.agent.streaming ? { runMode: rt.agent.runMode, runParallel: rt.agent.runParallel } : {}),
-      ...(rt.agent.streaming && live ? { liveThinking: live.thinking, liveAnswer: live.answer, liveTurn: live } : {}),
-    });
+    postTranscriptRefresh(this.transcriptDeps(), rt, withSkills);
+  }
+
+  private transcriptDeps(): PanelTranscriptDeps {
+    return {
+      post: (message) => this.view?.webview.postMessage(message),
+      skills: () => this.skillCatalog(),
+    };
   }
 
   /** The editor font size in px (editor.fontSize). Harny's root font follows

@@ -3,9 +3,11 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 /**
- * Guards the SURGICAL ratchets — the two configs that mutate a line RANGE instead of a whole
- * file (`src/chat/webview/view.ts`, `src/chat/chat-view.ts`), because both files are far too
- * large to mutate whole and the two hunks under them are the ones a field report paid for.
+ * Guards the SURGICAL ratchets — the configs that mutate a line RANGE instead of a whole
+ * file (`src/chat/webview/find.ts`, `src/chat/message-handlers/*.ts`, the attach gesture), because
+ * each of those files is still far too large to mutate whole and the hunks under them are the ones
+ * a field report paid for. The two files the guard was written for are RANGE-FREE today: view.ts
+ * lost its last range and chat-view.ts followed it (see the two notes below).
  *
  * A range is the one thing a config cannot verify on its own: Stryker mutates whatever sits
  * between `start` and `end`, so if lines are inserted above the hunk the range slides onto
@@ -167,12 +169,10 @@ const ANCHORS: Record<string, string[]> = {
     "this.deps.attachments.refusalReason(local)",
     '...(msg.gesture === "text" ? { gesture: "text", text: raw } : {}),',
   ],
-  "src/chat/chat-view.ts": [
-    "private refreshTranscript(rt: SessionRuntime",
-    "const live = rt.engine.projection();",
-    "streaming: rt.agent.streaming,",
-    "liveThinking: live.thinking",
-  ],
+  // (src/chat/chat-view.ts carries NO range any more either: the last one — the `refresh` message,
+  // the payload every rebuild sends — went out WHOLE to panel-transcript.ts, whose own config
+  // mutates the file and pins it at 100%. Same shape as the view: no range, no anchor, a whole-file
+  // floor, and no line number for a `git mv` to slide off.)
   "src/chat/webview/find.ts": [
     "function blocks(): SearchBlock[] {",
     "const el = n.parentElement?.closest(SEARCH_BLOCK) ?? els.transcript;",
