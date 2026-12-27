@@ -3,12 +3,12 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  state,
-  makeStore,
-  type FakeView,
+  FakeView,
   buildHarness,
-  resolveWith,
+  makeStore,
   resetSharedState,
+  resolveWith,
+  state,
 } from "../../tests/helpers/chat-view-harness";
 import { estimateContextTokens } from "../core/sessions/compactor";
 import type { ChatMessage } from "../core/history/types";

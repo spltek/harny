@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { state, makeStore, buildHarness, resolveWith, resetSharedState } from "../../tests/helpers/chat-view-harness";
+import { buildHarness, makeStore, resetSharedState, resolveWith, state } from "../../tests/helpers/chat-view-harness";
 
 vi.mock("../logger", () => ({ infoLog: vi.fn(), debugLog: vi.fn() }));
 vi.mock("vscode", async () => (await import("../../tests/helpers/chat-view-mock-state")).vscodeModule());

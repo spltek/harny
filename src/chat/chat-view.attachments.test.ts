@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { buildHarness, resolveWith, resetSharedState } from "../../tests/helpers/chat-view-harness";
+import { buildHarness, resetSharedState, resolveWith } from "../../tests/helpers/chat-view-harness";
 import type { AttachmentService } from "./attachment-service";
 
 vi.mock("../logger", () => ({ infoLog: vi.fn(), debugLog: vi.fn() }));

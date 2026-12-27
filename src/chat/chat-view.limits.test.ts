@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { CONFIG, state, buildHarness, resolveWith, resetSharedState } from "../../tests/helpers/chat-view-harness";
+import { CONFIG, buildHarness, resetSharedState, resolveWith, state } from "../../tests/helpers/chat-view-harness";
 import { DEFAULT_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS, MIN_OUTPUT_TOKENS } from "../core/config/context-window";
 
 vi.mock("../logger", () => ({ infoLog: vi.fn(), debugLog: vi.fn() }));

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { state, buildHarness, resolveWith, resetSharedState } from "../../tests/helpers/chat-view-harness";
+import { buildHarness, resetSharedState, resolveWith, state } from "../../tests/helpers/chat-view-harness";
 import { SessionConflictError } from "../core/sessions/session-conflict";
 
 vi.mock("../logger", () => ({ infoLog: vi.fn(), debugLog: vi.fn() }));

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { CONFIG, state, buildHarness, resolveWith, resetSharedState } from "../../tests/helpers/chat-view-harness";
+import { CONFIG, buildHarness, resetSharedState, resolveWith, state } from "../../tests/helpers/chat-view-harness";
 import type { HarnyConfig } from "../core/config/types";
 import type { ChatMessage } from "../core/history/types";
 import { Compactor, DEFAULT_COMPACTION, estimateContextTokens, estimateWindowTokens } from "../core/sessions/compactor";
