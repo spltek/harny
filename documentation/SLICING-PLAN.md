@@ -234,7 +234,7 @@ undo is now gated on `msg.action === "send"`, and the redundant `turn.flush()`/`
       a "Pending attachments" block describing `attachments.ts` from three sections away) gone.
       No behaviour moved: 5059 tests, 235 files, green
 
-## Phase 5 — tranche C: `chat-view.ts` (3.429 → 1.773 lines)
+## Phase 5 — tranche C: `chat-view.ts` (3.429 → 1.754 lines)
 
 One commit per slice, module + tests + Stryker conf + `mutate:<name>` + baseline at 0; the pace is
 now BLOCKS (a whole 150-250 line block per commit, one Stryker run, the `chat-panel` anchor checked
@@ -347,8 +347,16 @@ with a `diff` against `git show HEAD:` and measured again only when the text cha
       already switched while it is up; a declined question posts nothing and leaves the mode
       button working. Six deps, all questions; the panel keeps `modeSwitchDeps()`. 44 mutants =
       100%, 1.804 → 1.773 lines
-- [ ] remaining blocks, by size: `constructor` + field wiring (~295), `enginePort` closure bag (~86),
-      `createNew` (~31), `usableBudgetFor` (~33), `closeTab` (~29), `openSessionId` (~34). The first
+- [x] asking the user something that needs an answer: `panel-alert` (declared FACADE). Two mouths
+      for one question — the panel's modal queue, and a NATIVE dialog when there is no panel yet
+      (a command fired before the view resolves still has to be answered by someone). Consent is
+      narrow on purpose: the panel must answer literally `true`, the dialog must answer with the
+      label it was offered, and a dismiss is a no; the plain (non-`confirm`) dialog is told apart
+      by its ARGUMENTS, since the answer shape alone cannot say which question was asked. Two deps.
+      24 mutants = 100%, 1.773 → 1.754 lines
+- [ ] remaining blocks, by size: `constructor` + field wiring (~275), `enginePort` closure bag (~60),
+      `createNew` (~28), `closeTab` (~29), `openSessionId` (~34), `reportWriteConflict` +
+      `reportRecovery` (~45), `chooseFolder` (~19), `onCompactionEvent` (~28). The first
       two are provider-bound: the constructor is a
       WIRING BAG (every collaborator of the panel, passed in one object) and `enginePort` is the
       panel's closures over `rt` — extracting either would be the 30-field `Deps` the contract calls

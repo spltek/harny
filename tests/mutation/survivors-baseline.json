@@ -1506,6 +1506,11 @@
       "measured": "2026-12-27",
       "mutants": 44,
       "survivors": []
+    },
+    "panel-alert": {
+      "measured": "2026-12-27",
+      "mutants": 24,
+      "survivors": []
     }
   }
 }

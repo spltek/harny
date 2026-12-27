@@ -20,6 +20,7 @@ import { ModalStallGuard } from "./modal-stall-guard";
 import { workspaceGoneRunNote } from "./workspace-gone-notes";
 import type { ContextOverFacts } from "./context-over-notes";
 import { untrustedBuildNote } from "./workspace-trust";
+import { inPanelAlert, type AlertRequest } from "./panel-alert";
 import { promptSwitchToBuild, type ModeSwitchDeps } from "./mode-switch";
 import type { PendingOpenAction, PendingOpens } from "./pending-open";
 import { debugLog, infoLog } from "../logger";
@@ -872,31 +873,11 @@ export class ChatViewProvider implements WebviewViewProvider {
    * native message only when the webview is not resolved yet (e.g. command
    * fired before the panel).
    */
-  private async inPanelAlert(opts: {
-    kind: "info" | "error" | "confirm";
-    title: string;
-    message: string;
-    confirmText?: string;
-    danger?: boolean;
-  }): Promise<boolean> {
-    if (!this.view) {
-      const { window } = await import("vscode");
-      const okText = opts.confirmText ?? "OK";
-      const r =
-        opts.kind === "confirm"
-          ? await window.showWarningMessage(opts.message, { modal: true }, okText)
-          : await window.showWarningMessage(opts.message);
-      return r === okText;
-    }
-    const v = await this.requestPanelModal({
-      kind: "alert",
-      alertKind: opts.kind,
-      title: opts.title,
-      message: opts.message,
-      confirmText: opts.confirmText,
-      danger: opts.danger ?? false,
-    });
-    return v === true;
+  private async inPanelAlert(opts: AlertRequest): Promise<boolean> {
+    return inPanelAlert(
+      { hasPanel: () => this.view !== undefined, panelModal: (req) => this.requestPanelModal(req) },
+      opts,
+    );
   }
 
   /**
