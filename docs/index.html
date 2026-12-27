@@ -42,10 +42,14 @@
     <link rel="preload" href="assets/fonts/chakra-petch-700.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="assets/fonts/inter-var.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="assets/fonts/fonts.css" />
-    <link
-      rel="icon"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 17.6'%3E%3Crect width='24' height='17.6' fill='%2300050a'/%3E%3Cpath fill='%23d08856' d='M 1.91 0 H 16.09 Q 18 0 18 1.91 V 12.11 Q 18 14.02 16.09 14.02 H 8.78 L 4.15 17.45 Q 3.44 17.89 3.41 17.02 V 14.02 H 1.91 Q 0 14.02 0 12.11 V 1.91 Q 0 0 1.91 0 Z'/%3E%3Cpath d='M 20.07 3.49 L 23.29 6.87 L 20.07 10.25' fill='none' stroke='%23d08856' stroke-width='1.42' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"
-    />
+    <!-- The favicon is a real FILE, not a data: URI. Google fetches the icon with its crawler:
+         a data URI has no address to fetch, so the search result fell back to the generic globe.
+         The .ico answers the /favicon.ico every browser probes on its own; the 96px square PNG
+         is the size Google recommends (bigger than 48x48, and SVG is not a format it supports);
+         the 192px one is the home-screen icon iOS asks for. -->
+    <link rel="icon" href="favicon.ico" sizes="any" />
+    <link rel="icon" type="image/png" sizes="96x96" href="assets/img/favicon-96.png" />
+    <link rel="apple-touch-icon" href="assets/img/favicon-192.png" />
     <link rel="stylesheet" href="assets/css/main.css" />
     <noscript>
       <style>
