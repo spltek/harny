@@ -450,19 +450,22 @@ with a `diff` against `git show HEAD:` and measured again only when the text cha
       repaint is that ONE row with the store's fresh dates — never a rebuild, which would throw away
       the streaming UI to change a label. 9 mutants = 100%, 1.619 → 1.621 lines (the deps factory
       costs two more than the block)
-- [ ] remaining blocks, by size: `constructor` + field wiring (~260), `enginePort` closure bag (~60),
-      `dispose` (~26 — a sequence of calls, no decision: Stryker would have nothing to mutate and the
-      contract calls that a wiring bag), `renameSession` (~23), `resolveWebviewView` (~22),
-      `chooseFolder` (~19). `setActive`, `finishRemoval` and `closeTab` are gone: they were blocked
-      by `activeId` — once that became `ActiveSession` with a `drop` that chooses the next tab, all
-      three became ordinary flows, which is the lesson: an invariant kept as a bare field is what
-      makes a block "unsliceable", not its size.
-      The first
-      two are provider-bound: the constructor is a
-      WIRING BAG (every collaborator of the panel, passed in one object) and `enginePort` is the
-      panel's closures over `rt` — extracting either would be the 30-field `Deps` the contract calls
-      "not a slice", so they stay with a documented derogation (see the target note at the top).
-      The others are behaviour and get sliced one state owner at a time.
+- [x] remaining blocks, by size: `constructor` + field wiring (~260), `enginePort` closure bag (~60),
+      `dispose` (~17), `resolveWebviewView` (~15). `setActive`, `finishRemoval` and `closeTab` are gone:
+      they were blocked by `activeId` — once that became `ActiveSession` with a `drop` that chooses the
+      next tab, all three became ordinary flows, which is the lesson: an invariant kept as a bare
+      field is what makes a block "unsliceable", not its size. `renameSession`, `chooseFolder` and
+      `stopAllForLostRoot` went the same way (slices 48-50).
+      What is left is NOT behaviour:
+      · `constructor` is a WIRING BAG (every collaborator of the panel, passed in one object) and
+        `enginePort` is the panel's closures over `rt` — extracting either means the 30-field `Deps`
+        the contract calls "not a slice";
+      · `dispose` is a call SEQUENCE with no decision (Stryker would have nothing to mutate);
+      · `resolveWebviewView` is the provider's own hook: its six steps are pass-throughs to `this`
+        (`() => this.x()`), which is the accessor bag "never again" forbids.
+      MEASURED FLOOR (after 50 slices): `chat-view.ts` = 1.621 lines, 1.026 code, 486 comment,
+      110 blank. Every decision in the file is in a module with its own mutants; the file is a
+      composition root plus comments.
       MEASURED FLOOR (after 40 slices): the remaining blocks are 10-17 code lines each and their
       deps object costs 8-10 lines, so a slice now nets −5 to −12 lines, not −30. The file is at
       1.681; the arithmetic floor with one deps object per module is ~1.450. Blocks whose dense
@@ -557,7 +560,8 @@ npx vitest run --config tests/vitest.config.mts tests/guards/ratchet-anchors.tes
   a report from a different config — run one config at a time.
 - flaky under load: `mcp-client.test.ts`, `tests/guards/mutation-gate.test.ts` — re-run before calling
   a failure.
-- keep `archive/slicing-46` for targeted cherry-picks, delete it at the end of Phase 5.
+- `archive/slicing-46` was kept for targeted cherry-picks and DELETED at the end of Phase 5 (after
+  slice 50); it held no commit that is not superseded by the live implementation.
 
 ## Acceptance
 
