@@ -54,7 +54,8 @@ import { routeViewMessage } from "./message-router";
 import { PanelRefresh } from "./panel-refresh";
 import { SwitchView, type SwitchViewDeps } from "./switch-view";
 import { viewHtml, type ViewPageDeps, type ViewPageMeta } from "./view-page";
-import { askUniqueName, renameMessage, type NamingDeps } from "./session-naming";
+import { askUniqueName, type NamingDeps } from "./session-naming";
+import { renameSessionFlow, type SessionRenameDeps } from "./session-rename";
 import { folderSessions, managerPayload, sessionRows, type SessionRow } from "./session-list";
 import { changeSessionFolderFlow, openSessionFolderFlow, type SessionOpenDeps } from "./session-open";
 import { deleteSessionFlow, type RemovalOutcome, type SessionRemovalDeps } from "./session-removal";
@@ -1359,18 +1360,19 @@ export class ChatViewProvider implements WebviewViewProvider {
     this.view?.webview.postMessage({ type: "pending", items });
   }
 
-  /**
-   * Rename a session in place: the store takes the new name, the panel repaints that ONE row with
-   * {@link renameMessage} (no full HTML rebuild, so the streaming UI survives).
-   */
+  /** Rename a session in place, repainting only that row (see `session-rename`). */
   private async renameSession(id: string): Promise<void> {
-    // The ✎ buttons are DISABLED while the session works (silent guard).
-    if (this.isWorking(id)) return;
-    // Same-name renames are allowed (the session excludes ITSELF); any OTHER collision is not.
-    const outcome = await askUniqueName(this.namingDeps(), "rename", id, id);
-    if (outcome.kind !== "accepted") return;
-    const summary = this.sessions.rename(id, outcome.name);
-    this.view?.webview.postMessage(renameMessage(id, outcome.name, summary));
+    await renameSessionFlow(this.renameSessionDeps(), id);
+  }
+
+  /** What renaming a session needs from the panel (see `session-rename`). */
+  private renameSessionDeps(): SessionRenameDeps {
+    return {
+      isWorking: (id) => this.isWorking(id),
+      naming: this.namingDeps(),
+      rename: (id, name) => this.sessions.rename(id, name),
+      post: (msg) => this.view?.webview.postMessage(msg),
+    };
   }
 
   /**

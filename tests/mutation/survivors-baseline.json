@@ -1571,6 +1571,11 @@
       "measured": "2026-12-27",
       "mutants": 9,
       "survivors": []
+    },
+    "session-rename": {
+      "measured": "2026-12-27",
+      "mutants": 9,
+      "survivors": []
     }
   }
 }

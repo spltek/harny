@@ -443,6 +443,13 @@ with a `diff` against `git show HEAD:` and measured again only when the text cha
       the folder is FOR, a dismissed dialog opens and remembers NOTHING, and the `next` action is
       written BEFORE the folder opens (the open takes the process away, so anything written after it
       would be written by nobody). 9 mutants = 100%, 1.621 → 1.619 lines
+- [x] renaming a session in place: `session-rename`. A working session is refused SILENTLY (the button
+      is already disabled; the guard is for the caller that is not the webview), the question goes
+      through the ONE naming flow with the session excluded from the collision check (keeping your own
+      name is not a collision with yourself), a dismissal or a taken name changes nothing, and the
+      repaint is that ONE row with the store's fresh dates — never a rebuild, which would throw away
+      the streaming UI to change a label. 9 mutants = 100%, 1.619 → 1.621 lines (the deps factory
+      costs two more than the block)
 - [ ] remaining blocks, by size: `constructor` + field wiring (~260), `enginePort` closure bag (~60),
       `dispose` (~26 — a sequence of calls, no decision: Stryker would have nothing to mutate and the
       contract calls that a wiring bag), `renameSession` (~23), `resolveWebviewView` (~22),
