@@ -54,8 +54,11 @@ const FIXTURE = {
 const STRYKER_STUB = `
 import { appendFileSync } from "node:fs";
 const args = process.argv.slice(2);
-appendFileSync(process.env.MUTATE_TEST_LOG, \`stryker \${args.join(" ")}\\n\`);
-process.exit(process.env.MUTATE_TEST_STRYKER_FAIL === args[1] ? 3 : 0);
+// Windows hands the config over with backslashes (path.join): record — and match the env — the way
+// the assertions read it, so the dispatch contract is one contract on all three OSes.
+const shown = args.map((arg) => arg.replaceAll("\\\\", "/"));
+appendFileSync(process.env.MUTATE_TEST_LOG, \`stryker \${shown.join(" ")}\\n\`);
+process.exit(process.env.MUTATE_TEST_STRYKER_FAIL === shown[1] ? 3 : 0);
 `;
 
 /** Gate stub: record the call (name, optional `--update`) and fail for the config named in env. */
