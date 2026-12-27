@@ -44,7 +44,8 @@ import {
 import { CompactionRuns } from "./compaction-run";
 import { compactAfterRun, compactBeforeRun, type AutoCompactDeps } from "./auto-compact";
 import { postTranscriptRefresh, type PanelTranscriptDeps } from "./panel-transcript";
-import { ActiveSession } from "./active-session";
+import { ActiveSession, isShowing } from "./active-session";
+import { setActiveFlow, type SetActiveDeps } from "./set-active";
 import { closeTabFlow, type TabCloseDeps } from "./tab-close";
 import { paintRemoval, type RemovalPaintDeps } from "./removal-paint";
 import { routeViewMessage } from "./message-router";
@@ -895,46 +896,31 @@ export class ChatViewProvider implements WebviewViewProvider {
 
   /**
    * Is this session already open AND the one on screen? Then a gesture that asks to open or switch
-   * to it has nothing left to do: `openSession` would re-read the messages, rebuild the transcript
-   * and re-post the list, and `setActive` posts `switching` — which raises the veil over the very
-   * log the user is reading — followed by a full `switchView`. The click is not a request to
-   * reload anything. A session whose runtime is gone (closed, deleted) is NOT showing, whatever
-   * `activeId` still says.
+   * to it has nothing left to do (the rule lives in `isShowing`, see `active-session`).
    */
   private isShowing(id: string): boolean {
-    return this.active.is(id) && this.registry.get(id) !== undefined;
+    return isShowing(this.active, this.registry, id);
   }
 
   /**
-   * Switch the ACTIVE tab. This is an INCREMENTAL update (switchView message),
-   * NOT a full HTML reload: the webview keeps its streaming state, so a
-   * session that is still working relocks and keeps streaming when you return
-   * to it.
+   * Switch the ACTIVE tab: an INCREMENTAL update (switchView message), NOT a full HTML reload —
+   * the webview keeps its streaming state (see `set-active`).
    */
   async setActive(id: string, sessionsChanged = false): Promise<void> {
-    // Already the active tab: there is nothing to switch TO (see `isShowing`). Everything below
-    // is news for the view — `switching` (the veil), the re-subscription, a rebuilt config — and
-    // none of it is news the second time.
-    if (this.isShowing(id)) return;
-    // Tell the view AT ONCE that a switch is in flight. The state itself cannot
-    // follow before `buildConfig` answers (and a host busy with a running turn can
-    // take a while), and until it does the OLD transcript sits there looking final —
-    // the click reads as lost, which is how a user ends up clicking three more
-    // times. The NAME is resolved by the view from the list it already has, so this
-    // costs no extra query on the click path.
-    this.view?.webview.postMessage({ type: "switching", id });
-    this.active.show(id);
-    const active = this.activeRuntime();
-    if (active) this.ensureToolScope(active);
-    this.resubscribe();
-    // A session may predate the model-limits feature: adopt the model's
-    // DETECTED context/output when it has no explicit override yet (silent —
-    // no alert on open).
-    const rt = this.registry.get(id);
-    if (rt?.model && (rt.contextWindow === undefined || rt.outputTokens === undefined)) {
-      void this.modelLimits.ensure(rt, rt.model, rt.modelProvider, false);
-    }
-    await this.switchView.post(sessionsChanged);
+    await setActiveFlow(this.setActiveDeps(), id, sessionsChanged);
+  }
+
+  /** What switching a tab needs from the panel (see `set-active`). */
+  private setActiveDeps(): SetActiveDeps {
+    return {
+      active: this.active,
+      registry: this.registry,
+      switching: (id) => this.view?.webview.postMessage({ type: "switching", id }),
+      modelLimits: this.modelLimits,
+      ensureToolScope: (rt) => this.ensureToolScope(rt),
+      resubscribe: () => this.resubscribe(),
+      rebuildTabs: (sessionsChanged) => this.switchView.post(sessionsChanged),
+    };
   }
 
   async closeTab(id: string): Promise<void> {

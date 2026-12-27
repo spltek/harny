@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { ActiveSession } from "./active-session";
+import { ActiveSession, isShowing } from "./active-session";
 
 /** A panel with `id` on screen. */
 function showing(id: string): ActiveSession {
@@ -66,5 +66,25 @@ describe("ActiveSession", () => {
     active.drop("b", ["c"]);
 
     expect(active.id).toBe("a");
+  });
+});
+
+describe("isShowing", () => {
+  const registryWith = (...ids: string[]) => ({ get: (id: string) => (ids.includes(id) ? {} : undefined) });
+
+  it("is true only for the session on screen whose runtime is still alive", () => {
+    expect(isShowing(showing("a"), registryWith("a", "b"), "a")).toBe(true);
+  });
+
+  it("is false for a session that is open but not on screen", () => {
+    expect(isShowing(showing("a"), registryWith("a", "b"), "b")).toBe(false);
+  });
+
+  it("is false for the session on screen when its runtime is gone (closed, deleted)", () => {
+    expect(isShowing(showing("a"), registryWith("b"), "a")).toBe(false);
+  });
+
+  it("is false when nothing is on screen, even for a session that is open", () => {
+    expect(isShowing(new ActiveSession(), registryWith("a"), "a")).toBe(false);
   });
 });

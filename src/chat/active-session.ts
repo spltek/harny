@@ -45,3 +45,15 @@ export class ActiveSession {
     this.current = stillOpen.at(-1);
   }
 }
+
+/**
+ * Is this session already open AND the one on screen? Then a gesture that asks to open or switch to
+ * it has nothing left to do: `openSession` would re-read the messages, rebuild the transcript and
+ * re-post the list, and `setActiveFlow` posts `switching` — which raises the veil over the very log
+ * the user is reading — followed by a full `switchView`. The click is not a request to reload
+ * anything. A session whose runtime is gone (closed, deleted) is NOT showing, whatever `is` still
+ * says about the tab.
+ */
+export function isShowing(active: ActiveSession, registry: { get(id: string): unknown }, id: string): boolean {
+  return active.is(id) && registry.get(id) !== undefined;
+}

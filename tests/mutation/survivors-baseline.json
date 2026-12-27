@@ -1539,7 +1539,7 @@
     },
     "active-session": {
       "measured": "2026-12-27",
-      "mutants": 15,
+      "mutants": 21,
       "survivors": []
     },
     "removal-paint": {
@@ -1550,6 +1550,11 @@
     "tab-close": {
       "measured": "2026-12-27",
       "mutants": 9,
+      "survivors": []
+    },
+    "set-active": {
+      "measured": "2026-12-27",
+      "mutants": 21,
       "survivors": []
     }
   }
