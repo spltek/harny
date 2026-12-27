@@ -1179,12 +1179,6 @@ export class ChatViewProvider implements WebviewViewProvider {
     return rt ? this.sessionConfig(rt) : this.config.get();
   }
 
-  /**
-   * Shared compaction run — the SAME routine the manual Compact button has
-   * always executed (bubble in chat, full UI block while the summary runs,
-   * note at the end). Auto-compaction just triggers it. UI messages reach
-   * only the ACTIVE tab; a background session's compaction stays silent.
-   */
   /** Compact and repaint (see `CompactionRuns.run`: the run, its Stop button and its repaint). */
   private async compactNow(rt: SessionRuntime, signal?: AbortSignal): Promise<void> {
     await this.compactionRuns.run(rt, signal);
@@ -1275,11 +1269,6 @@ export class ChatViewProvider implements WebviewViewProvider {
     }
   }
 
-  /**
-   * Entry point for a user message. While the session is working the message is
-   * routed to the pending list (queue) or injected as a soft steer instead of
-   * being dropped; otherwise it runs a full send and then drains the queue.
-   */
   /**
    * The port a session's run talks to: services and view posts, nothing else.
    * Built per call over `rt` — a handful of closures — and kept HERE (not inside
