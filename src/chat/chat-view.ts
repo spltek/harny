@@ -45,6 +45,7 @@ import { CompactionRuns } from "./compaction-run";
 import { compactAfterRun, compactBeforeRun, type AutoCompactDeps } from "./auto-compact";
 import { postTranscriptRefresh, type PanelTranscriptDeps } from "./panel-transcript";
 import { ActiveSession, isShowing } from "./active-session";
+import { ReadyActions } from "./ready-actions";
 import { setActiveFlow, type SetActiveDeps } from "./set-active";
 import { closeTabFlow, type TabCloseDeps } from "./tab-close";
 import { paintRemoval, type RemovalPaintDeps } from "./removal-paint";
@@ -182,8 +183,8 @@ export class ChatViewProvider implements WebviewViewProvider {
    * stuck dialog leaves the panel frozen until the window is reloaded.
    */
   private readonly modalGuard: ModalStallGuard;
-  /** Actions waiting for the page to exist (see `runWhenReady`). */
-  private readonly readyActions: (() => void)[] = [];
+  /** Actions waiting for the page to exist (see `runWhenReady` and `ready-actions`). */
+  private readonly readyActions = new ReadyActions();
 
   /** Is THIS session compacting? The flag lives on the ENGINE (`engine.compacting`):
    * per session, so one session's summary cannot swallow another's. */
@@ -418,7 +419,7 @@ export class ChatViewProvider implements WebviewViewProvider {
         const view = this.view;
         if (view) view.webview.html = html;
       },
-      drained: () => this.drainReadyActions(),
+      drained: () => this.readyActions.drain(),
       log: (message, error) => debugLog(message, error),
     });
     this.switchView = new SwitchView(this.switchDeps());
@@ -1076,21 +1077,7 @@ export class ChatViewProvider implements WebviewViewProvider {
       action();
       return;
     }
-    this.readyActions.push(action);
-  }
-
-  /** Drain what was waiting for the page (called once the HTML is really there). */
-  private drainReadyActions(): void {
-    if (this.readyActions.length === 0) return;
-    const actions = this.readyActions.splice(0, this.readyActions.length);
-    for (const action of actions) {
-      try {
-        action();
-      } catch (e) {
-        // A deferred gesture must never take the panel down with it.
-        debugLog("deferred panel action failed", e);
-      }
-    }
+    this.readyActions.add(action);
   }
 
   /**

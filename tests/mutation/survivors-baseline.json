@@ -1556,6 +1556,11 @@
       "measured": "2026-12-27",
       "mutants": 21,
       "survivors": []
+    },
+    "ready-actions": {
+      "measured": "2026-12-27",
+      "mutants": 9,
+      "survivors": []
     }
   }
 }

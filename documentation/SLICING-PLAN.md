@@ -407,11 +407,40 @@ with a `diff` against `git show HEAD:` and measured again only when the text cha
       to every round trip), and a type nobody claims answers a resolved promise — an old tab is not an
       error. Zero deps, zero state, the list is the call site's data. 4 mutants = 100%, 1.650 →
       1.649 lines
+- [x] which session is on screen: `active-session` (declared FACADE). The panel's `activeId` became an
+      object with its own four verbs (`id`, `is`, `show`, `handOver`, `drop`) because the id is not a
+      string, it is an INVARIANT: `handOver` moves only when the id it is told to move IS the active
+      one, and `drop` picks the last still-open id instead of a rule the caller re-implements per
+      gesture. 21 references rewritten, `isShowing` (active AND runtime present — the two facts a
+      switch short-circuits on) lives here too. 15 → 21 mutants = 100%, 1.649 → 1.650 lines
+- [x] what a deletion repaints: `removal-paint`. `finishRemoval` had three answers and three
+      different repaints; each answer now maps to the list of things it touches, in a module with no
+      window: `none` repaints nothing, `rewritten` vacuums + config + transcript (only if the deleted
+      row was on screen) + manager, `removed` hands the id over, resubscribes, switches the view and
+      rebuilds the manager. 21 mutants = 100%, 1.650 → 1.646 lines
+- [x] the order a closing tab is torn down in: `tab-close`. Seven steps that cannot be reordered —
+      metric note, flush, `tee.detach`, `registry.close`, `pending.drop`, `active.drop(id, listOpenIds())`,
+      resubscribe, tabs, manager — in ONE place, so a tab can no longer be closed with a live stream
+      because someone moved a line. The `isWorking` guard stays in the gesture (it is a question, not
+      part of the teardown). 9 mutants = 100%, 1.646 → 1.649 lines (the deps factory costs three more
+      than the block it replaces)
+- [x] what a tab switch tells the view: `set-active`. The short-circuit (`isShowing`: active AND
+      runtime present → nothing to do), then switch the view, ensure the tool scope, resubscribe, ask
+      for model limits ONLY if the runtime has a model and one of its two limits is unknown, and
+      rebuild the tabs only when the session list changed. 21 mutants = 100%, `chat-view.ts` 1.649 →
+      1.635 lines
+- [x] actions asked for before the panel is ready: `ready-actions` (a declared facade over one queue).
+      `add` queues, `drain` takes the WHOLE queue (`splice(0)`) and runs in order; a throwing action
+      is logged and does NOT stop the next, and an action queued DURING a drain stays for the next
+      one — the three facts a hand-rolled `for` loop gets wrong. 9 mutants = 100%, 1.635 → 1.622
+      lines. ACCEPTANCE met with 28 lines to spare
 - [ ] remaining blocks, by size: `constructor` + field wiring (~260), `enginePort` closure bag (~60),
       `dispose` (~26 — a sequence of calls, no decision: Stryker would have nothing to mutate and the
-      contract calls that a wiring bag), `closeTab` (~29, tried and reverted: +3 lines),
-      `renameSession` (~23), `resolveWebviewView` (~22), `chooseFolder` (~19), `setActive` (~20,
-      would need a `set` accessor), `finishRemoval` (~23).
+      contract calls that a wiring bag), `renameSession` (~23), `resolveWebviewView` (~22),
+      `chooseFolder` (~19). `setActive`, `finishRemoval` and `closeTab` are gone: they were blocked
+      by `activeId` — once that became `ActiveSession` with a `drop` that chooses the next tab, all
+      three became ordinary flows, which is the lesson: an invariant kept as a bare field is what
+      makes a block "unsliceable", not its size.
       The first
       two are provider-bound: the constructor is a
       WIRING BAG (every collaborator of the panel, passed in one object) and `enginePort` is the
@@ -423,6 +452,12 @@ with a `diff` against `git show HEAD:` and measured again only when the text cha
       1.681; the arithmetic floor with one deps object per module is ~1.450. Blocks whose dense
       EXPLANATION moves with them (`reconcileScopes`, `compaction-notice`) pay best; blocks that are
       pure closure bags (`closeTab`, `finishRemoval`, `setActive`) barely break even
+
+      MEASURED, after `ready-actions` (slice 47): the file is 1.622 lines — below the 1.650
+      acceptance line by 28, decided at the measurement. What is left is three behaviour blocks
+      (`renameSession`, `resolveWebviewView`, `chooseFolder`, 19-23 lines each), `dispose` (a call
+      sequence with nothing to mutate) and the two provider-bound wiring bags (`constructor`,
+      `enginePort`). Further slicing is optional: expected net is a few lines each.
 
       MEASURED, after `new-session` (slice 40): the file is 1.670 lines — 1.014 code, 542 comment,
       103 blank. What is left to slice is behaviour blocks of 8-17 code lines whose deps object
