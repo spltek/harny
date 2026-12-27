@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-27
+
+### Changed
+
+- **The 107 Stryker matrices are declared once and RENDERED, not hand-written 107 times.** `tests/mutation/configs.json` holds the ten fields every matrix shares, and per config only its `mutate` list and its thresholds; `build/scripts/mutation-configs.mjs` renders the 107 `*.conf.json` beside it, and `--check` exits 1 naming every file on disk that is not what the manifest renders — a guard test runs it, and so does every run before spending a minute: a matrix whose range moved measures whatever is there now and reports a number about code it never read. One door replaces 105 `mutate:<name>` scripts and the two chains that named them: `npm run mutate -- <name>` (measure, then the no-new-survivor gate), `npm run mutate:all`, `npm run mutate -- <name> --update`, `npm run mutate -- --list`, and `--shard=i/n` for one night's slice of the batch.
+- **Two drifts the old lists had already taken, and one that was a lie.** `set-active.conf.json` was in no script and in no chain, so nothing ever measured it: it is now part of `mutate:all` — 106 batchable of 107, with `default` the only standalone config and the manifest saying why (it is the umbrella over the five agent-loop modules). And `mutate:baseline` never ran Stryker at all: it re-gated the one stale `.cache/mutation/mutation.json` 77 times, which the new gate — it refuses a report belonging to another config — would have failed on at the first name. It is now the batch with today's holes accepted, and if it ever breaks again it fails loudly on the first config instead.
+
+### Added
+
+- **`tests/guards/mutation-manifest.test.ts`, nine invariants over the manifest:** the disk equals what the manifest renders, `--check` cannot go vacuous, `mutate` points at files and line ranges that exist, every config is batchable or standalone-with-a-reason, `break ≤ low ≤ high` and above zero, every config has a survivors baseline, no `mutate:<name>` script can be reborn in `package.json`, and no module under `src/` is unmeasured unless it is on the debt list.
+- **The unmeasured surface is a written-down debt that can only shrink.** 154 of the 283 non-test modules under `src/` are measured by no matrix; `tests/mutation/unmutated.json` names them and the guard pins the list by equality, so a module that appears with no matrix and no line fails, and so does a listed module that got a matrix (its line has to go). Silence was the old behaviour: a new module simply stopped being covered and nothing in the tree could say so.
+- **`tests/guards/mutate-cli.test.ts`** drives `build/scripts/mutate.mjs` as a process in a temporary tree — the two real scripts copied there, a `mutation-gate.mjs` stub and a `@stryker-mutator/core` stub under that root's `node_modules` — so the whole dispatch contract is pinned in a second instead of four minutes per config: which configs a batch names and in what order, that `standalone` sits out, that `--shard=i/n` partitions the batch exactly once, that `--update` reaches the gate and only the gate, that a failure STOPS the batch and names the config that stopped it, and that a stale config is refused before anything is measured.
+- **A nightly run, `.github/workflows/mutation.yml`.** Stryker cannot be part of `npm run check` (minutes per matrix, hours for the batch), but a ratchet enforced only by the habit of running it by hand is not enforced: the workflow measures one seventh of the matrices each night (`--shard=i/7`, the weekday picking `i`, every config landing in exactly one shard), or one named config when dispatched by hand.
+- **`documentation/README.md` is now the index of that folder**, and `tests/guards/documentation-index.test.ts` keeps it exact in both directions: a file with no row fails the suite, and so does a row whose file is gone.
+
+### Removed
+
+- **`documentation/SLICING-PLAN.md`** — 574 lines of a plan whose Phase 0 was still unticked months after the code had moved past it, and whose instructions (`git reset --hard 22cb87d`) would have destroyed work if anyone had followed them. No file in the repo referenced it.
+
 ## [2.3.4] - 2026-12-21
 
 ### Added
@@ -2260,7 +2279,8 @@ Completions protocol.
 - **Diagnostics**: per-turn lines in _Output > Harny_, an optional request log
   (`HARNY_DEBUG=1`), per-turn metrics badges and real context accounting.
 
-[Unreleased]: https://github.com/spltek/harny/compare/v2.3.4...HEAD
+[Unreleased]: https://github.com/spltek/harny/compare/v2.4.0...HEAD
+[2.4.0]: https://github.com/spltek/harny/compare/v2.3.4...v2.4.0
 [2.3.4]: https://github.com/spltek/harny/compare/v2.3.3...v2.3.4
 [2.3.3]: https://github.com/spltek/harny/compare/v2.3.2...v2.3.3
 [2.3.2]: https://github.com/spltek/harny/compare/v2.3.1...v2.3.2
