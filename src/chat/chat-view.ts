@@ -45,6 +45,7 @@ import { CompactionRuns } from "./compaction-run";
 import { compactAfterRun, compactBeforeRun, type AutoCompactDeps } from "./auto-compact";
 import { postTranscriptRefresh, type PanelTranscriptDeps } from "./panel-transcript";
 import { ActiveSession } from "./active-session";
+import { closeTabFlow, type TabCloseDeps } from "./tab-close";
 import { paintRemoval, type RemovalPaintDeps } from "./removal-paint";
 import { routeViewMessage } from "./message-router";
 import { PanelRefresh } from "./panel-refresh";
@@ -942,19 +943,21 @@ export class ChatViewProvider implements WebviewViewProvider {
     // covers the start-of-run race, when the webview's workingIds is still
     // stale. Closing VS Code still kills everything, of course.
     if (this.isWorking(id)) return;
-    // The tab is going away and its metric is not on disk yet: write it while the
-    // runtime still exists (the flush reads `rt.contextTokens`).
-    this.tokenMetric.note(id);
-    this.tokenMetric.flush();
-    this.streamTee.detach(id);
-    this.registry.close(id);
-    this.pendingQueue.drop(id);
-    // The tab falls to the newest still open, or to nothing (a background tab moves nothing).
-    this.active.drop(id, this.registry.listOpenIds());
-    this.resubscribe();
-    await this.switchView.post();
-    // A closed tab re-enables the row's Open in the manage form (if open).
-    this.pushSessionsManager();
+    await closeTabFlow(this.tabCloseDeps(), id);
+  }
+
+  /** What closing a tab needs from the panel (see `tab-close`). */
+  private tabCloseDeps(): TabCloseDeps {
+    return {
+      active: this.active,
+      registry: this.registry,
+      metric: this.tokenMetric,
+      tee: this.streamTee,
+      pending: this.pendingQueue,
+      resubscribe: () => this.resubscribe(),
+      rebuildTabs: () => this.switchView.post(),
+      pushManager: () => this.pushSessionsManager(),
+    };
   }
 
   /** Session ids that are BUSY (streaming, or preparing a send, or draining the
