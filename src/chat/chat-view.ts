@@ -1,6 +1,6 @@
 import type { ExtensionContext, WebviewView, WebviewViewProvider, WebviewViewResolveContext } from "vscode";
 import { type ToolScope } from "../core/tools/tool-scope";
-import { mcpView, seededScope, staleScopes, type McpView } from "./mcp-scope";
+import { mcpView, reconcileScopes, seededScope, type McpView } from "./mcp-scope";
 import { Uri, workspace } from "vscode";
 import * as fs from "fs";
 import type { ConfigProvider, HarnyConfig, ProviderCatalog } from "../core/config/types";
@@ -1138,27 +1138,9 @@ export class ChatViewProvider implements WebviewViewProvider {
     void this.configPush.now();
   }
 
-  /**
-   * Drop the MCP servers that are gone from every session's scope.
-   *
-   * The READ path already filters them (see the host's toolScopeFor), so behaviour is correct
-   * without this; what this adds is not leaving a decision about a deleted server in the row for
-   * ever. No write when nothing changes: a config edit would otherwise rewrite every session.
-   *
-   * A BUILT-IN tool this build no longer ships is the one case that stays in the row: the read path
-   * filters `off` against the live registry (`toolScopeFor`), so nothing behaves differently — and
-   * sweeping it here would mean handing this layer the registry, which it deliberately does not have
-   * (it knows the config, not the tools). A dead name in one JSON column is cheaper than that
-   * dependency.
-   */
+  /** Drop the MCP servers that are gone from every session's scope (see `mcp-scope`). */
   reconcileToolScopes(): number {
-    const stale = staleScopes(this.sessions.list(), Object.keys(this.mcpServers()));
-    for (const { id, toolScope } of stale) {
-      this.sessions.saveSettings(id, { toolScope });
-      const rt = this.registry.get(id);
-      if (rt) rt.toolScope = toolScope; // an OPEN session must not keep the stale value in memory
-    }
-    return stale.length;
+    return reconcileScopes({ sessions: this.sessions, registry: this.registry }, Object.keys(this.mcpServers()));
   }
 
   private onMessage(msg: any): Promise<void> {

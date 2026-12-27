@@ -8,6 +8,8 @@ import {
 import type { McpServerStatus } from "../core/mcp/types";
 import type { McpServerConfig } from "../core/config/types";
 import type { SessionSummary } from "../core/sessions/types";
+import type { SessionManager } from "../core/sessions/session-manager";
+import type { SessionRegistry } from "./session-registry";
 
 /** The configured MCP servers, keyed by name: the shape every reader below starts from. */
 export type McpServers = Record<string, McpServerConfig>;
@@ -105,4 +107,39 @@ function scopedTool(
     ...(declared ? { analyzeFlag: true } : {}),
     ...(declared || tool.readOnly ? { readOnly: true } : {}),
   };
+}
+
+/** The two stores a scope sweep writes to. */
+export interface ScopeWriters {
+  sessions: Pick<SessionManager, "list" | "saveSettings">;
+  registry: Pick<SessionRegistry, "get">;
+}
+
+/**
+ * Drop the MCP servers that are gone from every session's stored scope, and answer how many rows
+ * changed.
+ *
+ * Run whenever the config FILE changes (see `refreshConfig`): a server may have been removed, or
+ * added, and the sessions that named it must stop carrying a decision about something that no
+ * longer exists. The READ path already filters them (the host's `toolScopeFor`), so behaviour is
+ * correct without this sweep; what it adds is not leaving a decision about a deleted server in the
+ * row for ever. No write when nothing changes — a config edit would otherwise rewrite every session.
+ *
+ * An OPEN session is also corrected in memory: its runtime carries its own copy of the scope, and
+ * a stale one there would outlive the file it came from. (The stored row is still the truth on the
+ * next open.)
+ *
+ * A BUILT-IN tool this build no longer ships is the one case that stays in the row: the read path
+ * filters `off` against the live registry, so nothing behaves differently — and sweeping it here
+ * would mean handing this layer the registry, which it deliberately does not have (it knows the
+ * config, not the tools). A dead name in one JSON column is cheaper than that dependency.
+ */
+export function reconcileScopes(writers: ScopeWriters, servers: string[]): number {
+  const stale = staleScopes(writers.sessions.list(), servers);
+  for (const { id, toolScope } of stale) {
+    writers.sessions.saveSettings(id, { toolScope });
+    const rt = writers.registry.get(id);
+    if (rt) rt.toolScope = toolScope; // an OPEN session must not keep the stale value in memory
+  }
+  return stale.length;
 }

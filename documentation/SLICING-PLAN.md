@@ -234,7 +234,7 @@ undo is now gated on `msg.action === "send"`, and the redundant `turn.flush()`/`
       a "Pending attachments" block describing `attachments.ts` from three sections away) gone.
       No behaviour moved: 5059 tests, 235 files, green
 
-## Phase 5 — tranche C: `chat-view.ts` (3.429 → 1.714 lines)
+## Phase 5 — tranche C: `chat-view.ts` (3.429 → 1.702 lines)
 
 One commit per slice, module + tests + Stryker conf + `mutate:<name>` + baseline at 0; the pace is
 now BLOCKS (a whole 150-250 line block per commit, one Stryker run, the `chat-panel` anchor checked
@@ -367,6 +367,14 @@ with a `diff` against `git show HEAD:` and measured again only when the text cha
       manage form, and LAST the recovery report on the session it happened to. Seven deps, none of
       them state: the open tabs, the active one and the page stay with the provider, which reads
       `this.sessions.list()` into the folder check. 12 mutants = 100%, 1.730 → 1.714 lines
+- [x] the config-edit sweep of the stored tool scopes: `reconcileScopes` (in `mcp-scope`, next to
+      the `staleScopes` it walks). Not a new module but the missing WRITE half of a read-side rule:
+      the read path already filters a server the config no longer has, so behaviour is right without
+      it — what it adds is not leaving a decision about a deleted server in the row for ever. Writes
+      only the rows that differ (a config edit would otherwise rewrite every session) and corrects an
+      OPEN session's in-memory copy too, since that copy outlives the file it came from. Two writer
+      deps (`ScopeWriters`), built in one line from `sessions` + `registry`. 57 mutants = 100%,
+      1.714 → 1.702 lines
 - [ ] remaining blocks, by size: `constructor` + field wiring (~260), `enginePort` closure bag (~60),
       `createNew` (~28), `closeTab` (~29), `onCompactionEvent` (~28), `dispose` (~26),
       `refreshConfig` (~23), `renameSession` (~23), `resolveWebviewView` (~22), `chooseFolder` (~19).
