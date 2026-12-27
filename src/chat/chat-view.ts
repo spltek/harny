@@ -44,6 +44,7 @@ import {
 import { CompactionRuns } from "./compaction-run";
 import { compactAfterRun, compactBeforeRun, type AutoCompactDeps } from "./auto-compact";
 import { postTranscriptRefresh, type PanelTranscriptDeps } from "./panel-transcript";
+import { routeViewMessage } from "./message-router";
 import { PanelRefresh } from "./panel-refresh";
 import { SwitchView, type SwitchViewDeps } from "./switch-view";
 import { viewHtml, type ViewPageDeps, type ViewPageMeta } from "./view-page";
@@ -1132,13 +1133,14 @@ export class ChatViewProvider implements WebviewViewProvider {
   private onMessage(msg: any): Promise<void> {
     debugLog("view message:", JSON.stringify(msg)?.slice(0, 120));
     // Return owned promises directly: an extra await changes webview message timing.
-    if (this.configurationMessages.handles(msg.type)) return this.configurationMessages.handle(msg);
-    if (this.sessionSettingsMessages.handles(msg.type)) return this.sessionSettingsMessages.handle(msg);
-    if (this.runControlMessages.handles(msg.type)) return this.runControlMessages.handle(msg);
-    if (this.sessionNavigationMessages.handles(msg.type)) return this.sessionNavigationMessages.handle(msg);
-    if (this.workspaceMessages.handles(msg.type)) return this.workspaceMessages.handle(msg);
-    if (this.panelLifecycleMessages.handles(msg.type)) return this.panelLifecycleMessages.handle(msg);
-    return Promise.resolve();
+    return routeViewMessage(msg, [
+      this.configurationMessages,
+      this.sessionSettingsMessages,
+      this.runControlMessages,
+      this.sessionNavigationMessages,
+      this.workspaceMessages,
+      this.panelLifecycleMessages,
+    ]);
   }
 
   /**
@@ -1575,10 +1577,7 @@ export class ChatViewProvider implements WebviewViewProvider {
   }
 
   private transcriptDeps(): PanelTranscriptDeps {
-    return {
-      post: (message) => this.view?.webview.postMessage(message),
-      skills: () => this.skillCatalog(),
-    };
+    return { post: (message) => this.view?.webview.postMessage(message), skills: () => this.skillCatalog() };
   }
 
   /** The editor font size in px (editor.fontSize). Harny's root font follows

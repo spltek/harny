@@ -1531,6 +1531,11 @@
       "measured": "2026-12-27",
       "mutants": 9,
       "survivors": []
+    },
+    "message-router": {
+      "measured": "2026-12-27",
+      "mutants": 4,
+      "survivors": []
     }
   }
 }

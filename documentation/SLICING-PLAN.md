@@ -234,7 +234,7 @@ undo is now gated on `msg.action === "send"`, and the redundant `turn.flush()`/`
       a "Pending attachments" block describing `attachments.ts` from three sections away) gone.
       No behaviour moved: 5059 tests, 235 files, green
 
-## Phase 5 — tranche C: `chat-view.ts` (3.429 → 1.650 lines)
+## Phase 5 — tranche C: `chat-view.ts` (3.429 → 1.649 lines)
 
 One commit per slice, module + tests + Stryker conf + `mutate:<name>` + baseline at 0; the pace is
 now BLOCKS (a whole 150-250 line block per commit, one Stryker run, the `chat-panel` anchor checked
@@ -401,6 +401,12 @@ with a `diff` against `git show HEAD:` and measured again only when the text cha
       (`src/chat/chat-view.ts:1578-1601`, moved six times); with the block in its own file the anchor
       is the file, so the guard's `ANCHORS` entry for chat-view.ts goes away the same way the view's
       did — no range, no line number to slide off. 9 mutants = 100%, 1.670 → 1.650 lines
+- [x] who gets a message from the page: `message-router` (declared FACADE). Six `if (x.handles(msg.type))
+    return x.handle(msg)` in a row became one rule in a module: the first family that CLAIMS the type
+      owns the message and its promise is handed back UNTOUCHED (awaiting there would add a microtask
+      to every round trip), and a type nobody claims answers a resolved promise — an old tab is not an
+      error. Zero deps, zero state, the list is the call site's data. 4 mutants = 100%, 1.650 →
+      1.649 lines
 - [ ] remaining blocks, by size: `constructor` + field wiring (~260), `enginePort` closure bag (~60),
       `dispose` (~26 — a sequence of calls, no decision: Stryker would have nothing to mutate and the
       contract calls that a wiring bag), `closeTab` (~29, tried and reverted: +3 lines),
@@ -434,6 +440,7 @@ with a `diff` against `git show HEAD:` and measured again only when the text cha
       `ChatViewProvider` itself in two classes behind a narrow seam (the real work: the message
       handlers and the run paths reach into both halves today). Everything else in the file is
       sliced one state owner at a time
+
 - [x] branch / cut: `session-branch` — the three gestures that take the transcript apart
       (`branchSessionFlow`, `branchAtFlow`, `truncateAtFlow`) with the boundaries still in
       `transcript-edit` and the ORDER here: the silent guards (working, stale index) before the
