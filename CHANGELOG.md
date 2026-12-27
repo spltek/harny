@@ -26,6 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`documentation/SLICING-PLAN.md`** — 574 lines of a plan whose Phase 0 was still unticked months after the code had moved past it, and whose instructions (`git reset --hard 22cb87d`) would have destroyed work if anyone had followed them. No file in the repo referenced it.
 
+### Fixed
+
+- **The dependency tree is clean: 5 advisories in devDependencies, and 3 of the packages that ship a patch behind.** `cross-spawn` 7.0.6 (`execa` ← Stryker, critical — command injection on Windows), `vite` 8.3.5 (`vitest`, dev-server RCE), `minimatch` 11.0.4 (three high advisories), `parse5` 8.0.1 (`jsdom`, DoS) and `semver` 7.8.5 (ReDoS) are gone: `npm audit --omit=dev` was already empty, and now the whole tree reads `found 0 vulnerabilities`. What ships takes its patch — `dompurify` 3.5.2, `markdown-it` 15.2.2, `ignore` 7.0.18 — and the webview bundle is rebuilt with them (`media/view.js`), which `bundle-fresh.test.ts` refuses to let drift; the toolchain moves with it (vitest 5.1.2, typescript 7.1.2, `@stryker-mutator/core` 10.3.0, `@vscode/vsce` 4.1.1, prettier 3.10.3, `@types/vscode` 1.150.0). `diff` stays at 9: 10 is a major, and a major gets a commit and a changelog line of its own.
+
 ## [2.3.4] - 2026-12-21
 
 ### Added
