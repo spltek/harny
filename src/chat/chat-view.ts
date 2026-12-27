@@ -18,6 +18,7 @@ import type { AttachmentService } from "./attachment-service";
 import { WorkspaceActions } from "./workspace-actions";
 import { ModalStallGuard } from "./modal-stall-guard";
 import { stopAllForLostRoot as stopAllForLostRootFlow, type LostRootDeps } from "./lost-root";
+import { chooseFolderFlow, type ChooseFolderDeps } from "./choose-folder";
 import type { ContextOverFacts } from "./context-over-notes";
 import { untrustedBuildNote } from "./workspace-trust";
 import { inPanelAlert, type AlertRequest } from "./panel-alert";
@@ -875,23 +876,20 @@ export class ChatViewProvider implements WebviewViewProvider {
     };
   }
 
-  /**
-   * Pick a folder and make it the workspace — the answer to "Harny needs one open folder".
-   *
-   * `next` is what to do once the window has RELOADED on that folder, and it is written
-   * BEFORE the folder opens: `vscode.openFolder` takes the process away, so anything
-   * written after the command would be written by nobody. Cancelling changes nothing at
-   * all — no marker, no reload.
-   */
+  /** Pick a folder, open it as the workspace, finish `next` after the reload (see `choose-folder`). */
   private async chooseFolder(next?: PendingOpenAction): Promise<string | undefined> {
-    const folder = await this.workspace.pick({
-      title: "Open a folder as the Harny workspace",
-      openLabel: "Open folder",
-    });
-    if (!folder) return undefined;
-    if (next) await this.options.pending?.remember(folder, next);
-    await this.workspace.open(folder);
-    return folder;
+    return chooseFolderFlow(this.chooseFolderDeps(), next);
+  }
+
+  /** What picking a folder needs from the panel (see `choose-folder`). */
+  private chooseFolderDeps(): ChooseFolderDeps {
+    return {
+      pick: (opts) => this.workspace.pick(opts),
+      open: (folder) => this.workspace.open(folder),
+      remember: async (folder, action) => {
+        await this.options.pending?.remember(folder, action);
+      },
+    };
   }
 
   /**

@@ -439,6 +439,10 @@ with a `diff` against `git show HEAD:` and measured again only when the text cha
       about the tree. A session listed but without a runtime any more is SKIPPED, not an error: the
       id list is a snapshot and the loop does not hold the registry still. Two deps, no state;
       4 mutants = 100%, 1.622 → 1.621 lines
+- [x] picking the workspace folder: `choose-folder`. Three decisions and one order: the dialog says what
+      the folder is FOR, a dismissed dialog opens and remembers NOTHING, and the `next` action is
+      written BEFORE the folder opens (the open takes the process away, so anything written after it
+      would be written by nobody). 9 mutants = 100%, 1.621 → 1.619 lines
 - [ ] remaining blocks, by size: `constructor` + field wiring (~260), `enginePort` closure bag (~60),
       `dispose` (~26 — a sequence of calls, no decision: Stryker would have nothing to mutate and the
       contract calls that a wiring bag), `renameSession` (~23), `resolveWebviewView` (~22),
