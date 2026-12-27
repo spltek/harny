@@ -17,7 +17,7 @@ import type { PreparedPrompt, SendIntent, SessionAbortPort, SessionSendPort } fr
 import type { AttachmentService } from "./attachment-service";
 import { WorkspaceActions } from "./workspace-actions";
 import { ModalStallGuard } from "./modal-stall-guard";
-import { workspaceGoneRunNote } from "./workspace-gone-notes";
+import { stopAllForLostRoot as stopAllForLostRootFlow, type LostRootDeps } from "./lost-root";
 import type { ContextOverFacts } from "./context-over-notes";
 import { untrustedBuildNote } from "./workspace-trust";
 import { inPanelAlert, type AlertRequest } from "./panel-alert";
@@ -862,18 +862,17 @@ export class ChatViewProvider implements WebviewViewProvider {
     return this.view?.visible === true;
   }
 
-  /**
-   * The workspace root disappeared: STOP every running session, with the reason written into
-   * each transcript. One `abort` per session cascades to that session's sub-agents
-   * (`agent.abort()` → `onAbort` → `subAgents.abortAll()`), so nothing keeps working — or
-   * writing — against a folder that is not there. Idle sessions are no-ops.
-   */
+  /** The workspace root disappeared: stop every open session (see `lost-root`). */
   async stopAllForLostRoot(root: string): Promise<void> {
-    const note = workspaceGoneRunNote(root);
-    for (const id of this.registry.listOpenIds()) {
-      const rt = this.registry.get(id);
-      if (rt) await rt.engine.abort(this.enginePort(rt), note);
-    }
+    await stopAllForLostRootFlow(this.lostRootDeps(), root);
+  }
+
+  /** What stopping everything needs (see `lost-root`). */
+  private lostRootDeps(): LostRootDeps {
+    return {
+      registry: this.registry,
+      abort: (rt, note) => rt.engine.abort(this.enginePort(rt), note),
+    };
   }
 
   /**

@@ -434,6 +434,11 @@ with a `diff` against `git show HEAD:` and measured again only when the text cha
       is logged and does NOT stop the next, and an action queued DURING a drain stays for the next
       one — the three facts a hand-rolled `for` loop gets wrong. 9 mutants = 100%, 1.635 → 1.622
       lines. ACCEPTANCE met with 28 lines to spare
+- [x] the workspace root disappearing: `lost-root`. One note, one `abort` per open session, walked one
+      at a time — the abort cascades to that session's sub-agents, so the panel never has to know
+      about the tree. A session listed but without a runtime any more is SKIPPED, not an error: the
+      id list is a snapshot and the loop does not hold the registry still. Two deps, no state;
+      4 mutants = 100%, 1.622 → 1.621 lines
 - [ ] remaining blocks, by size: `constructor` + field wiring (~260), `enginePort` closure bag (~60),
       `dispose` (~26 — a sequence of calls, no decision: Stryker would have nothing to mutate and the
       contract calls that a wiring bag), `renameSession` (~23), `resolveWebviewView` (~22),
