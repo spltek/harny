@@ -21,6 +21,7 @@ import { workspaceGoneRunNote } from "./workspace-gone-notes";
 import type { ContextOverFacts } from "./context-over-notes";
 import { untrustedBuildNote } from "./workspace-trust";
 import { inPanelAlert, type AlertRequest } from "./panel-alert";
+import { reportRecovery, reportWriteConflict, type SessionReportDeps } from "./session-reports";
 import { promptSwitchToBuild, type ModeSwitchDeps } from "./mode-switch";
 import type { PendingOpenAction, PendingOpens } from "./pending-open";
 import { debugLog, infoLog } from "../logger";
@@ -559,42 +560,17 @@ export class ChatViewProvider implements WebviewViewProvider {
    * one thing that is true and actionable, and NOTHING may be closed automatically: the messages on
    * screen are the only copy left, and `closeTab` would destroy them.
    */
-  private async reportWriteConflict(sessionId: string, error: SessionConflictError): Promise<void> {
-    const name = this.sessions.summary(sessionId)?.name ?? "This session";
-    await this.inPanelAlert({
-      kind: "error",
-      title: "Session changed in another window",
-      message:
-        `${name} was saved by another window while this one was open, so this window's last ` +
-        "messages were NOT written: saving them would have overwritten the other window's turns.\n\n" +
-        `Nothing on disk was damaged (it holds revision ${error.storedRevision}, the other window's ` +
-        "version), and what is on this screen is still here. Copy anything you need from this tab, " +
-        "then close it and reopen the session from the list to keep working on the stored version.",
-    });
+  private reportWriteConflict(sessionId: string, error: SessionConflictError): Promise<void> {
+    return reportWriteConflict(this.reportDeps(), this.sessions.summary(sessionId)?.name, error);
   }
 
-  /**
-   * Tell the user that this session was SALVAGED on load (see `session-recovery.ts`),
-   * once: the flag is consumed, so reopening the session is quiet. The alternative — a
-   * silently shortened transcript — is how a recovery becomes a data loss nobody saw.
-   */
-  private async reportRecovery(rt: SessionRuntime): Promise<void> {
-    const repaired = rt.recovered;
-    if (!repaired) return;
-    rt.recovered = undefined;
-    const what =
-      repaired.reason === "unreadable"
-        ? "part of the stored transcript was unreadable"
-        : "the end of the transcript was incomplete (a tool call without its results)";
-    await this.inPanelAlert({
-      kind: "info",
-      title: "Session recovered",
-      message:
-        `This session was damaged: ${what}.\n\n` +
-        `${repaired.dropped} message(s) at the end of it could not be used and were left out. ` +
-        "Everything before them is intact and you can keep working; the trimmed version replaces " +
-        "the stored one on the next message you send.",
-    });
+  private reportRecovery(rt: SessionRuntime): Promise<void> {
+    return reportRecovery(this.reportDeps(), rt);
+  }
+
+  /** Who the session reports speak to (see `session-reports`). */
+  private reportDeps(): SessionReportDeps {
+    return { alert: (opts) => this.inPanelAlert(opts) };
   }
 
   /**

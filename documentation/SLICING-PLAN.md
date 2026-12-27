@@ -234,7 +234,7 @@ undo is now gated on `msg.action === "send"`, and the redundant `turn.flush()`/`
       a "Pending attachments" block describing `attachments.ts` from three sections away) gone.
       No behaviour moved: 5059 tests, 235 files, green
 
-## Phase 5 — tranche C: `chat-view.ts` (3.429 → 1.754 lines)
+## Phase 5 — tranche C: `chat-view.ts` (3.429 → 1.730 lines)
 
 One commit per slice, module + tests + Stryker conf + `mutate:<name>` + baseline at 0; the pace is
 now BLOCKS (a whole 150-250 line block per commit, one Stryker run, the `chat-panel` anchor checked
@@ -354,9 +354,15 @@ with a `diff` against `git show HEAD:` and measured again only when the text cha
       label it was offered, and a dismiss is a no; the plain (non-`confirm`) dialog is told apart
       by its ARGUMENTS, since the answer shape alone cannot say which question was asked. Two deps.
       24 mutants = 100%, 1.773 → 1.754 lines
+- [x] saying what happened to a session: `session-reports` (declared FACADE). The two failures that
+      must never go quiet — a transcript SALVAGED on load, and a write the store REFUSED because
+      another window got there first — with the words asserted verbatim, because a report that says
+      the wrong thing is worse than a silent one. The recovery flag is CONSUMED here, so reopening
+      the session is quiet; a session with nothing to salvage says nothing at all. One dep (`alert`),
+      the name resolved by the caller. 29 mutants = 100%, 1.754 → 1.730 lines
 - [ ] remaining blocks, by size: `constructor` + field wiring (~275), `enginePort` closure bag (~60),
-      `createNew` (~28), `closeTab` (~29), `openSessionId` (~34), `reportWriteConflict` +
-      `reportRecovery` (~45), `chooseFolder` (~19), `onCompactionEvent` (~28). The first
+      `createNew` (~28), `closeTab` (~29), `openSessionId` (~34), `chooseFolder` (~19),
+      `onCompactionEvent` (~28). The first
       two are provider-bound: the constructor is a
       WIRING BAG (every collaborator of the panel, passed in one object) and `enginePort` is the
       panel's closures over `rt` — extracting either would be the 30-field `Deps` the contract calls
