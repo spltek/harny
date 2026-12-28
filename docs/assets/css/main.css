@@ -3411,16 +3411,22 @@ main {
 }
 
 /* ---------- 14. TOOLS ---------- */
+/* 172px is the narrowest track that still holds `TranscriptSearch` (16 monospace characters at
+   0.8rem = 123px, plus 31px of padding and border) on ONE line, and `min(100%, …)` is what keeps a
+   track from ever being wider than the container — without it the longest name pushed its chip out
+   of the grid's right edge. */
 .tools {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 172px), 1fr));
   gap: 0.6rem;
 }
 .tool {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 0.5rem;
+  flex-wrap: wrap; /* the category drops UNDER the name before any name is pushed out of the grid */
+  gap: 0.15rem 0.5rem;
+  min-width: 0; /* a grid item defaults to `min-width: auto`: its longest word set the floor */
   padding: 0.7rem 0.9rem;
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -3433,6 +3439,8 @@ main {
   font-weight: 500;
   font-size: 0.8rem;
   color: var(--text-hi);
+  min-width: 0;
+  overflow-wrap: anywhere; /* a name longer than a whole track breaks rather than overflowing it */
 }
 .tool i {
   font-size: 0.56rem;
