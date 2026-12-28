@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-28
+
+### Added
+
+- **`TranscriptSearch`: a compaction takes the past out of the context window, and this is how the agent asks for it back.** The tool is Grep for the conversation — `pattern` (a regex) or `read: <seq>` for one whole message — and it searches ONLY the rows ABOVE the newest summary checkpoint, read from `messages` one page at a time (`SessionStore.pastMessages`: `seq < beforeSeq ORDER BY seq DESC LIMIT n`, keyset — the walk covers the whole stored past without ever holding it, and the thread is handed back between pages because the read is synchronous). The regex runs in the same worker thread Grep uses, the output is capped by the model's window, and no schema moved: the projection (the whole `content` plus each tool call's SUBJECT — `Write src/x.ts (240 lines)` — never its payload, never the model's reasoning) is built from the rows that were already there. No migration.
+- **It is not DECLARED when there is nothing to recall, and the boundary is one number.** `transcriptWindow` reads the FACT — `checkpointStart`, the same marker the request is cut at — so with `Keep the whole transcript` off (a compaction then opens the history with the synthetic pair) nothing is ever above the window: the tool disappears from the request's tool list AND from the system prompt, the way Parallel OFF keeps Delegate out of sight, and a call that arrives anyway (a stale transcript) is answered with WHY (no compaction yet, or a transcript that was not kept) instead of a bare "no match". The tool list is now built by the agent (`Agent.turnToolDefinitions`), since only the agent holds the mode, Parallel, the scope and the past: `StreamingLlmTurnDeps` went from 16 fields to 13, and the boundary travels to the call as `ToolContext.transcript`.
+- **A 108th Stryker matrix, `transcript-search`** (the pure module, 54 mutants, 100% — it found six real holes: the branches of `speaks`, the `?? []` fallback, the `if (m.content)` guard), five tests on `SqliteSessionStore.pastMessages`, and the whole chain under test: the pure module, the tool, the store, the composition root, and an end-to-end one where the model calls the tool against a real in-memory SQLite store.
+
 ## [2.4.0] - 2026-12-27
 
 ### Changed
@@ -2283,7 +2291,8 @@ Completions protocol.
 - **Diagnostics**: per-turn lines in _Output > Harny_, an optional request log
   (`HARNY_DEBUG=1`), per-turn metrics badges and real context accounting.
 
-[Unreleased]: https://github.com/spltek/harny/compare/v2.4.0...HEAD
+[Unreleased]: https://github.com/spltek/harny/compare/v2.5.0...HEAD
+[2.5.0]: https://github.com/spltek/harny/compare/v2.4.0...v2.5.0
 [2.4.0]: https://github.com/spltek/harny/compare/v2.3.4...v2.4.0
 [2.3.4]: https://github.com/spltek/harny/compare/v2.3.3...v2.3.4
 [2.3.3]: https://github.com/spltek/harny/compare/v2.3.2...v2.3.3
