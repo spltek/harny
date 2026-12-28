@@ -3411,13 +3411,15 @@ main {
 }
 
 /* ---------- 14. TOOLS ---------- */
-/* 172px is the narrowest track that still holds `TranscriptSearch` (16 monospace characters at
-   0.8rem = 123px, plus 31px of padding and border) on ONE line, and `min(100%, …)` is what keeps a
-   track from ever being wider than the container — without it the longest name pushed its chip out
-   of the grid's right edge. */
+/* 190px is the narrowest track that holds the longest name AND its category on ONE line:
+   `TranscriptSearch` is 16 monospace characters at 0.8rem (123px), `PAST` 25px, plus the 8px gap,
+   29px of padding and 2px of border = 187px. A narrower track (148px was the old floor) pushed
+   that chip out of the grid's right edge, and squeezing it to two lines made ONE chip taller than
+   its row — so the grid gives up a column instead: 5 per row, all the same height. `min(100%, …)`
+   keeps a track from ever being wider than the container it sits in. */
 .tools {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 172px), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 190px), 1fr));
   gap: 0.6rem;
 }
 .tool {
