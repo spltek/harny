@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+  <!-- TranscriptSearch: a lens over a clock hand — Grep's gesture, aimed at the session's PAST.
+       The lens and the handle are the family's own (`search`, `grep`); what makes it this tool
+       is the hand inside it: the two strokes say "earlier", where `grep` draws `</>` to say
+       "code" and the plain `search` mark carries nothing. No width/height (the caller owns the
+       size), weight 1.5 like every tool mark. -->
+  <circle cx="10.5" cy="10.5" r="7"/>
+  <path d="m21 21-5.2-5.2"/>
+  <path d="M10.5 6.5v4l2.8 1.7"/>
+</svg>

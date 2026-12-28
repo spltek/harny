@@ -27,7 +27,7 @@
     { "file": "src/chat/webview/mcp-editor.ts", "interface": "McpEditorDeps", "fields": 18 },
     { "file": "src/chat/webview/run-chrome.ts", "interface": "RunChromeDeps", "fields": 10 },
     { "file": "src/core/agent/agent.ts", "interface": "AgentDeps", "fields": 26 },
-    { "file": "src/core/agent/llm-turn.ts", "interface": "StreamingLlmTurnDeps", "fields": 16 },
+    { "file": "src/core/agent/llm-turn.ts", "interface": "StreamingLlmTurnDeps", "fields": 13 },
     { "file": "src/core/agent/subagent.ts", "interface": "SubAgentRunnerDeps", "fields": 17 },
     { "file": "src/core/agent/tool-phase.ts", "interface": "ToolPhaseDeps", "fields": 10 }
   ],

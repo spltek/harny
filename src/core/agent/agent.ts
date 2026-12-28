@@ -4,12 +4,20 @@ import { describeFetchError } from "../tools/url-utils";
 import type { EventBus } from "../events/event-bus";
 import type { ChatHistory } from "../history/chat-history";
 import type { ChatMessage, MessageMeta } from "../history/types";
+import { transcriptWindow } from "../history/transcript-search";
 import { type ImageFacts } from "./tool-images";
 import type { LLMProviderFactory, Usage } from "../llm/types";
 import type { Tool, ToolCall, ToolRegistry, ToolResult } from "../tools";
 import { DEFAULT_ANALYZE_POLICY, type AnalyzePolicy } from "../tools/tool";
 import { unknownToolMessage } from "../tools/unknown-tool";
-import { DEFAULT_CHAT_MODE, analyzeRefusalMessage, isAnalyzeMode, type ChatMode } from "../tools/mode-policy";
+import { TRANSCRIPT_SEARCH_TOOL_NAME } from "../tools/transcript-search-tool";
+import {
+  DEFAULT_CHAT_MODE,
+  analyzeRefusalMessage,
+  isAnalyzeMode,
+  toolDefinitionsForMode,
+  type ChatMode,
+} from "../tools/mode-policy";
 import type { ToolDefinition } from "../tools/tool";
 import { declaresReadOnlyInAnalyze, type ToolScope } from "../tools/tool-scope";
 import type { ChatController, SendOptions } from "./chat-controller";
@@ -909,10 +917,7 @@ export class Agent implements ChatController {
       {
         config: this.deps.config,
         llmFactory: this.deps.llmFactory,
-        tools: this.deps.tools,
         turnMode: this.turnMode,
-        runDelegation: this.runDelegation,
-        toolScope: this.deps.toolScope,
         systemPrompt: this.deps.systemPrompt,
         stateLine: () => this.stateLine(),
         conversation: () => this.llmConversation(),
@@ -926,8 +931,37 @@ export class Agent implements ChatController {
         heartbeat: this.deps.log !== undefined,
         streamIdleTimeoutMs: this.deps.streamIdleTimeoutMs,
       },
-      toolDefinitionsOverride,
+      // The tool SET is decided here, by the module that holds the facts (see
+      // turnToolDefinitions). An override is the one exception: a forced final report asks for
+      // NO tools at all.
+      toolDefinitionsOverride ?? this.turnToolDefinitions(),
     );
+  }
+
+  /**
+   * THE TOOL LIST OF THIS TURN.
+   *
+   * It lives in the AGENT and not in the turn itself because the set depends on things only the
+   * agent holds: the mode this turn obeys (frozen for the whole turn), Parallel, the session's
+   * scope — and the session's PAST. `TranscriptSearch` searches the messages above the context
+   * window, so when nothing sits above it the tool is not DECLARED at all: it disappears from
+   * the request's tools AND from the prompt, the way Parallel OFF keeps Delegate out of sight,
+   * instead of being offered and then refused (which would spend a definition in every prompt
+   * of every session and leave the model a name to hallucinate).
+   *
+   * "Nothing above the window" is read as a FACT (`transcriptWindow`) and it covers both
+   * reasons at once: no compaction yet, and a session that does not keep its transcript — with
+   * `Keep the whole transcript` off a compaction writes `[pair, …kept]`, the pair OPENS the
+   * history and `beforeSeq` is 0. A session that turned the switch on AFTER its past was
+   * dropped is the case the switch alone would get wrong, and the fact gets it right.
+   */
+  private turnToolDefinitions(): ToolDefinition[] {
+    const window = transcriptWindow(this.deps.history.all());
+    const past = window.empty === undefined && window.beforeSeq > 0;
+    return toolDefinitionsForMode(this.deps.tools.getAll(), this.turnMode, {
+      exclude: [...(this.runDelegation ? [] : [DELEGATE_TOOL_NAME]), ...(past ? [] : [TRANSCRIPT_SEARCH_TOOL_NAME])],
+      scope: this.deps.toolScope?.(),
+    });
   }
 
   /**
@@ -1013,6 +1047,11 @@ export class Agent implements ChatController {
         // WHOSE run this is: a tool that persists an artefact (the bytes behind a WebFetch)
         // scopes it to this session, so the file can be removed with it.
         ...(this.deps.sessionId ? { sessionId: this.deps.sessionId } : {}),
+        // WHERE THE CONTEXT ENDS: the rows below `beforeSeq` are this session's stored past —
+        // out of the window, still in the database — and what a recall search reads. One
+        // computation, two readers: this call and the gate that decides whether the tool is
+        // declared at all (see turnToolDefinitions).
+        transcript: transcriptWindow(this.deps.history.all()),
       };
       let result = await tool.execute(tc.arguments, ctx);
       // A tool result is NEVER blank: `grep` with no match, `mkdir -p`, a silent

@@ -158,8 +158,12 @@ export function recoverSession(rows: readonly string[]): RecoveredSession {
   return trimmed.reason ? trimmed : parsed;
 }
 
-/** A stored row is a message if it is an object with a string role — nothing more is required to OPEN it. */
-function isMessage(value: unknown): value is ChatMessage {
+/** A stored row is a message if it is an object with a string role — nothing more is required to OPEN it.
+ *
+ * Exported because the salvage is not the only reader of the `data` column: a recall search
+ * reads past rows too (`SqliteSessionStore.pastMessages`) and must accept exactly what a load
+ * accepts, so the rule lives once. */
+export function isMessage(value: unknown): value is ChatMessage {
   // `?.` covers the two shapes JSON can produce that are not objects: `null` and a
   // primitive (where `.role` is `undefined`, not a throw). A stored row is a message
   // when it carries a usable role, and an empty one is not usable: every consumer

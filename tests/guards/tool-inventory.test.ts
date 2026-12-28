@@ -43,7 +43,7 @@ const sorted = (names: string[]) => [...names].sort();
 describe("the tool inventory", () => {
   const registered = registeredTools();
 
-  it("registering the tools is what it thinks it is (14, Git among them)", () => {
+  it("registering the tools is what it thinks it is (15, Git among them)", () => {
     // A vacuous walk would make every assert below pass against an empty list.
     expect(registered.length, "create-default-tools.ts is the source of truth and it came out empty").toBeGreaterThan(
       10,

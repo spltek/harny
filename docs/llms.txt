@@ -82,9 +82,12 @@ information in plain text, for tools that read text more reliably than they read
   what the model can read in ONE request is refused (no deferred leftover, no partial summary): use a
   bigger model or context first. By default a compaction also DROPS what leaves the window from the
   stored session — the file follows the window, not the age of the conversation — and a per-session
-  switch (`Keep the whole transcript`) restores the old order.
-- 14 built-in tools: Read, Write, StrReplace, Edit, Delete, Shell, Grep, Glob, Git, Skill,
-  WebSearch, WebFetch, ReadLints, Delegate.
+  switch (`Keep the whole transcript`) restores the old order — and makes that past SEARCHABLE: the
+  `TranscriptSearch` tool greps the messages above the newest checkpoint (or reopens one whole by its
+  `seq`), reading them from the session's rows one page at a time, and is not even declared when
+  nothing is above the window.
+- 15 built-in tools: Read, Write, StrReplace, Edit, Delete, Shell, Grep, Glob, Git, Skill,
+  WebSearch, WebFetch, ReadLints, TranscriptSearch, Delegate.
 - Images: a picture the agent Reads reaches a vision model as pixels — one user message per request,
   current turn only, never stored in the session. A model declared text-only gets the reason and the
   file's path instead, and every image that is not sent names which of four reasons stopped it.

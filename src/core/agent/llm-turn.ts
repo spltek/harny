@@ -3,11 +3,9 @@ import type { EventBus } from "../events/event-bus";
 import type { ChatMessage } from "../history/types";
 import { conversationFaults, describeFaults } from "../history/conversation-validity";
 import type { LLMProviderFactory, LLMMessage, Usage } from "../llm/types";
-import type { ToolCall, ToolRegistry } from "../tools";
-import { toolDefinitionsForMode, type ChatMode } from "../tools/mode-policy";
+import type { ToolCall } from "../tools";
+import type { ChatMode } from "../tools/mode-policy";
 import type { ToolDefinition } from "../tools/tool";
-import type { ToolScope } from "../tools/tool-scope";
-import { DELEGATE_TOOL_NAME } from "./orchestration";
 import type { SystemPromptBuilder } from "./system-prompt";
 import type { LoopGuard } from "./loop-guard";
 import { ToolCallAccumulator } from "./tool-call-accumulator";
@@ -57,10 +55,7 @@ export interface LlmTurnOutcome {
 export interface StreamingLlmTurnDeps {
   config: ConfigProvider;
   llmFactory: LLMProviderFactory;
-  tools: ToolRegistry;
   turnMode: ChatMode;
-  runDelegation: boolean;
-  toolScope?: () => ToolScope | undefined;
   systemPrompt: SystemPromptBuilder;
   stateLine(): string;
   conversation(): ChatMessage[];
@@ -77,22 +72,16 @@ export interface StreamingLlmTurnDeps {
 
 export async function runStreamingLlmTurn(
   deps: StreamingLlmTurnDeps,
-  toolDefinitionsOverride?: ToolDefinition[],
+  toolDefinitions: ToolDefinition[],
 ): Promise<LlmTurnOutcome> {
   const config = deps.config.get();
   const provider = deps.llmFactory.create(config);
-  // Mode-filtered tool set: in Analyze the file-mutating tools stay LISTED but carry
-  // the PREVIEW note (so the model knows a write prepares a diff), and the execution
-  // side below runs them dry — the tool list is the first layer, never the only one.
-  // `exclude` is how Parallel OFF keeps Delegate out of the model's sight entirely.
-  // An explicit [] (forced final report) makes the turn tool-less.
-  const modeDefs = toolDefinitionsForMode(deps.tools.getAll(), deps.turnMode, {
-    exclude: deps.runDelegation ? [] : [DELEGATE_TOOL_NAME],
-    // Read at EVERY turn: switching a server (or a built-in) off takes effect on the next one,
-    // with nothing to reconnect and nothing to invalidate.
-    scope: deps.toolScope?.(),
-  });
-  const toolDefinitions: ToolDefinition[] = toolDefinitionsOverride ?? modeDefs;
+  // The tool SET arrives ready-made (see `Agent.turnToolDefinitions`) and is never derived
+  // here: it depends on facts this function cannot see — the mode the turn obeys (in Analyze
+  // the file-mutating tools stay LISTED with the PREVIEW note, and the execution side below
+  // runs them dry), Parallel, the session's scope, and whether the session HAS a past. One
+  // builder, one caller: nothing to drift. An explicit [] is the forced final report — a turn
+  // with no tools at all.
   // Remembered for the `Unknown tool` reply: the model may only be told about what it
   // was actually offered (a forced tool-less turn offers nothing, and says so).
   deps.setOfferedToolNames(toolDefinitions.map((d) => d.name));

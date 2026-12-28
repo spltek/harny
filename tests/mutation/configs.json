@@ -348,6 +348,10 @@
       "mutate": ["src/chat/webview/transcript-render.ts"],
       "thresholds": { "high": 100, "low": 90, "break": 90 }
     },
+    "transcript-search": {
+      "mutate": ["src/core/history/transcript-search.ts"],
+      "thresholds": { "high": 100, "low": 90, "break": 90 }
+    },
     "turn-end": { "mutate": ["src/chat/webview/turn-end.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
     "view-page": { "mutate": ["src/chat/view-page.ts"], "thresholds": { "high": 100, "low": 90, "break": 90 } },
     "webview": {

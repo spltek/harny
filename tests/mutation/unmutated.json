@@ -146,6 +146,7 @@
     "src/core/tools/tool-call-text.ts",
     "src/core/tools/tool-registry.ts",
     "src/core/tools/tool.ts",
+    "src/core/tools/transcript-search-tool.ts",
     "src/core/tools/unknown-tool.ts",
     "src/core/tools/url-utils.ts",
     "src/core/tools/walk.ts",

@@ -1,4 +1,5 @@
 import type { HttpClient } from "../llm/http-client";
+import type { StoredRow } from "../history/transcript-search";
 import type { SkillRegistry } from "../skills/skill-registry";
 import type { CommandRunner } from "./command-runner";
 import { DelegateTool } from "./delegate-tool";
@@ -14,6 +15,7 @@ import { ReadTool } from "./read-tool";
 import { ShellTool } from "./shell-tool";
 import { SkillTool } from "./skill-tool";
 import { StrReplaceTool } from "./str-replace-tool";
+import { TranscriptSearchTool } from "./transcript-search-tool";
 import type { Tool } from "./tool";
 import { WebFetchTool } from "./web-fetch-tool";
 import { WebSearchTool } from "./web-search-tool";
@@ -33,6 +35,10 @@ export interface DefaultToolsDeps {
    * keeps no folder for them in its own home. `undefined` as the value → they are declared and
    * dropped. */
   scratch?: () => string | undefined;
+  /** A PAGE of a session's stored PAST (`SessionStore.pastMessages`), BY SESSION ID: one registry
+   * serves every session and every sub-agent, so the reader is asked at execution time — and a
+   * session with nothing above its context window never gets the tool declared at all. */
+  transcript?: (sessionId: string, beforeSeq: number, limit: number) => readonly StoredRow[];
 }
 
 /** Builds the standard set of tools with injected dependencies. */
@@ -54,5 +60,6 @@ export function createDefaultTools(deps: DefaultToolsDeps): Tool[] {
     new WebSearchTool(deps.http),
     new WebFetchTool(deps.http, deps.scratch),
     new ReadLintsTool(deps.diagnostics, deps.cwd),
+    new TranscriptSearchTool(deps.transcript),
   ];
 }

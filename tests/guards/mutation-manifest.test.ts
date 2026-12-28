@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 /**
- * `tests/mutation/configs.json` is the source of truth for the 107 Stryker matrices; the
+ * `tests/mutation/configs.json` is the source of truth for the 108 Stryker matrices; the
  * `<name>.conf.json` files beside it are rendered from it by `build/scripts/mutation-configs.mjs`.
  *
  * The reason this guard exists: the same fact used to be written in THREE places that could

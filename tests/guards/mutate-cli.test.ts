@@ -129,11 +129,11 @@ describe("the one door to a mutation run", () => {
     expect(out.calls, "--list must not measure anything").toEqual([]);
   });
 
-  it("the real manifest lists 107 names, and only `default` sits out the batch", () => {
+  it("the real manifest lists 108 names, and only `default` sits out the batch", () => {
     const out = spawnSync(process.execPath, [REAL, "--list"], { cwd: ROOT, encoding: "utf8" });
     expect(out.status).toBe(0);
     const lines = out.stdout.trimEnd().split("\n");
-    expect(lines.length, "one line per config").toBe(107);
+    expect(lines.length, "one line per config").toBe(108);
     expect(
       lines.filter((line) => line.includes("(standalone:")).map((line) => line.split(" ")[0]),
       "a second standalone config is a decision, and the guard test says where to record it",

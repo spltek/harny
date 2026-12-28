@@ -7,7 +7,7 @@ import { isThinkingLevel } from "../config/types";
 import { clampLoopGuardOverrides, normalizeLoopGuardSensitivity, type LoopGuardOptions } from "../agent/loop-guard";
 import { normalizeToolScope } from "../tools/tool-scope";
 import { runMigrations } from "./migrations";
-import { recoverSession } from "./session-recovery";
+import { isMessage, recoverSession } from "./session-recovery";
 import { SessionConflictError } from "./session-conflict";
 import { noteDbOp } from "./store-metrics";
 import type {
@@ -19,6 +19,7 @@ import type {
   SessionSettingsPatch,
   SessionStore,
   SessionSummary,
+  StoredMessage,
 } from "./types";
 
 /** One full-text search hit: which message matched, its snippet and BM25 rank. */
@@ -166,6 +167,39 @@ export class SqliteSessionStore implements SessionStore {
       return { summary, messages, repaired: { dropped: recovered.dropped, reason: recovered.reason } };
     }
     return { summary, messages };
+  }
+
+  /**
+   * ONE PAGE of the session's past: the newest rows whose `seq` is below `beforeSeq`.
+   *
+   * `ORDER BY seq DESC LIMIT ?` walks the primary key BACKWARDS from the boundary, so the cost
+   * is the page and not the session (an OFFSET would re-walk everything it skips, on every
+   * page). The rows come back ASCENDING, each with its own `seq`: a page is a window of the
+   * session, so nothing here may be addressed by position in the page.
+   *
+   * A row whose `data` no longer parses is SKIPPED, not thrown: a search is a read, and the
+   * answer it deserves for one rotted row is one row fewer — the same verdict `load()` reaches
+   * through the salvage, applied per row because a search cannot cut a tail.
+   */
+  pastMessages(id: string, beforeSeq: number, limit: number): StoredMessage[] {
+    const before = Math.floor(Number(beforeSeq));
+    const cap = Math.floor(Number(limit));
+    if (!Number.isFinite(before) || before <= 0 || !Number.isFinite(cap) || cap <= 0) return [];
+    const rows = this.deps.db
+      .prepare("SELECT seq, data FROM messages WHERE session_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?")
+      .all(id, before, cap) as Row[];
+    const page: StoredMessage[] = [];
+    for (const row of rows.reverse()) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(String(row.data ?? ""));
+      } catch {
+        continue;
+      }
+      if (!isMessage(parsed)) continue;
+      page.push({ seq: Number(row.seq), message: parsed });
+    }
+    return page;
   }
 
   /** The session's metadata alone: no message scan (see the interface note). */

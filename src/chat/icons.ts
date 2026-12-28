@@ -49,6 +49,7 @@ import skill from "../../media/icons/skill.svg";
 import websearch from "../../media/icons/websearch.svg";
 import webfetch from "../../media/icons/webfetch.svg";
 import readlints from "../../media/icons/readlints.svg";
+import transcriptsearch from "../../media/icons/transcriptsearch.svg";
 // The read-only mark of the repository: a node on a line, not a second `branch` (see the file).
 import git from "../../media/icons/git.svg";
 import mcp from "../../media/icons/mcp.svg";
@@ -98,6 +99,7 @@ const ARTWORK = {
   websearch,
   webfetch,
   readlints,
+  transcriptsearch,
   git,
   mcp,
   thinking,
@@ -139,6 +141,7 @@ const TOOL_ARTWORK: Record<string, IconName> = {
   websearch: "websearch",
   webfetch: "webfetch",
   readlints: "readlints",
+  transcriptsearch: "transcriptsearch",
   git: "git",
   delegate: "subagent",
 };

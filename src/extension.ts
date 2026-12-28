@@ -191,6 +191,10 @@ export async function activate(context: ExtensionContext) {
       diagnostics: new VscodeDiagnosticsProvider(),
       cwd,
       skills,
+      // The stored PAST of a session, by id: what `TranscriptSearch` walks (one page at a time)
+      // when the model asks for something a compaction took out of the window. The store is
+      // opened below, and this lookup runs only inside a tool call — long after wiring.
+      transcript: (sessionId, beforeSeq, limit) => store.pastMessages(sessionId, beforeSeq, limit),
     }),
   );
   const llmFactory = limitLlmFactory(

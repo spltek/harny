@@ -86,6 +86,16 @@ export interface SessionSummary {
   toolScope?: ToolScope;
 }
 
+/** One stored row of a session: the message, and the `seq` it lives under.
+ *
+ * The PAIR is what a reader of the past needs (`pastMessages`): a page of rows is a window of
+ * the session, not the session itself, so an index into the page would address something else.
+ * The `seq` travels WITH the message and is never re-derived from a position. */
+export interface StoredMessage {
+  seq: number;
+  message: ChatMessage;
+}
+
 /** A session file plus its loaded messages. */
 export interface LoadedSession {
   summary: SessionSummary;
@@ -260,6 +270,19 @@ export interface SessionStore {
    */
   summary(id: string): SessionSummary | undefined;
   load(id: string): LoadedSession;
+  /**
+   * OPTIONAL: ONE PAGE of a session's PAST — the newest rows whose `seq` is below `beforeSeq`,
+   * returned in ascending `seq` order, at most `limit` of them.
+   *
+   * The boundary is NOT re-derived here: `beforeSeq` is the `seq` where the context window opens
+   * (see `transcriptWindow`), so the rows this returns are exactly the ones the model can no
+   * longer see. A page rather than the whole past, because the caller walks a long session's
+   * transcript without ever holding it all — and because the read is synchronous.
+   *
+   * Absent = the store cannot read a past (a test double, a format without rows): a caller then
+   * has nothing to search and says so, instead of pretending the past is empty.
+   */
+  pastMessages?(id: string, beforeSeq: number, limit: number): StoredMessage[];
   /**
    * Persist the session's messages. By default this APPENDS the new tail when
    * the stored rows are still a prefix of `messages` (the common per-turn

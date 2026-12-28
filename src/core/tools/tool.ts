@@ -1,3 +1,5 @@
+import type { TranscriptWindow } from "../history/transcript-search";
+
 export interface ToolCall {
   id: string;
   name: string;
@@ -61,6 +63,18 @@ export interface ToolContext {
    * file belongs to nobody, so it can never be attributed to a session and would live
    * forever or be deleted by mistake. Fail closed, like every other lifetime rule here. */
   sessionId?: string;
+  /**
+   * WHERE THIS SESSION'S CONTEXT ENDS: the rows below `beforeSeq` are its stored PAST — out of
+   * the context window, still in the database — and what a recall search reads.
+   *
+   * Carried here because the tool cannot know it and must not guess it: the boundary is the
+   * SAME marker the request is cut at (see `transcriptWindow`), computed once by the agent and
+   * used by the two things that need it — the gate that declares the tool (absent when there is
+   * nothing above the window) and the search that walks it.
+   *
+   * Absent = no session, or a session with nothing to search.
+   */
+  transcript?: TranscriptWindow;
 }
 
 /**

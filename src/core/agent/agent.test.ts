@@ -25,6 +25,10 @@ import { ShellTool } from "../tools/shell-tool";
 import { FILE_PREVIEW_NOTE } from "../tools/mode-policy";
 import { conversationFaults } from "../history/conversation-validity";
 import type { AnalyzePolicy } from "../tools/tool";
+import { DatabaseSync } from "node:sqlite";
+import { SqliteSessionStore } from "../sessions/sqlite-session-store";
+import { TranscriptSearchTool } from "../tools/transcript-search-tool";
+import { emptyFs } from "../../../tests/helpers/fs.test-utils";
 
 const VALID_CONFIG: HarnyConfig = {
   provider: "openai",
@@ -153,6 +157,9 @@ function buildHarness(
     toolScope?: () => ToolScope | undefined;
     /** `false` makes this agent a SUB-AGENT (it owes a report, it never orchestrates). */
     allowDelegation?: boolean;
+    /** WHOSE run this is (AgentDeps.sessionId): tools that read the SESSION — the store's past,
+     *  an artefact scoped to it — need the id in the call's context. */
+    sessionId?: string;
   } = {},
 ): Harness {
   const config = new StaticConfigProvider(opts.config ?? VALID_CONFIG);
@@ -190,6 +197,7 @@ function buildHarness(
     onFileChanged: opts.onFileChanged,
     toolScope: opts.toolScope,
     allowDelegation: opts.allowDelegation,
+    ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),
   });
   return { agent, factory, events: eventsLog, history };
 }
@@ -892,6 +900,101 @@ describe("Agent", () => {
     const refusal = history.all().find((m) => m.role === "tool" && /Delegation is disabled/.test(m.content ?? ""));
     expect(refusal).toBeTruthy();
     expect(history.all().some((m) => m.role === "assistant" && m.content === "did it myself")).toBe(true);
+  });
+
+  it("declares TranscriptSearch ONLY when a past exists above the context window", async () => {
+    // A recall tool with nothing to recall is not OFFERED at all (see Agent.turnToolDefinitions):
+    // it disappears from the request's tools AND from the system prompt — the way Parallel OFF
+    // keeps Delegate out of sight — instead of being declared and then refused. The gate reads
+    // the FACT (`transcriptWindow`), which already implies the switch: with `Keep the whole
+    // transcript` off a compaction writes `[pair, …kept]`, the pair OPENS the history, and
+    // nothing is ever above it.
+    const offered: string[][] = [];
+    const prompts: string[] = [];
+    const recording: LLMProviderFactory = {
+      create: () => ({
+        protocol: "chat" as const,
+        async *stream(messages: LLMMessage[], _signal?: AbortSignal, tools?: Array<{ name: string }>) {
+          offered.push((tools ?? []).map((t) => t.name));
+          prompts.push(String(messages[0]?.content ?? ""));
+          yield { type: "text", content: "ok" } as StreamChunk;
+        },
+      }),
+    };
+    const { agent, history } = buildHarness({
+      tools: [makeTool("TranscriptSearch"), makeTool("Read")],
+      llmFactory: recording,
+    });
+
+    // 1. Nothing has been compacted: the whole conversation is still in the window.
+    await agent.send("first");
+    expect(offered.at(-1)).not.toContain("TranscriptSearch");
+    expect(prompts.at(-1)).not.toContain("TranscriptSearch");
+
+    // 2. A compaction that KEPT the past: the synthetic pair now opens the window at index 2,
+    //    so the two rows above it are the stored past a search can walk.
+    history.add({ role: "user", content: "Summary of past interactions", timestamp: 1, synthetic: true });
+    history.add({ role: "assistant", content: "## Goal\nkeep it", timestamp: 2, synthetic: true });
+    await agent.send("second");
+    expect(offered.at(-1)).toContain("TranscriptSearch");
+    expect(prompts.at(-1)).toContain("TranscriptSearch");
+  });
+
+  it("hands the SAME boundary to the tool call it used to declare it (ToolContext.transcript)", async () => {
+    // The declaration and the search must not derive "where the past starts" twice: the agent
+    // computes it once (transcriptWindow) and passes it in the call's context. This is that seam.
+    const seen: Array<{ beforeSeq: number; empty?: string } | undefined> = [];
+    const probe: Tool = {
+      name: "Probe",
+      definition: { name: "Probe", description: "probe", parameters: { type: "object", properties: {} } },
+      analyzePolicy: "read-only",
+      execute: (_args, ctx) => {
+        seen.push(ctx?.transcript);
+        return { content: "ok", isError: false };
+      },
+    };
+    const { agent, history } = buildHarness({
+      tools: [probe],
+      chunks: [toolCallChunks("c1", "Probe", {}), textChunks("done")],
+    });
+    history.add({ role: "user", content: "old", timestamp: 1 });
+    history.add({ role: "assistant", content: "old answer", timestamp: 2 });
+    history.add({ role: "user", content: "Summary of past interactions", timestamp: 3, synthetic: true });
+    history.add({ role: "assistant", content: "## Goal\nx", timestamp: 4, synthetic: true });
+
+    await agent.send("go");
+
+    // The pair opens the window at index 2, so the two rows above it are the stored past.
+    expect(seen).toEqual([{ beforeSeq: 2 }]);
+  });
+
+  it("the MODEL calls TranscriptSearch and gets the past back: agent → ctx.transcript → tool → real store", async () => {
+    // The last millimetre, with nothing faked but the provider: a real in-memory SQLite store
+    // holds a session whose past sits above the window; the agent declares the tool, the model
+    // calls it, the boundary computed from the LIVE history reaches the call, and the answer is
+    // the stored row.
+    const db = new DatabaseSync(":memory:");
+    const store = new SqliteSessionStore({ db, fs: emptyFs, idGen: () => "s1" });
+    store.create("Deploy");
+    const kept: ChatMessage[] = [
+      { role: "user", content: "the port is 8123", timestamp: 1 },
+      { role: "user", content: "Summary of past interactions", timestamp: 2, synthetic: true },
+      { role: "assistant", content: "## Goal\nship it", timestamp: 3, synthetic: true },
+    ];
+    store.saveMessages("s1", kept);
+    const tool = new TranscriptSearchTool((id, before, limit) => store.pastMessages(id, before, limit));
+    const { agent, history } = buildHarness({
+      tools: [tool],
+      sessionId: "s1",
+      chunks: [toolCallChunks("c1", "TranscriptSearch", { pattern: "8123" }), textChunks("done")],
+    });
+    for (const m of kept) history.add(m);
+
+    await agent.send("what was the port?");
+    db.close();
+
+    const answer = history.all().find((m) => m.role === "tool" && m.toolCallId === "c1");
+    expect(answer?.content).toContain("#0 user: the port is 8123");
   });
 
   it("a MODE switch mid-run lands on the NEXT TURN — the turn in flight is not torn", async () => {

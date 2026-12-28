@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, existsSync, statSync, readFileSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SqliteSessionStore } from "./sqlite-session-store";
+import { transcriptRows } from "../history/transcript-search";
 import { SESSION_SETTING_KEYS } from "./types";
 import type { FileSystem } from "../tools/file-system";
 import type { ChatMessage } from "../history/types";
@@ -1337,5 +1338,82 @@ describe("SqliteSessionStore — load() salvages a damaged session instead of th
     const reloaded = store.load("s1");
     expect(reloaded.repaired).toBeUndefined();
     expect(reloaded.messages.map((m) => m.content)).toEqual(["keep me", "next"]);
+  });
+});
+
+describe("SqliteSessionStore — pastMessages: a page of the stored PAST", () => {
+  const history = (n: number): ChatMessage[] =>
+    Array.from({ length: n }, (_, i) => msg(i % 2 ? "assistant" : "user", `message ${i}`, i));
+
+  it("returns the NEWEST rows below the boundary, ASCENDING, each with its own seq", () => {
+    const { store } = makeStore();
+    store.create();
+    store.saveMessages("s1", history(10));
+
+    const page = store.pastMessages("s1", 8, 3);
+
+    expect(page.map((r) => r.seq)).toEqual([5, 6, 7]);
+    expect(page.map((r) => r.message.content)).toEqual(["message 5", "message 6", "message 7"]);
+  });
+
+  it("walking page by page covers the whole past exactly once — keyset, no gap and no repeat", () => {
+    const { store } = makeStore();
+    store.create();
+    store.saveMessages("s1", history(10));
+
+    const seen: number[] = [];
+    let cursor = 10;
+    while (cursor > 0) {
+      const page = store.pastMessages("s1", cursor, 4);
+      if (page.length === 0) break;
+      seen.push(...page.map((r) => r.seq));
+      if (page[0].seq >= cursor) break; // the guard the tool keeps too
+      cursor = page[0].seq;
+    }
+
+    // The walk goes BACKWARDS (newest page first); sorted, it is the whole past, once each.
+    expect(seen.filter((seq, i) => seen.indexOf(seq) !== i)).toEqual([]);
+    expect([...seen].sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  });
+
+  it("a boundary at 0, a negative one, a zero limit or an unknown session answer NOTHING", () => {
+    const { store } = makeStore();
+    store.create();
+    store.saveMessages("s1", history(3));
+
+    expect(store.pastMessages("s1", 0, 10)).toEqual([]);
+    expect(store.pastMessages("s1", -5, 10)).toEqual([]);
+    expect(store.pastMessages("s1", 3, 0)).toEqual([]);
+    expect(store.pastMessages("nope", 3, 10)).toEqual([]);
+  });
+
+  it("a row whose `data` no longer parses is SKIPPED — a search is a read, never a load", () => {
+    const { store, db } = makeStore();
+    store.create();
+    store.saveMessages("s1", history(5));
+    db.prepare("UPDATE messages SET data = ? WHERE session_id = ? AND seq = ?").run("{not json", "s1", 2);
+
+    expect(store.pastMessages("s1", 5, 5).map((r) => r.seq)).toEqual([0, 1, 3, 4]);
+    // The load still works (the salvage cuts at the damage): the two paths disagree about how
+    // much to hand back, never about whether to throw.
+    expect(() => store.load("s1")).not.toThrow();
+  });
+
+  it("a page carries whole messages, tool calls included, and reaches the projection intact", () => {
+    // The SEAM: what the store hands back is what `transcriptRows` searches. A Write's payload
+    // travels in the row (it always did) but only its SUBJECT becomes searchable text.
+    const { store } = makeStore();
+    store.create();
+    const write: ChatMessage = {
+      role: "assistant",
+      content: "",
+      timestamp: 1,
+      toolCalls: [{ id: "c1", name: "Write", arguments: { path: "src/x.ts", contents: "secret payload" } }],
+    };
+    store.saveMessages("s1", [msg("user", "go", 0), write]);
+
+    const rows = transcriptRows(store.pastMessages("s1", 2, 10));
+
+    expect(rows.map((r) => `${r.seq}:${r.text}`)).toEqual(["0:go", "1:Write src/x.ts (1 line)"]);
   });
 });

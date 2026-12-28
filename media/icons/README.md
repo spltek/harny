@@ -36,6 +36,7 @@ file and one line there — nothing else.
 | ---------------------------------------- | ----------------------------------------------------------------------------------- |
 | Read · Write · StrReplace · Edit         | `read` · `write` · `strreplace` · `edit`                                            |
 | Shell · Grep · Glob · ReadLints          | `shell` · `grep` · `glob` · `readlints`                                             |
+| TranscriptSearch                         | `transcriptsearch` — a lens over a clock hand: Grep aimed at the session's past      |
 | Git                                      | **`git`** — Lucide `git-commit-horizontal`, NOT `branch` (that one is the branch UI) |
 | Skill · WebSearch · WebFetch          | `skill` · `websearch` · `webfetch`                                                  |
 | Delete                                   | **`trash`** — the same drawing as the session trash, one file, so they cannot drift |

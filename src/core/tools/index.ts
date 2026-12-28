@@ -18,6 +18,7 @@ export { GlobTool } from "./glob-tool";
 export { WebSearchTool } from "./web-search-tool";
 export { WebFetchTool } from "./web-fetch-tool";
 export { ReadLintsTool } from "./read-lints-tool";
+export { TranscriptSearchTool, TRANSCRIPT_SEARCH_TOOL_NAME } from "./transcript-search-tool";
 export {
   DEFAULT_CHAT_MODE,
   FILE_PREVIEW_NOTE,

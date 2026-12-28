@@ -86,7 +86,7 @@
           "Parallel sub-agents behind one orchestrator",
           "Loop guard that nudges a looping model instead of only stopping it",
           "Automatic context compaction on long sessions",
-          "14 built-in tools: Read, Write, StrReplace, Edit, Delete, Shell, Grep, Glob, Git, Skill, WebSearch, WebFetch, ReadLints, Delegate",
+          "15 built-in tools: Read, Write, StrReplace, Edit, Delete, Shell, Grep, Glob, Git, Skill, WebSearch, WebFetch, ReadLints, TranscriptSearch, Delegate",
           "MCP servers, scoped per session",
           "Agent skills loaded on demand",
           "Local LLM support through Ollama, LM Studio, llama.cpp and MLX",
@@ -365,7 +365,7 @@
             <dl class="hero__stats">
               <div>
                 <dt>Tools</dt>
-                <dd data-count="14">14</dd>
+                <dd data-count="15">15</dd>
               </div>
               <div>
                 <dt>Providers</dt>
@@ -1294,7 +1294,9 @@
               <p>
                 What a summary has described leaves the <em>stored</em> session too, so a long conversation stops paying
                 for its own archive. <em>Keep the whole transcript</em> — per session, the last row of the card — brings
-                the old order back.
+                the old order back <em>and</em> makes that past searchable: <em>TranscriptSearch</em> greps the messages
+                above the newest checkpoint, or reopens one whole by its <code>seq</code>. With the switch off there is
+                nothing above the window, so the tool is not even offered.
               </p>
             </div>
             <div class="ctx__card">
@@ -1477,6 +1479,7 @@
           <span class="tool"><b>WebSearch</b><i>web</i></span>
           <span class="tool"><b>WebFetch</b><i>web</i></span>
           <span class="tool"><b>ReadLints</b><i>diag</i></span>
+          <span class="tool"><b>TranscriptSearch</b><i>past</i></span>
           <span class="tool tool--accent"><b>Delegate</b><i>parallel</i></span>
         </div>
 
@@ -1903,7 +1906,7 @@
 │  ├─ <span class="t-dir">agent/</span>   <span class="t-cm"># loop, LoopGuard, orchestration</span>
 │  ├─ <span class="t-dir">sessions/</span><span class="t-cm"># sqlite + FTS5, Compactor</span>
 │  ├─ <span class="t-dir">skills/</span>  <span class="t-dir">mcp/</span>    <span class="t-dir">storage/</span>
-│  └─ <span class="t-dir">tools/</span>   <span class="t-cm"># 14 tools, one file each</span>
+│  └─ <span class="t-dir">tools/</span>   <span class="t-cm"># 15 tools, one file each</span>
 ├─ <span class="t-dir">adapters/vscode/</span>      <span class="t-cm"># editor configuration + diagnostics</span>
 ├─ <span class="t-dir">chat/</span>                 <span class="t-cm"># host facade, message handlers + client controllers</span>
 └─ <span class="t-file">logger.ts</span>
@@ -1919,7 +1922,7 @@
               <span>wire rules checked pre-flight</span>
             </div>
             <div class="arch__stat">
-              <b>107</b>
+              <b>108</b>
               <span>mutation matrices</span>
             </div>
             <ul class="ticks ticks--tight">
