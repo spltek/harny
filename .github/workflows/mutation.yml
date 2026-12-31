@@ -57,4 +57,4 @@ jobs:
           shard="${{ inputs.shard }}"
           if [ -z "$shard" ]; then shard="$(date -u +%u)/7"; fi
           echo "shard: $shard"
-          npm run mutate --all -- --shard="$shard"
+          npm run mutate:all -- --shard="$shard"

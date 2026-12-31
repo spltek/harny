@@ -148,3 +148,40 @@ describe("the workflows that ship an artifact", () => {
     expect(reachesGate(pkg!, jobs)).toBe(true);
   });
 });
+
+describe("the npm calls a workflow makes", () => {
+  it("forwards every flag the script needs — a flag BEFORE the `--` is npm's and never arrives", () => {
+    // The nightly mutation run failed EVERY night for a week on this: `npm run mutate --all --
+    // --shard=i/n` handed `build/scripts/mutate.mjs` only `--shard=i/n` (npm kept `--all` as one
+    // of its own flags), so the script printed its usage line and exited 2 — in a step that takes
+    // one second and reads like a matrix problem, not a typo. `npm test` runs no workflow, so the
+    // guard has to read the file.
+    const { scripts } = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
+      scripts: Record<string, string>;
+    };
+    const invocations = read("mutation.yml")
+      .split(/\r?\n/)
+      .map((line) => /^\s*(?:-\s*)?(?:run:\s*)?(npm run .*)$/.exec(line)?.[1])
+      .filter((line): line is string => line !== undefined);
+    expect(
+      invocations.length,
+      "the mutation workflow stopped calling `npm run`? then this guard reads nothing",
+    ).toBeGreaterThan(0);
+    for (const invocation of invocations) {
+      const [, script = "", rest = ""] = /^npm run ([\w:-]+)(.*)$/.exec(invocation) ?? [];
+      expect(scripts[script], `${invocation}: package.json has no script named "${script}"`).toBeTruthy();
+      // Split on the standalone `--` TOKEN: `--all` is not a separator, it is an npm flag.
+      const words = rest.trim().split(/\s+/);
+      const separator = words.indexOf("--");
+      const kept = separator < 0 ? words : words.slice(0, separator);
+      expect(
+        kept.join(" "),
+        `${invocation}: "${kept.join(" ")}" is npm's, not the script's — move it after \`--\``,
+      ).toBe("");
+    }
+  });
+
+  it("keeps the shard on the script that already carries `--all`, so it slices the whole batch", () => {
+    expect(read("mutation.yml")).toContain('npm run mutate:all -- --shard="$shard"');
+  });
+});
