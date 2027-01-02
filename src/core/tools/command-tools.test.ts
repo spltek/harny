@@ -630,7 +630,11 @@ describe("GrepTool (pure Node, cross-platform)", () => {
       expect(result.content).toContain('"-A"/"-B"/"-C" count LINES, and a binary has none');
     });
 
-    it("says the rest of a binary was NOT searched when the size cap cuts it", async () => {
+    // 30 s is a HANG GUARD, not a speed assertion: this test feeds an 11 MB buffer through the pure
+    // scanner, which is 311 ms here and was over the 5 s default in the nightly Mutation run — the
+    // dry run of the `bytes` matrix instruments the sources and drives four vitest workers on a
+    // 2-core runner. The assertion below is unchanged.
+    it("says the rest of a binary was NOT searched when the size cap cuts it", { timeout: 30_000 }, async () => {
       // A 40 MB image is read up to MAX_FILE_BYTES: a `No matches found` over the head of it would be
       // a false negative with a straight face, and in Analyze there is no `strings` to contradict it.
       const big = "a\u0000" + "x".repeat(11 * 1024 * 1024);
